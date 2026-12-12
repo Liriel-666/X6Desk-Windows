@@ -67,12 +67,12 @@ pub fn list(i: &wgpu::Instance) -> Vec<(wgpu::AdapterInfo, [String; 2], bool)> {
     let support = windows::mf::hardware_codecs().unwrap_or_default();
     let decode = [
         (support.h265_decode, "H.265"),
-        (support.h265_main10_decode, "H.265 Main10"),
+        (support.h265_p010_decode, "H.265/P010"),
         (support.h264_decode, "H.264"),
     ].into_iter().filter_map(|(yes, name)| yes.then_some(name)).collect::<Vec<_>>();
     let encode = [
         (support.h265_encode, "H.265"),
-        (support.h265_main10_encode, "H.265 Main10"),
+        (support.h265_p010_encode, "H.265/P010"),
         (support.h264_encode, "H.264"),
     ].into_iter().filter_map(|(yes, name)| yes.then_some(name)).collect::<Vec<_>>();
     let dec = if decode.is_empty() { "no hardware decoder enumerated".into() } else { format!("{} (system-wide MF)", decode.join(", ")) };
