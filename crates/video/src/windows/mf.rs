@@ -15,7 +15,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
     MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_HEVC,
-    MFVideoFormat_NV12,
+    MFVideoFormat_NV12, MFVideoFormat_P010,
 };
 
 const MF_VERSION: u32 = 0x0002_0070;
@@ -107,8 +107,10 @@ impl Drop for ComApartment {
 pub(crate) struct HardwareCodecs {
     pub h264_decode: bool,
     pub h265_decode: bool,
+    pub h265_main10_decode: bool,
     pub h264_encode: bool,
     pub h265_encode: bool,
+    pub h265_main10_encode: bool,
 }
 
 fn transform_count(
@@ -169,12 +171,25 @@ pub(crate) fn hardware_codecs() -> Result<HardwareCodecs, String> {
         guidMajorType: video,
         guidSubtype: MFVideoFormat_NV12,
     };
+    let p010 = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: video,
+        guidSubtype: MFVideoFormat_P010,
+    };
 
-    let h264_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h264, None)? > 0;
-    let h265_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h265, None)? > 0;
+    // Decoder input is compressed H.264/HEVC. Constraining the output subtype
+    // distinguishes 8-bit NV12 from 10-bit P010 instead of guessing from the
+    // codec name alone.
+    let h264_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h264, Some(nv12))? > 0;
+    let h265_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h265, Some(nv12))? > 0;
+    let h265_main10_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h265, Some(p010))? > 0;
+    // Encoder input is uncompressed NV12/P010; output is compressed H.264/HEVC.
     let h264_encode = transform_count(MFT_CATEGORY_VIDEO_ENCODER, nv12, Some(h264))? > 0;
     let h265_encode = transform_count(MFT_CATEGORY_VIDEO_ENCODER, nv12, Some(h265))? > 0;
-    Ok(HardwareCodecs { h264_decode, h265_decode, h264_encode, h265_encode })
+    let h265_main10_encode = transform_count(MFT_CATEGORY_VIDEO_ENCODER, p010, Some(h265))? > 0;
+    Ok(HardwareCodecs {
+        h264_decode, h265_decode, h265_main10_decode,
+        h264_encode, h265_encode, h265_main10_encode,
+    })
 }
 
 #[cfg(test)]
