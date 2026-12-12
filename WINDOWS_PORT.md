@@ -73,7 +73,7 @@ adapter-bound MFT session constructor, plus a progressive video media-type build
 Decoder/Ring and Encoder/Input compatibility types. The encoder input has a GPU-side copy
 path from the renderer's NV12/P010 buffer into plane textures.
 
-The media-type negotiation helper is not yet connected to a decode worker or sample submission. The compatibility types are not yet a working codec backend: the decoder deliberately returns
+The media-type negotiation helper currently targets the conventional stream-ID-zero, single-input/single-output MFT shape and is not yet connected to a decode worker or sample submission. Transforms requiring custom stream IDs or multiple streams still need explicit handling. The compatibility types are not yet a working codec backend: the decoder deliberately returns
 an explicit unsupported error rather than inventing frames, and the encoder does not yet create
 an MFT session or emit packets. The remaining major work is wiring the MFT activation wrapper into real codec sessions, negotiating input/output
 media types, implementing asynchronous ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,
