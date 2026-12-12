@@ -332,12 +332,24 @@ mod tests {
     }
 
     #[test]
+    fn x6_dive_case_ids_are_not_accepted_as_bare_air() {
+        for lens_type in [198, 199] {
+            let encoded = format!("_{lens_type}_");
+            let offset = V6.replace("_113_", &encoded);
+            let error = Calib::parse(&offset).unwrap_err();
+            assert!(error.contains("dive-case"), "{error}");
+        }
+    }
+
+    #[test]
     fn both_lenses_must_have_matching_profile_and_dimensions() {
         let mismatched_id = V6.replacen("_113_", "_193_", 1);
         let error = Calib::parse(&mismatched_id).unwrap_err();
         assert!(error.contains("different lens IDs"), "{error}");
 
-        let mismatched_size = V6.replacen("10752_5376_113", "10750_5376_113", 1);
+        // Keep the first lens internally square (half width == height) so the
+        // intended failure is the mismatch against lens two, not the local size check.
+        let mismatched_size = V6.replacen("10752_5376_113", "10750_5375_113", 1);
         let error = Calib::parse(&mismatched_size).unwrap_err();
         assert!(error.contains("dimensions differ"), "{error}");
     }

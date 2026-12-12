@@ -19,6 +19,8 @@ jobs:
       RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@v4
+        with:
+          lfs: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -28,6 +30,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Test Windows video crate
         run: cargo test --locked -p video --lib
+      - name: Test X6 calibration parser
+        run: cargo test --locked -p stitch --lib calib::tests
       - name: Check Windows video crate
         run: cargo check --locked -p video
       - name: Check Windows desktop application

@@ -52,5 +52,7 @@ Insta360 specifications:
 - [OpenSpeleo/insta360-rs: X6 lens profiles](https://github.com/OpenSpeleo/insta360-rs/blob/9a5b89173b48dcc561b64dba91f9eb17520250ed/src-rust/profile.rs)
 - [CaptRauti/InstaReframeX6: V6 calibration extractor](https://github.com/CaptRauti/InstaReframeX6/blob/main/tools/insv_calib.py)
 
+The Windows CI runs the synthetic calibration parser tests, including the X6 bare-air ID and unsupported dive-case IDs. These tests do not replace the real-footage and projection checks above.
+
 No X6 footage has been validated by this branch yet. X6 playback, stitching and
 stabilization must remain marked as unverified until the tests above pass.

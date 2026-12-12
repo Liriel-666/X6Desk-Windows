@@ -44,6 +44,7 @@ References:
 ## Porting milestones
 
 - [x] Add a Windows x64 CI workflow that checks the video crate and app, compiles video unit tests, builds a release executable, and assembles a portable ZIP artifact (build result still pending).
+- [x] Make Windows CI fetch Git LFS model assets and run the `stitch::calib` parser tests as well as the video-crate tests.
 - [x] Add a Windows wgpu/D3D12 shared graphics-device API and adapter selection compatible with the app's global GPU manager.
 - [x] Port RAFT's device-specific cache slot/lock code away from unconditional Unix file-permission APIs; keep Unix-only permission/symlink tests gated.
 - [x] Add the Media Foundation process-runtime binding (`MFStartup`/`MFShutdown`) as the base for native codec sessions.
