@@ -1,36 +1,45 @@
 //! Media Foundation process runtime.
 //!
-//! The runtime is shared by the Windows decoder and encoder. This module only
-//! owns MF startup/shutdown; transform selection, sample negotiation and the
-//! D3D11/D3D12 surface bridge live in the codec backend and must not be inferred
-//! from successful startup.
+//! The runtime is shared by Windows codec sessions. This module owns only MF
+//! startup/shutdown; decoder transforms, sample negotiation and the D3D12
+//! surface bridge are implemented by the codec backend.
 use std::sync::{Arc, OnceLock};
-use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_FULL};
+
+const MF_VERSION: u32 = 0x0002_0070;
+const MFSTARTUP_FULL: u32 = 0;
+
+/// Media Foundation's process-global startup API lives in mfplat.dll.
+#[link(name = "mfplat")]
+unsafe extern "system" {
+    fn MFStartup(version: u32, flags: u32) -> i32;
+    fn MFShutdown() -> i32;
+}
 
 struct Runtime;
 
 impl Runtime {
     fn start() -> Result<Self, String> {
-        // MF_VERSION is 0x20070 (Windows 7 / MF 2.7 ABI); current Windows 10/11
-        // implementations accept this baseline version.
-        unsafe { MFStartup(0x0002_0070, MFSTARTUP_FULL) }.map_err(|e| e.to_string())?;
+        // MF_VERSION 2.7 is the baseline ABI supported by Windows 10/11.
+        let hr = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) };
+        if hr < 0 {
+            return Err(format!("MFStartup failed: HRESULT 0x{:08X}", hr as u32));
+        }
         Ok(Self)
     }
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        // MFShutdown is process-global and must run after every session is gone.
         let _ = unsafe { MFShutdown() };
     }
 }
 
-/// A process-wide MF runtime lease. Clone it into every decoder/encoder session.
+/// A process-wide MF runtime lease, cloned by decoder and encoder sessions.
 #[derive(Clone)]
 pub(crate) struct MediaFoundation(Arc<Runtime>);
 
 impl MediaFoundation {
-    pub(crate) fn acquire() -> windows::core::Result<Self> {
+    pub(crate) fn acquire() -> Result<Self, String> {
         static RUNTIME: OnceLock<Result<Arc<Runtime>, String>> = OnceLock::new();
         match RUNTIME.get_or_init(|| Runtime::start().map(Arc::new)) {
             Ok(runtime) => Ok(Self(runtime.clone())),
