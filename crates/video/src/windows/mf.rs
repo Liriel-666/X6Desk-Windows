@@ -158,6 +158,11 @@ fn transform_count(
 /// No transform is opened here; media types and profile support are validated
 /// when a real clip or export session is created.
 pub(crate) fn hardware_codecs() -> Result<HardwareCodecs, String> {
+    static CODECS: OnceLock<Result<HardwareCodecs, String>> = OnceLock::new();
+    CODECS.get_or_init(discover_hardware_codecs).clone()
+}
+
+fn discover_hardware_codecs() -> Result<HardwareCodecs, String> {
     let video = MFMediaType_Video;
     let h264 = MFT_REGISTER_TYPE_INFO {
         guidMajorType: video,
