@@ -26,6 +26,7 @@ pub mod windows;
 /// Windows D3D12 adapter discovery and device creation. Media Foundation codec interop is not yet implemented.
 #[cfg(target_os = "windows")]
 pub use windows::gpu as gpu;
+#[cfg(target_os = "windows")]
 pub use windows::gpu as windows_gpu;
 
 #[cfg(target_os = "macos")]
