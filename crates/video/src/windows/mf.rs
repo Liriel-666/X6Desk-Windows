@@ -333,10 +333,10 @@ pub(crate) fn activate_hardware_transform(
 pub(crate) struct HardwareCodecs {
     pub h264_decode: bool,
     pub h265_decode: bool,
-    pub h265_main10_decode: bool,
+    pub h265_p010_decode: bool,
     pub h264_encode: bool,
     pub h265_encode: bool,
-    pub h265_main10_encode: bool,
+    pub h265_p010_encode: bool,
 }
 
 fn transform_count(
@@ -409,14 +409,14 @@ fn discover_hardware_codecs() -> Result<HardwareCodecs, String> {
     // codec name alone.
     let h264_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h264, Some(nv12))? > 0;
     let h265_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h265, Some(nv12))? > 0;
-    let h265_main10_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h265, Some(p010))? > 0;
+    let h265_p010_decode = transform_count(MFT_CATEGORY_VIDEO_DECODER, h265, Some(p010))? > 0;
     // Encoder input is uncompressed NV12/P010; output is compressed H.264/HEVC.
     let h264_encode = transform_count(MFT_CATEGORY_VIDEO_ENCODER, nv12, Some(h264))? > 0;
     let h265_encode = transform_count(MFT_CATEGORY_VIDEO_ENCODER, nv12, Some(h265))? > 0;
-    let h265_main10_encode = transform_count(MFT_CATEGORY_VIDEO_ENCODER, p010, Some(h265))? > 0;
+    let h265_p010_encode = transform_count(MFT_CATEGORY_VIDEO_ENCODER, p010, Some(h265))? > 0;
     Ok(HardwareCodecs {
-        h264_decode, h265_decode, h265_main10_decode,
-        h264_encode, h265_encode, h265_main10_encode,
+        h264_decode, h265_decode, h265_p010_decode,
+        h264_encode, h265_encode, h265_p010_encode,
     })
 }
 
