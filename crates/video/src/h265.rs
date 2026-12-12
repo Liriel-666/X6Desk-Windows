@@ -5,7 +5,7 @@ use crate::{
     Error::{Bad, Skip},
     Result,
     bits::Bits,
-    decode::{MAXS, Pic, Ref},
+    pic::{MAXS, Pic, Ref},
 };
 use ash::vk::native::*;
 
