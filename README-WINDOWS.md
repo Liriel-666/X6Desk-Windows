@@ -16,8 +16,9 @@ Rust target.
 ## Current Windows-port status
 
 - Direct3D 12 adapter discovery/device creation is implemented in the Windows video backend.
+- The RAFT model cache is now platform-neutral for its lock and directory handling; Linux-only cache permission tests remain gated.
 - The discrete AMD Radeon is preferred automatically; the Intel integrated adapter can be selected as an alternative.
-- Media Foundation hardware-transform discovery, a D3D11 device-manager factory for the selected adapter, and an apartment-bound MFT activation helper are present; actual decoder/encoder sessions and frame-surface interop are not connected yet.
+- Media Foundation hardware-transform discovery runs on a dedicated COM MTA worker; a D3D11 device-manager factory for the selected adapter and an apartment-bound MFT activation helper are present. Actual decoder/encoder sessions and frame-surface interop are not connected yet.
 - Media Foundation hardware-transform discovery is implemented, but the decoder and encoder session pipelines are not connected yet. Windows Decoder/Ring and Encoder/Input compatibility APIs exist; decode and encoded-packet output are not operational.
 - The Windows decoder currently reports an explicit not-yet-connected error instead of returning fake frames; the encoder does not yet emit H.264/H.265 packets.
 - Insta360 X6 `.insv` playback, gyro stabilization, stitching, export,
