@@ -12,7 +12,10 @@ pub fn unsupported() -> io::Error {
 }
 
 pub mod dmabuf {
+    #[cfg(unix)]
     use std::os::fd::OwnedFd;
+    #[cfg(windows)]
+    type OwnedFd = std::fs::File;
     use video::{Error, Gpu, Result};
 
     pub const LINEAR: u64 = 0;
@@ -119,11 +122,11 @@ pub mod dmabuf {
 }
 
 pub mod obs {
-    use std::{
-        io,
-        os::fd::BorrowedFd,
-        path::{Path, PathBuf},
-    };
+    use std::{io, path::{Path, PathBuf}};
+    #[cfg(unix)]
+    use std::os::fd::BorrowedFd;
+    #[cfg(windows)]
+    type BorrowedFd<'a> = &'a std::fs::File;
 
     pub const HOLD: usize = 4;
     pub const BT601: u32 = 1;
