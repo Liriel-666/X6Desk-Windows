@@ -107,6 +107,8 @@ impl Gpu {
             adapters.insert(0, selected);
             if !crate::PREFER.load(std::sync::atomic::Ordering::Relaxed) {
                 adapters.truncate(1);
+            } else {
+                adapters[1..].sort_by_key(|a| rank(a.get_info().device_type));
             }
         } else {
             adapters.sort_by_key(|a| rank(a.get_info().device_type));
