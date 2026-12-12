@@ -1,5 +1,5 @@
 //! What both encode backends share: the configuration and the packets.
-use crate::decode::Codec;
+use crate::pic::Codec;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
