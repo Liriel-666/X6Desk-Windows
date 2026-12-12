@@ -11,7 +11,7 @@ use crate::{
     pic::{Codec, St, OUT as MIN_OUT},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::BTreeSet,
     ops::Deref,
     sync::{
         Arc, Condvar, Mutex,
@@ -112,34 +112,6 @@ fn advance_free(free: &mut u64, frame: u64) -> bool {
         }
     }
     false
-}
-
-/// Maps Media Foundation presentation timestamps back to submitted ring slots.
-/// A FIFO per timestamp is required: some sources legitimately repeat PTS values,
-/// and MFT output may arrive in decode order rather than submission order.
-#[derive(Default)]
-struct TimestampSlots {
-    by_timestamp: BTreeMap<i64, VecDeque<u64>>,
-}
-
-impl TimestampSlots {
-    fn insert(&mut self, timestamp_100ns: i64, frame: u64) {
-        self.by_timestamp.entry(timestamp_100ns).or_default().push_back(frame);
-    }
-
-    fn take(&mut self, timestamp_100ns: i64) -> Option<u64> {
-        let frames = self.by_timestamp.get_mut(&timestamp_100ns)?;
-        let frame = frames.pop_front();
-        if frames.is_empty() {
-            self.by_timestamp.remove(&timestamp_100ns);
-        }
-        frame
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.by_timestamp.values().map(VecDeque::len).sum()
-    }
 }
 
 /// One compressed stream's decoder. The Media Foundation transform is created
@@ -272,44 +244,6 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn timestamp_slots_restore_frames_when_mft_outputs_are_reordered() {
-        let mut slots = TimestampSlots::default();
-        slots.insert(10_000, 0);
-        slots.insert(20_000, 1);
-        slots.insert(30_000, 2);
-
-        assert_eq!(slots.take(30_000), Some(2));
-        assert_eq!(slots.take(10_000), Some(0));
-        assert_eq!(slots.take(20_000), Some(1));
-        assert_eq!(slots.take(20_000), None);
-        assert_eq!(slots.len(), 0);
-    }
-
-    #[test]
-    fn timestamp_slots_keep_duplicate_pts_in_submission_order() {
-        let mut slots = TimestampSlots::default();
-        slots.insert(40_000, 7);
-        slots.insert(40_000, 8);
-        slots.insert(50_000, 9);
-
-        assert_eq!(slots.take(40_000), Some(7));
-        assert_eq!(slots.take(40_000), Some(8));
-        assert_eq!(slots.take(40_000), None);
-        assert_eq!(slots.take(50_000), Some(9));
-        assert_eq!(slots.len(), 0);
-    }
-
-    #[test]
-    fn unknown_output_timestamp_does_not_consume_pending_slots() {
-        let mut slots = TimestampSlots::default();
-        slots.insert(60_000, 11);
-
-        assert_eq!(slots.take(99_000), None);
-        assert_eq!(slots.len(), 1);
-        assert_eq!(slots.take(60_000), Some(11));
-    }
 
     #[test]
     fn presentation_watermark_waits_for_missing_earlier_frames() {
