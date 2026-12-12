@@ -19,6 +19,8 @@ jobs:
         run: rustc -Vv
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+      - name: Compile Windows video unit tests
+        run: cargo test --locked -p video --lib --no-run
       - name: Check Windows video crate
         run: cargo check --locked -p video
       - name: Check Windows desktop application
