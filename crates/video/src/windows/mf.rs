@@ -221,6 +221,21 @@ pub(crate) fn d3d11_manager(info: &wgpu::AdapterInfo) -> Result<D3D11Manager, St
     })
 }
 
+/// Release each returned activation interface before freeing MFTEnumEx's
+/// CoTaskMem-owned pointer array.
+fn free_activations(activations: *mut Option<IMFActivate>, count: u32) {
+    if activations.is_null() {
+        return;
+    }
+    if count > 0 {
+        let entries = unsafe { slice::from_raw_parts_mut(activations, count as usize) };
+        for entry in entries {
+            *entry = None;
+        }
+    }
+    unsafe { CoTaskMemFree(activations.cast()) };
+}
+
 /// One activated hardware MFT. It is intentionally apartment-bound and
 /// must be created, used and dropped on the same COM MTA worker thread.
 pub(crate) struct MftSession {
@@ -272,15 +287,11 @@ pub(crate) fn activate_hardware_transform(
         )
     };
     if let Err(error) = result {
-        if !activations.is_null() {
-            unsafe { CoTaskMemFree(activations.cast()) };
-        }
+        free_activations(activations, count);
         return Err(format!("MFTEnumEx failed: {error}"));
     }
     if activations.is_null() || count == 0 {
-        if !activations.is_null() {
-            unsafe { CoTaskMemFree(activations.cast()) };
-        }
+        free_activations(activations, count);
         return Err("no matching hardware Media Foundation transform is registered".into());
     }
 
@@ -290,11 +301,8 @@ pub(crate) fn activate_hardware_transform(
         let Some(activation) = slot.take() else { continue; };
         match unsafe { activation.ActivateObject::<IMFTransform>() } {
             Ok(transform) => {
-                // Release every unused activation before freeing the containing array.
-                for rest in index + 1..count as usize {
-                    unsafe { *activations.add(rest) = None; }
-                }
-                unsafe { CoTaskMemFree(activations.cast()) };
+                // The selected activation was taken out of the array; release all others.
+                free_activations(activations, count);
                 return Ok(MftSession {
                     transform,
                     activation,
@@ -305,7 +313,7 @@ pub(crate) fn activate_hardware_transform(
             Err(error) => failures.push(error.to_string()),
         }
     }
-    unsafe { CoTaskMemFree(activations.cast()) };
+    free_activations(activations, count);
     let detail = if failures.is_empty() {
         "no activation object was returned".to_string()
     } else {
@@ -341,29 +349,17 @@ fn transform_count(
             category,
             flags,
             Some(&input as *const _),
-            output.as_ref().map(|v| v as *const _),
+            output.as_ref().map(|value| value as *const _),
             &mut activations,
             &mut count,
         )
     };
     if let Err(error) = result {
-        if !activations.is_null() {
-            unsafe { CoTaskMemFree(Some(activations.cast())) };
-        }
+        free_activations(activations, count);
         return Err(format!("MFTEnumEx failed: {error}"));
     }
 
-    // MFTEnumEx allocates an array of COM interface pointers with CoTaskMem.
-    // Drop each wrapper (Release) before freeing the containing array.
-    if !activations.is_null() {
-        if count > 0 {
-            let entries = unsafe { slice::from_raw_parts_mut(activations, count as usize) };
-            for entry in entries {
-                *entry = None;
-            }
-        }
-        unsafe { CoTaskMemFree(Some(activations.cast())) };
-    }
+    free_activations(activations, count);
     Ok(count)
 }
 
