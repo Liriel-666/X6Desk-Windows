@@ -1,83 +1,124 @@
-//! Direct3D 12 adapter discovery and device creation through wgpu.
+//! Direct3D 12 GPU device shared by the Windows app, stitcher and wgpu compute pipeline.
 //!
-//! This module deliberately uses wgpu's public API: it does not reach into
-//! wgpu-hal or assume that a particular vendor's driver exposes video codecs.
-//! The caller can select the Vega 64 by adapter name; automatic selection
-//! prefers a discrete adapter and then falls back to the integrated GPU.
+//! This deliberately does not claim to implement video decode/encode. Those APIs
+//! remain unavailable on Windows until the Media Foundation backend is complete.
 use crate::{Error, Result};
 
-/// One D3D12 adapter and its basic properties, suitable for a GPU picker.
+/// One D3D12 adapter, in the order shown by `--gpu list`.
 #[derive(Clone, Debug)]
 pub struct Adapter {
-    pub index: usize, pub name: String, pub vendor: u32, pub device: u32,
-    pub kind: wgpu::DeviceType, pub driver: String, pub driver_info: String,
+    pub index: usize,
+    pub name: String,
+    pub vendor: u32,
+    pub device: u32,
+    pub kind: wgpu::DeviceType,
+    pub driver: String,
+    pub driver_info: String,
 }
 impl Adapter {
     fn from(index: usize, adapter: &wgpu::Adapter) -> Self {
-        let info = adapter.get_info();
-        Self { index, name: info.name, vendor: info.vendor, device: info.device,
-            kind: info.device_type, driver: info.driver, driver_info: info.driver_info }
+        let i = adapter.get_info();
+        Self { index, name: i.name, vendor: i.vendor, device: i.device,
+            kind: i.device_type, driver: i.driver, driver_info: i.driver_info }
     }
 }
 
-/// Creates a D3D12-only wgpu instance and lists adapters without opening devices.
+/// The shared Windows graphics/compute device. Media Foundation surfaces will
+/// be attached to this device in a later backend; no codec support is implied.
+pub struct Gpu {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    /// Why adapters tried before this one failed.
+    pub passed_over: Option<String>,
+}
+
+/// A D3D12-only wgpu instance.
+pub(crate) fn instance() -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    desc.backends = wgpu::Backends::DX12;
+    wgpu::Instance::new(desc)
+}
+
+/// Every available D3D12 adapter in wgpu's enumeration order.
 pub fn adapters() -> Vec<Adapter> {
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    desc.backends = wgpu::Backends::DX12;
-    let instance = wgpu::Instance::new(desc);
-    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
-        .iter().enumerate().map(|(i, a)| Adapter::from(i, a)).collect()
+    let i = instance();
+    pollster::block_on(i.enumerate_adapters(wgpu::Backends::DX12))
+        .iter().enumerate().map(|(n, a)| Adapter::from(n, a)).collect()
 }
 
-/// Opens a D3D12 device. A preferred name can be a full or partial adapter name.
-/// Without a name, discrete GPUs are preferred over integrated GPUs.
-pub fn open(preferred: Option<&str>) -> Result<(wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    desc.backends = wgpu::Backends::DX12;
-    let instance = wgpu::Instance::new(desc);
-    let mut found = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
-    if let Some(name) = preferred {
-        let needle = name.to_lowercase();
-        let matches: Vec<_> = found.iter().enumerate()
-            .filter(|(_, a)| a.get_info().name.to_lowercase().contains(&needle))
-            .map(|(i, _)| i).collect();
-        let index = match matches.as_slice() {
-            [index] => *index,
-            [] => return Err(Error::Gpu(format!("no D3D12 adapter matches {name:?}"))),
-            _ => return Err(Error::Gpu(format!("adapter name {name:?} is ambiguous; use a more specific name"))),
-        };
-        return device(instance, found.swap_remove(index));
+fn rank(kind: wgpu::DeviceType) -> u8 {
+    use wgpu::DeviceType::*;
+    match kind {
+        DiscreteGpu => 0,
+        IntegratedGpu => 1,
+        Other => 2,
+        VirtualGpu => 3,
+        Cpu => 4,
     }
-    found.sort_by_key(|a| match a.get_info().device_type {
-        wgpu::DeviceType::DiscreteGpu => 0, wgpu::DeviceType::IntegratedGpu => 1,
-        wgpu::DeviceType::Other => 2, wgpu::DeviceType::VirtualGpu => 3, wgpu::DeviceType::Cpu => 4,
-    });
-    let mut failures = Vec::new();
-    for adapter in found {
-        let name = adapter.get_info().name;
-        match device(instance.clone(), adapter) {
-            Ok(opened) => return Ok(opened), Err(error) => failures.push(format!("{name}: {error}")),
-        }
-    }
-    Err(Error::Gpu(if failures.is_empty() { "no D3D12 adapters found".into() } else { failures.join("; ") }))
 }
 
-fn device(instance: wgpu::Instance, adapter: wgpu::Adapter) -> Result<(wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+fn open_device(instance: wgpu::Instance, adapter: wgpu::Adapter) -> Result<Gpu> {
+    let info = adapter.get_info();
     let features = adapter.features();
     let limits = adapter.limits();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("x5desk"), required_features: features, required_limits: limits,
+        label: Some("x5desk"),
+        required_features: features,
+        required_limits: limits,
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
-        memory_hints: wgpu::MemoryHints::Performance, ..Default::default()
-    })).map_err(|error| Error::Gpu(error.to_string()))?;
-    Ok((instance, adapter, device, queue))
+        memory_hints: wgpu::MemoryHints::Performance,
+        ..Default::default()
+    })).map_err(|e| Error::Gpu(format!("{}: {e}", info.name)))?;
+    Ok(Gpu { instance, adapter, device, queue, passed_over: None })
 }
 
-#[cfg(test)] mod tests {
-    #[test] fn adapter_kind_order_is_discrete_first() {
-        use wgpu::DeviceType as D;
-        let rank = |kind| match kind { D::DiscreteGpu => 0, D::IntegratedGpu => 1, D::Other => 2, D::VirtualGpu => 3, D::Cpu => 4 };
-        assert!(rank(D::DiscreteGpu) < rank(D::IntegratedGpu));
-        assert!(rank(D::IntegratedGpu) < rank(D::Cpu));
+impl Gpu {
+    /// Open the default high-performance D3D12 adapter.
+    pub fn new() -> Result<Gpu> {
+        let (g, ()) = Self::first(|_, _| true, |_, _| Ok::<_, Error>(()))?;
+        Ok(g)
     }
+
+    /// Try adapters in order, preserving the app's cross-platform fallback API.
+    /// A Settings preference is first but may fall back; an explicit `--gpu`
+    /// selection is filtered by the caller and therefore remains strict.
+    pub fn first<T, E: From<Error> + std::fmt::Display>(
+        take: impl Fn(usize, &wgpu::AdapterInfo) -> bool,
+        mut ok: impl FnMut(usize, &Gpu) -> std::result::Result<T, E>,
+    ) -> std::result::Result<(Gpu, T), E> {
+        let instance = instance();
+        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+        let mut preferred = crate::PICK.get().and_then(|pick| {
+            let names: Vec<_> = adapters.iter().map(|a| a.get_info().name).collect();
+            crate::pick(&names, pick).ok()
+        });
+        if preferred.is_none() {
+            adapters.sort_by_key(|a| rank(a.get_info().device_type));
+        } else if let Some(index) = preferred.take() {
+            let selected = adapters.remove(index);
+            adapters.insert(0, selected);
+        }
+        let mut failures = Vec::new();
+        for (index, adapter) in adapters.into_iter().enumerate() {
+            let info = adapter.get_info();
+            if !take(index, &info) { continue; }
+            match open_device(instance.clone(), adapter) {
+                Ok(mut gpu) => match ok(index, &gpu) {
+                    Ok(value) => {
+                        gpu.passed_over = (!failures.is_empty()).then(|| failures.join("; "));
+                        return Ok((gpu, value));
+                    }
+                    Err(error) => failures.push(format!("{}: {error}", info.name)),
+                },
+                Err(error) => failures.push(format!("{}: {error}", info.name)),
+            }
+        }
+        let message = if failures.is_empty() { "no usable D3D12 adapter found".into() } else { failures.join("; ") };
+        Err(Error::Gpu(message).into())
+    }
+
+    /// No cached Windows video-engine allocations yet.
+    pub fn trim(&self) {}
 }
