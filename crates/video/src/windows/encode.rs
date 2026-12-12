@@ -72,7 +72,7 @@ impl Input {
     }
 
     pub fn acquire(&self, _gpu: &Gpu, frame: u64) -> Result<()> {
-        let Some(need) = (frame + 1).checked_sub(SLOTS as u64) else { return Ok(()); };
+        let Some(need) = frame.checked_add(1).and_then(|next| next.checked_sub(SLOTS as u64)) else { return Ok(()); };
         let done = self.done.lock().unwrap_or_else(|e| e.into_inner());
         let (done, _) = self.freed.wait_timeout_while(done, WAIT, |n| *n < need)
             .unwrap_or_else(|e| e.into_inner());
@@ -81,14 +81,18 @@ impl Input {
 
     pub fn release(&self, _gpu: &Gpu, frame: u64) {
         let mut filled = self.filled.lock().unwrap_or_else(|e| e.into_inner());
-        *filled = (*filled).max(frame + 1);
+        if let Some(next) = frame.checked_add(1) {
+            *filled = (*filled).max(next);
+        }
     }
 
     /// The frame was accepted by the encoder and its input surface can be reused.
     pub(crate) fn mark_done(&self, frame: u64) {
         let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
-        *done = (*done).max(frame + 1);
-        self.freed.notify_all();
+        if let Some(next) = frame.checked_add(1) {
+            *done = (*done).max(next);
+            self.freed.notify_all();
+        }
     }
 
     /// The highest submitted frame count (exclusive).
@@ -184,7 +188,8 @@ mod copy_layout_tests {
     fn rejects_invalid_pitch_and_dimensions() {
         assert!(validate_copy_layout(4, 2, false, 0, 3, 32).is_err());
         assert!(validate_copy_layout(3, 2, false, 0, 4, 32).is_err());
-        assert!(validate_copy_layout(4, 2, true, 0, 8, 47).is_err());
+        assert!(validate_copy_layout(4, 2, true, 0, 8, 23).is_err());
+        assert_eq!(validate_copy_layout(4, 2, true, 0, 8, 24).unwrap(), 16);
     }
 }
 
