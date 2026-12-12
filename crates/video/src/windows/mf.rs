@@ -261,6 +261,45 @@ impl Drop for MftSession {
     }
 }
 
+/// A hardware MFT and the selected adapter's D3D11 manager, created and
+/// retained together on one COM MTA worker. Field order is intentional:
+/// the transform is shut down before its device manager and COM leases drop.
+#[allow(dead_code)]
+pub(crate) struct AdapterMftSession {
+    session: MftSession,
+    _device_manager: D3D11Manager,
+    pub d3d11_aware: bool,
+}
+
+impl AdapterMftSession {
+    #[allow(dead_code)]
+    pub(crate) fn transform(&self) -> &IMFTransform {
+        &self.session.transform
+    }
+}
+
+/// Activate a hardware transform on the worker that owns the D3D11 device
+/// manager for the selected wgpu adapter. This is the safe entry point for
+/// future decode/encode workers: both COM apartment leases are acquired on
+/// the calling thread, the manager is attached before media-type negotiation,
+/// and the returned wrapper must remain on that same thread.
+#[allow(dead_code)]
+pub(crate) fn activate_hardware_transform_for_adapter(
+    info: &wgpu::AdapterInfo,
+    category: windows::core::GUID,
+    input: MFT_REGISTER_TYPE_INFO,
+    output: Option<MFT_REGISTER_TYPE_INFO>,
+) -> Result<AdapterMftSession, String> {
+    let device_manager = d3d11_manager(info)?;
+    let session = activate_hardware_transform(category, input, output)?;
+    let d3d11_aware = session.attach_device_manager(&device_manager)?;
+    Ok(AdapterMftSession {
+        session,
+        _device_manager: device_manager,
+        d3d11_aware,
+    })
+}
+
 /// Activate the first registered hardware transform matching the requested
 /// compressed/uncompressed types. The returned object retains both the MF
 /// runtime lease and the COM apartment; do not move it to another thread.

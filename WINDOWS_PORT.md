@@ -54,6 +54,7 @@ References:
 - [ ] Connect Media Foundation encoder input/output to Export and RTMP; produce validated SPS/PPS/VPS and MP4/FLV packets.
 - [x] Create a D3D11 video device on the DXGI adapter matching the selected D3D12 GPU and expose the `MF_SA_D3D11_AWARE` / `MFT_MESSAGE_SET_D3D_MANAGER` attachment helper.
 - [x] Add an apartment-bound hardware-MFT activation wrapper with explicit shutdown and COM/MF lifetime ownership; MFT enumeration runs on a dedicated COM MTA worker.
+- [x] Add a combined adapter-bound MFT session constructor that creates the selected adapter's D3D11 manager, activates the transform on the same MTA thread, and attaches the manager before media-type negotiation.
 - [x] Make the COM apartment lease non-Send/non-Sync and reject an existing STA instead of treating it as an MTA.
 - [ ] Wire the adapter-specific manager and activated MFT into decoder/encoder media-type negotiation and stream lifetime.
 - [ ] Add D3D11/MFT-to-D3D12/wgpu texture transfer and synchronization; test Intel + AMD combinations.
@@ -67,7 +68,8 @@ References:
 The Linux Vulkan Video and macOS VideoToolbox implementations are not Windows
 implementations. The Windows branch now exposes a shared D3D12 graphics-device API, adapter listing/selection,
 a process-wide Media Foundation runtime and hardware-transform enumeration, an adapter-matched
-D3D11 video-device manager with its D3D-aware MFT attachment helper, plus the shared
+D3D11 video-device manager with its D3D-aware MFT attachment helper and a combined
+adapter-bound MFT session constructor, plus the shared
 Decoder/Ring and Encoder/Input compatibility types. The encoder input has a GPU-side copy
 path from the renderer's NV12/P010 buffer into plane textures.
 
