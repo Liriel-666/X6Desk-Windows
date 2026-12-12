@@ -14,9 +14,8 @@ use std::{
 
 use windows::{
     core::Interface,
-    Win32::Foundation::HMODULE,
-};
-use windows::Win32::{
+    Win32::{
+        Foundation::HMODULE,
 
     Graphics::{
         Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
@@ -35,12 +34,12 @@ use windows::Win32::{
         MFVideoFormat_NV12, MFVideoFormat_P010,
     },
 };
-
+ 
 const MF_VERSION: u32 = 0x0002_0070;
 const MFSTARTUP_FULL: u32 = 0;
 const COINIT_MULTITHREADED: u32 = 0;
 
-/// Media Foundation and COM process/thread entry points.
+// Media Foundation and COM process/thread entry points.
 #[link(name = "mfplat")]
 unsafe extern "system" {
     fn MFStartup(version: u32, flags: u32) -> i32;
@@ -86,10 +85,6 @@ impl MediaFoundation {
         }
     }
 
-    /// Keep the process runtime lease live for the lifetime of a codec session.
-    pub(crate) fn keep_alive(&self) {
-        let _ = Arc::strong_count(&self.0);
-    }
 }
 
 /// One COM MTA apartment on the calling thread. S_FALSE is a successful nested
