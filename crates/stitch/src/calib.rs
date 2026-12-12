@@ -328,7 +328,7 @@ mod tests {
             assert!(error.contains("must be finite"), "{error}");
         }
 
-        let zero_width = V6.replacen("10752_5376_113", "0_0_113", 1);
+        let zero_width = V6.replace("10752_5376_113", "0_0_113");
         let error = Calib::parse(&zero_width).unwrap_err();
         assert!(error.contains("dimensions must be positive"), "{error}");
     }

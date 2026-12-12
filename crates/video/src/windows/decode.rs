@@ -64,11 +64,7 @@ impl Ring {
     pub(crate) fn mark_ready(&self, frame: u64) {
         let mut pending = self.ready_pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.insert(frame);
-        let mut ready = self.done.load(Relaxed);
-        while pending.remove(&ready) {
-            ready += 1;
-        }
-        self.done.store(ready, Relaxed);
+        advance_ready(&self.done, &mut pending);
         drop(pending);
         self.ready_changed.notify_all();
     }
@@ -92,6 +88,15 @@ impl Ring {
             self.freed.notify_all();
         }
     }
+}
+
+/// Advance the presentation watermark across only a contiguous run of completed frames.
+fn advance_ready(done: &AtomicU64, pending: &mut BTreeSet<u64>) {
+    let mut ready = done.load(Relaxed);
+    while pending.remove(&ready) {
+        ready += 1;
+    }
+    done.store(ready, Relaxed);
 }
 
 /// One compressed stream's decoder. The Media Foundation transform is created
@@ -233,27 +238,21 @@ mod tests {
         {
             let mut ready = pending.lock().unwrap();
             ready.insert(2);
-            let mut watermark = done.load(Relaxed);
-            while ready.remove(&watermark) { watermark += 1; }
-            done.store(watermark, Relaxed);
+            advance_ready(&done, &mut ready);
         }
         assert_eq!(done.load(Relaxed), 0);
 
         {
             let mut ready = pending.lock().unwrap();
             ready.insert(0);
-            let mut watermark = done.load(Relaxed);
-            while ready.remove(&watermark) { watermark += 1; }
-            done.store(watermark, Relaxed);
+            advance_ready(&done, &mut ready);
         }
         assert_eq!(done.load(Relaxed), 1);
 
         {
             let mut ready = pending.lock().unwrap();
             ready.insert(1);
-            let mut watermark = done.load(Relaxed);
-            while ready.remove(&watermark) { watermark += 1; }
-            done.store(watermark, Relaxed);
+            advance_ready(&done, &mut ready);
         }
         assert_eq!(done.load(Relaxed), 3);
     }
