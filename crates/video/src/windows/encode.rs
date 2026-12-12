@@ -152,7 +152,7 @@ impl Copy {
             usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: true,
         });
         {
-            let mut mapped = uniform.slice(..).get_mapped_range_mut();
+            let mut mapped = uniform.slice(..).get_mapped_range_mut().expect("uniform buffer mapped at creation");
             for (i, value) in params.iter().enumerate() {
                 mapped[i * 4..i * 4 + 4].copy_from_slice(&value.to_ne_bytes());
             }
