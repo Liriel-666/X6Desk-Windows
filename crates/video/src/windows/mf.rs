@@ -10,8 +10,12 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use windows::{
+    core::Interface,
+    Win32::Foundation::HMODULE,
+};
 use windows::Win32::{
-    Foundation::HMODULE,
+
     Graphics::{
         Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
         Direct3D11::{
@@ -120,6 +124,17 @@ pub(crate) struct D3D11Manager {
     pub token: u32,
     _device: ID3D11Device,
     _context: ID3D11DeviceContext,
+    // These are dropped after the COM interface fields above.
+    _runtime: MediaFoundation,
+    _com: ComApartment,
+}
+
+impl D3D11Manager {
+    /// Raw IUnknown pointer for MFT_MESSAGE_SET_D3D_MANAGER. Use only on the
+    /// same worker thread that owns this manager.
+    pub(crate) fn raw_manager(&self) -> usize {
+        self.manager.as_raw() as usize
+    }
 }
 
 /// Create a D3D11 video device on the same physical adapter selected by wgpu's
@@ -128,8 +143,8 @@ pub(crate) struct D3D11Manager {
 /// conservative CPU copy until explicit D3D11/D3D12 resource synchronization
 /// has been implemented.
 pub(crate) fn d3d11_manager(info: &wgpu::AdapterInfo) -> Result<D3D11Manager, String> {
-    let _runtime = MediaFoundation::acquire()?;
-    let _com = ComApartment::mta()?;
+    let runtime = MediaFoundation::acquire()?;
+    let com = ComApartment::mta()?;
     let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
         .map_err(|e| format!("CreateDXGIFactory1 failed: {e}"))?;
     let mut matched = None;
@@ -180,7 +195,14 @@ pub(crate) fn d3d11_manager(info: &wgpu::AdapterInfo) -> Result<D3D11Manager, St
     unsafe { manager.ResetDevice(&device, token) }
         .map_err(|e| format!("IMFDXGIDeviceManager::ResetDevice failed: {e}"))?;
 
-    Ok(D3D11Manager { manager, token, _device: device, _context: context })
+    Ok(D3D11Manager {
+        manager,
+        token,
+        _device: device,
+        _context: context,
+        _runtime: runtime,
+        _com: com,
+    })
 }
 
 /// Hardware transforms found by Media Foundation. These are machine-wide
