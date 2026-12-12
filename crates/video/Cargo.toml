@@ -14,6 +14,17 @@ pollster.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu-hal = { workspace = true, features = ["vulkan"] }
 
+# Windows: D3D12 through wgpu and Media Foundation for hardware video transforms.
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+] }
+
 # VideoToolbox decode and encode into IOSurfaces that Metal (wgpu's backend there) copies from and to
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu-hal = { workspace = true, features = ["metal"] }
