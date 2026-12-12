@@ -38,8 +38,8 @@ References:
 
 ## Porting milestones
 
-- [ ] Establish a Windows x64 build and keep it in CI.
-- [ ] Add a Windows wgpu/D3D12 GPU implementation and adapter selection.
+- [x] Add a Windows x64 CI workflow that checks the video crate and app, builds a release executable, and assembles a portable ZIP artifact (build result still pending).
+- [x] Add a Windows wgpu/D3D12 adapter discovery and device-opening API (not yet integrated into the app's global GPU selection).
 - [ ] Implement Media Foundation H.264/H.265 decode to NV12/P010.
 - [ ] Implement Media Foundation H.264/H.265 encode from NV12/P010.
 - [ ] Add cross-device texture transfer/synchronization and test Intel + AMD combinations.
@@ -49,5 +49,8 @@ References:
 ## Current status
 
 The Linux Vulkan Video and macOS VideoToolbox implementations are not Windows
-implementations. This document and the Windows CI job are the port's foundation;
-they do not claim that Windows playback or export is implemented yet.
+implementations. The Windows branch now has a separate D3D12 adapter/device API
+and a CI path intended to produce a portable ZIP. Adapter selection is not yet
+wired into the desktop app. Media Foundation decode/encode, X6 playback/stitching,
+export validation, and GPU interop are still outstanding; no working Windows
+release is claimed until the CI build and real-camera-file tests pass.
