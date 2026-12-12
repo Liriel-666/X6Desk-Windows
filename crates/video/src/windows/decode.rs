@@ -1,0 +1,174 @@
+//! Windows decoder API compatible with the shared player pipeline.
+//!
+//! The ring and GPU plane contract are implemented here. Media Foundation's
+//! MFT decoder is deliberately isolated from the ring: the remaining work is
+//! to feed access units with their sample timestamps and drain reordered MFT
+//! outputs into the matching ring slots. Returning a fabricated frame here
+//! would corrupt B-frame presentation order, so decode() fails explicitly.
+use crate::{
+    Error, Result,
+    Gpu,
+    pic::{Codec, St, OUT as MIN_OUT},
+};
+use std::{
+    ops::Deref,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+
+pub const OUT: usize = MIN_OUT;
+const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
+    .union(wgpu::TextureUsages::COPY_SRC)
+    .union(wgpu::TextureUsages::COPY_DST);
+
+/// The decoded ring: one luma and one chroma texture per frame slot.
+/// NV12 uses R8/RG8; P010 uses R16/RG16.
+pub struct Ring {
+    tex: Vec<[wgpu::Texture; 2]>,
+    deep: bool,
+    done: AtomicU64,
+    free: Mutex<u64>,
+    freed: Condvar,
+}
+
+impl Ring {
+    pub fn deep(&self) -> bool { self.deep }
+
+    pub fn planes(&self, frame: u64) -> [wgpu::TextureView; 2] {
+        self.tex[(frame % self.tex.len() as u64) as usize]
+            .each_ref()
+            .map(|texture| texture.create_view(&Default::default()))
+    }
+
+    pub fn plane(&self, frame: u64, index: usize) -> wgpu::TexelCopyTextureInfo<'_> {
+        self.tex[(frame % self.tex.len() as u64) as usize][index].as_image_copy()
+    }
+
+    pub fn textures(&self, frame: u64) -> impl Iterator<Item = &wgpu::Texture> {
+        self.tex[(frame % self.tex.len() as u64) as usize].iter()
+    }
+
+    pub fn slots(&self) -> usize { self.tex.len() }
+    pub fn ready(&self) -> u64 { self.done.load(Relaxed) }
+
+    pub fn acquire(&self, _gpu: &Gpu, _frame: u64) {}
+
+    pub fn release(&self, _gpu: &Gpu, frame: u64) {
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        *free = (*free).max(frame + 1);
+        self.done.store((*free).max(self.done.load(Relaxed)), Relaxed);
+        self.freed.notify_all();
+    }
+}
+
+/// One compressed stream's decoder. The Media Foundation transform is created
+/// lazily on the decode worker so COM apartment and transform affinity are
+/// respected. The current backend refuses to fake a decoded frame until its
+/// timestamp/reorder drain path is complete.
+pub struct Decoder {
+    pub ring: Arc<Ring>,
+    pub w: u32,
+    pub h: u32,
+    pub view: [u32; 4],
+    pub frame: u64,
+    pub failed: u64,
+    pub took: Duration,
+    codec: Codec,
+    st: St,
+}
+
+impl Deref for Decoder {
+    type Target = Ring;
+    fn deref(&self) -> &Ring { &self.ring }
+}
+
+impl Decoder {
+    pub fn new<P: AsRef<[u8]>>(
+        gpu: &Gpu, codec: Codec, params: &[P], w: u32, h: u32,
+    ) -> Result<Decoder> {
+        Self::with_out(gpu, codec, params, w, h, OUT)
+    }
+
+    pub fn with_out<P: AsRef<[u8]>>(
+        gpu: &Gpu, codec: Codec, params: &[P], w: u32, h: u32, out: usize,
+    ) -> Result<Decoder> {
+        if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 {
+            return Err(Error::Bad("picture size must be positive and even"));
+        }
+        let mut st = match codec {
+            Codec::H264 => St::H264(Default::default()),
+            Codec::H265 => St::H265(Default::default()),
+        };
+        for param in params.iter().map(AsRef::as_ref).filter(|p| p.len() > 2) {
+            st.put(param)?;
+        }
+        let (coded_w, coded_h, view, deep) = match &st {
+            St::H264(state) => {
+                let sps = state.sps.iter().flatten().next().ok_or(Error::Bad("no H.264 SPS"))?;
+                (sps.width_mbs * 16, sps.height_mbs * 16, sps.view(), false)
+            }
+            St::H265(state) => {
+                let sps = state.sps.iter().flatten().next().ok_or(Error::Bad("no H.265 SPS"))?;
+                (sps.width, sps.height, sps.view(), sps.depth > 8)
+            }
+        };
+        let (w, h) = (w.max(coded_w), h.max(coded_h));
+        if w % 2 != 0 || h % 2 != 0 {
+            return Err(Error::Bad("coded picture size must be even"));
+        }
+
+        let (y_format, uv_format) = if deep {
+            (wgpu::TextureFormat::R16Unorm, wgpu::TextureFormat::Rg16Unorm)
+        } else {
+            (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
+        };
+        let tex = (0..out.max(OUT)).map(|_| {
+            [
+                gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Windows decoded luma"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                    format: y_format, usage: USAGE, view_formats: &[],
+                }),
+                gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Windows decoded chroma"),
+                    size: wgpu::Extent3d { width: w / 2, height: h / 2, depth_or_array_layers: 1 },
+                    mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                    format: uv_format, usage: USAGE, view_formats: &[],
+                }),
+            ]
+        }).collect();
+
+        Ok(Decoder {
+            ring: Arc::new(Ring {
+                tex, deep, done: AtomicU64::new(0),
+                free: Mutex::new(0), freed: Condvar::new(),
+            }),
+            w, h, view, frame: 0, failed: 0, took: Duration::ZERO, codec, st,
+        })
+    }
+
+    /// The caller may use the same gate contract as Linux/macOS. Windows decode
+    /// does not yet submit any wgpu work while this backend is incomplete.
+    pub fn gated(self, _gate: &'static std::sync::RwLock<()>) -> Decoder { self }
+
+    pub fn failed(&self) -> u64 { self.failed }
+
+    pub fn restart(&mut self) {
+        self.frame = 0;
+        match &mut self.st {
+            St::H264(state) => state.restart(),
+            St::H265(state) => state.restart(),
+        }
+    }
+
+    pub fn decode(&mut self, _gpu: &Gpu, _access_unit: &[&[u8]]) -> Result<u64> {
+        let codec = match self.codec { Codec::H264 => "H.264", Codec::H265 => "H.265" };
+        Err(Error::Gpu(format!(
+            "Windows {codec} MFT decoder is not connected to the timestamped output queue yet; no frame was fabricated"
+        )))
+    }
+}
