@@ -23,7 +23,10 @@ pub struct Input {
     deep: bool,
     pub w: u32,
     pub h: u32,
-    ready: Mutex<u64>,
+    /// Highest frame index submitted by the producer (exclusive).
+    filled: Mutex<u64>,
+    /// Highest frame index no longer referenced by the encoder (exclusive).
+    done: Mutex<u64>,
     freed: Condvar,
     key: AtomicBool,
     copy: Copy,
@@ -36,16 +39,27 @@ impl Input {
 
     pub fn acquire(&self, _gpu: &Gpu, frame: u64) -> Result<()> {
         let Some(need) = (frame + 1).checked_sub(SLOTS as u64) else { return Ok(()); };
-        let ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
-        let (ready, _) = self.freed.wait_timeout_while(ready, WAIT, |n| *n < need)
+        let done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        let (done, _) = self.freed.wait_timeout_while(done, WAIT, |n| *n < need)
             .unwrap_or_else(|e| e.into_inner());
-        if *ready >= need { Ok(()) } else { Err(Error::Full) }
+        if *done >= need { Ok(()) } else { Err(Error::Full) }
     }
 
     pub fn release(&self, _gpu: &Gpu, frame: u64) {
-        let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
-        *ready = (*ready).max(frame + 1);
+        let mut filled = self.filled.lock().unwrap_or_else(|e| e.into_inner());
+        *filled = (*filled).max(frame + 1);
+    }
+
+    /// The frame was accepted by the encoder and its input surface can be reused.
+    pub(crate) fn mark_done(&self, frame: u64) {
+        let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        *done = (*done).max(frame + 1);
         self.freed.notify_all();
+    }
+
+    /// The highest submitted frame count (exclusive).
+    pub(crate) fn filled(&self) -> u64 {
+        *self.filled.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn key(&self) {
@@ -210,7 +224,7 @@ impl Encoder {
         ]).collect();
         let input = Arc::new(Input {
             tex, deep: cfg.deep, w: cfg.w, h: cfg.h,
-            ready: Mutex::new(0), freed: Condvar::new(),
+            filled: Mutex::new(0), done: Mutex::new(0), freed: Condvar::new(),
             key: AtomicBool::new(false), copy: Copy::new(&gpu.device),
         });
         // Probe the platform transform presence now; the actual MFT session must
