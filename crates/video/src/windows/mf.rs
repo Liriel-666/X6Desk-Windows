@@ -33,6 +33,7 @@ use windows::{
         MFCreateDXGIDeviceManager, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010,
     },
+    },
 };
  
 const MF_VERSION: u32 = 0x0002_0070;
