@@ -18,6 +18,7 @@ wgpu-hal = { workspace = true, features = ["vulkan"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, features = ["dx12"] }
 windows = { version = "0.62.2", default-features = false, features = [
+    "std",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
