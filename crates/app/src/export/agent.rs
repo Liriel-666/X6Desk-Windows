@@ -1046,13 +1046,18 @@ impl Render for Agent {
                 ::export::scoped(&g.device, || Ok(stitch::Ctx::new(&g.device, &g.queue)))
                     .map_err(|e| Step(2, e))?;
                 let dec = decode(g, &say).map_err(|(n, w)| Step(n, w))?;
-                match ::export::scoped(&g.device, || check::pcm(g, PCM)) {
-                    Ok(None) => {}
-                    Ok(Some(w)) => say(format!("the pixel check skipped: {w}")),
-                    Err(e) => {
-                        return Err(Step(4, format!("the decoder's pictures are wrong: {e}")));
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    match ::export::scoped(&g.device, || check::pcm(g, PCM)) {
+                        Ok(None) => {}
+                        Ok(Some(w)) => say(format!("the pixel check skipped: {w}")),
+                        Err(e) => {
+                            return Err(Step(4, format!("the decoder's pictures are wrong: {e}")));
+                        }
                     }
                 }
+                #[cfg(target_os = "windows")]
+                say("the pixel self-test is unavailable on Windows until the MFT decoder is connected".into());
                 Ok((dec, encode(g, &say)))
             },
         )
