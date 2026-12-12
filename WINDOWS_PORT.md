@@ -40,8 +40,8 @@ References:
 
 - [x] Add a Windows x64 CI workflow that checks the video crate and app, builds a release executable, and assembles a portable ZIP artifact (build result still pending).
 - [x] Add a Windows wgpu/D3D12 adapter discovery and device-opening API (not yet integrated into the app's global GPU selection).
-- [ ] Implement Media Foundation H.264/H.265 decode to NV12/P010.
-- [ ] Implement Media Foundation H.264/H.265 encode from NV12/P010.
+- [ ] Implement the Windows `Decoder`/`Ring` API and Media Foundation H.264/H.265 decode to NV12/P010; the app's clip/player pipeline still depends on these types.
+- [ ] Implement the Windows `Encoder`/`Input` API and Media Foundation H.264/H.265 encode from NV12/P010; live output and export still depend on these types.
 - [ ] Add cross-device texture transfer/synchronization and test Intel + AMD combinations.
 - [ ] Verify Insta360 X6 .insv parsing, stitching, gyro metadata, and export.
 - [ ] Package a portable folder (executable plus required runtime assets), no installer.
@@ -49,8 +49,9 @@ References:
 ## Current status
 
 The Linux Vulkan Video and macOS VideoToolbox implementations are not Windows
-implementations. The Windows branch now has a separate D3D12 adapter/device API
-and a CI path intended to produce a portable ZIP. Adapter selection is not yet
-wired into the desktop app. Media Foundation decode/encode, X6 playback/stitching,
+implementations. The Windows branch now exposes a shared D3D12 graphics-device API and Windows
+adapter listing/selection through the same GPU manager used by the desktop app.
+The app is not yet buildable on Windows because its player/export/live pipelines
+still require the platform-specific Decoder, Ring, Encoder and Input APIs. Media Foundation decode/encode, X6 playback/stitching,
 export validation, and GPU interop are still outstanding; no working Windows
 release is claimed until the CI build and real-camera-file tests pass.
