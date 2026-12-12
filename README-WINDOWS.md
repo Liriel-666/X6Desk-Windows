@@ -13,6 +13,10 @@ Insta360 X6 release.
 No installer is used. The application is built for Windows x64 with the MSVC
 Rust target.
 
+## X6 camera compatibility
+
+The Windows target and the camera-format port are separate tasks. The current stitching calibration is still X5-specific; the X6 lens IDs, front/back geometry, IMU coordinate conversion and video-track order are not yet validated. See [X6_COMPATIBILITY.md](X6_COMPATIBILITY.md) for the concrete blockers and validation plan. Do not treat a successful Windows compile as evidence that X6 footage is supported.
+
 ## Current Windows-port status
 
 - Direct3D 12 adapter discovery/device creation is implemented in the Windows video backend.
