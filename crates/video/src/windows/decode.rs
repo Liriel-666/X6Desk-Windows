@@ -11,6 +11,7 @@ use crate::{
     pic::{Codec, St, OUT as MIN_OUT},
 };
 use std::{
+    collections::BTreeSet,
     ops::Deref,
     sync::{
         Arc, Condvar, Mutex,
@@ -29,7 +30,11 @@ const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
 pub struct Ring {
     tex: Vec<[wgpu::Texture; 2]>,
     deep: bool,
+    /// Contiguous presentation readiness watermark consumed by the player.
     done: AtomicU64,
+    /// MFT output can arrive out of decode order; retain later completed slots
+    /// until all earlier frame indices have also been copied into the ring.
+    ready_pending: Mutex<BTreeSet<u64>>,
     free: Mutex<u64>,
     freed: Condvar,
 }
@@ -56,7 +61,13 @@ impl Ring {
 
     /// Mark an output slot ready only after its MFT output has been copied to wgpu.
     pub(crate) fn mark_ready(&self, frame: u64) {
-        self.done.fetch_max(frame + 1, Relaxed);
+        let mut pending = self.ready_pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.insert(frame);
+        let mut ready = self.done.load(Relaxed);
+        while pending.remove(&ready) {
+            ready += 1;
+        }
+        self.done.store(ready, Relaxed);
     }
 
     pub fn acquire(&self, _gpu: &Gpu, _frame: u64) {}
@@ -166,6 +177,7 @@ impl Decoder {
         Ok(Decoder {
             ring: Arc::new(Ring {
                 tex, deep, done: AtomicU64::new(0),
+                ready_pending: Mutex::new(BTreeSet::new()),
                 free: Mutex::new(0), freed: Condvar::new(),
             }),
             w, h, view, frame: 0, failed: 0, took: Duration::ZERO, codec, st,
