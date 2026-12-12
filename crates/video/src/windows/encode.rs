@@ -71,11 +71,22 @@ impl Input {
     pub fn copy_buffer(
         &self, gpu: &Gpu, buffer: &wgpu::Buffer, offset: u64, pitch: u32, frame: u64,
     ) -> Result<wgpu::CommandBuffer> {
-        let bytes = 1 + self.deep as u32;
-        let need = offset + pitch as u64 * (self.h + self.h / 2) as u64;
-        if pitch < self.w * bytes || !pitch.is_multiple_of(2 * bytes)
-            || !offset.is_multiple_of(2 * bytes as u64)
-            || need > buffer.size()
+        let bytes = 1u64 + self.deep as u64;
+        let pitch64 = u64::from(pitch);
+        let y_bytes = pitch64.checked_mul(u64::from(self.h));
+        let total_bytes = pitch64.checked_mul(u64::from(self.h) + u64::from(self.h / 2));
+        let uv_offset = y_bytes.and_then(|n| offset.checked_add(n));
+        let end = total_bytes.and_then(|n| offset.checked_add(n));
+        let Some((uv_offset, end)) = uv_offset.zip(end) else {
+            return Err(Error::Bad("encoder buffer layout overflow"));
+        };
+        let row_bytes = u64::from(self.w).checked_mul(bytes);
+        if row_bytes.is_none_or(|row| pitch64 < row)
+            || pitch64 % (2 * bytes) != 0
+            || offset % (2 * bytes) != 0
+            || end > buffer.size()
+            || offset > u64::from(u32::MAX)
+            || uv_offset > u64::from(u32::MAX)
             || !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
         {
             return Err(Error::Bad("buffer layout does not fit the encoder picture"));
@@ -85,7 +96,7 @@ impl Input {
         self.copy.run(gpu, &mut encoder, buffer, y, [offset as u32, pitch, self.deep as u32, 0]);
         self.copy.run(
             gpu, &mut encoder, buffer, uv,
-            [(offset + pitch as u64 * self.h as u64) as u32, pitch, self.deep as u32, 1],
+            [uv_offset as u32, pitch, self.deep as u32, 1],
         );
         Ok(encoder.finish())
     }
