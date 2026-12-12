@@ -34,7 +34,8 @@ pub use mac::{decode, encode, gpu};
 pub use decode::{Decoder, Ring};
 pub use pic::Codec;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use encode::{Cfg, Encoder, Input, Packet, Rate};
+pub use encode::{Encoder, Input};
+pub use stream::{Cfg, Packet, Rate};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use gpu::Gpu;
 #[cfg(target_os = "linux")]
