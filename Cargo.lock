@@ -9371,6 +9371,7 @@ dependencies = [
  "pollster 1.0.1",
  "wgpu",
  "wgpu-hal",
+ "windows",
 ]
 
 [[package]]
