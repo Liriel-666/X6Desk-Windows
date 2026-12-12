@@ -373,7 +373,16 @@ fn transform_count(
 /// when a real clip or export session is created.
 pub(crate) fn hardware_codecs() -> Result<HardwareCodecs, String> {
     static CODECS: OnceLock<Result<HardwareCodecs, String>> = OnceLock::new();
-    CODECS.get_or_init(discover_hardware_codecs).clone()
+    CODECS.get_or_init(|| {
+        // The Settings page can call this from a UI STA. MFTEnumEx and every
+        // COM activation must instead run on a dedicated MTA thread.
+        std::thread::Builder::new()
+            .name("Media Foundation discovery".into())
+            .spawn(discover_hardware_codecs)
+            .map_err(|e| format!("could not start Media Foundation discovery worker: {e}"))?
+            .join()
+            .unwrap_or_else(|_| Err("Media Foundation discovery worker panicked".into()))
+    }).clone()
 }
 
 fn discover_hardware_codecs() -> Result<HardwareCodecs, String> {
