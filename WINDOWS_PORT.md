@@ -56,7 +56,7 @@ References:
 - [x] Add an apartment-bound hardware-MFT activation wrapper with explicit shutdown and COM/MF lifetime ownership; MFT enumeration runs on a dedicated COM MTA worker.
 - [x] Add a combined adapter-bound MFT session constructor that creates the selected adapter's D3D11 manager, activates the transform on the same MTA thread, and attaches the manager before media-type negotiation.
 - [x] Make the COM apartment lease non-Send/non-Sync and reject an existing STA instead of treating it as an MTA.
-- [ ] Wire the adapter-specific manager and activated MFT into decoder/encoder media-type negotiation and stream lifetime.
+- [x] Add progressive video media-type construction and single-stream decoder input/output type negotiation, including dimensions, frame rate, pixel aspect ratio, and negotiated output-buffer requirements.
 - [ ] Add D3D11/MFT-to-D3D12/wgpu texture transfer and synchronization; test Intel + AMD combinations.
 - [ ] Implement a timestamped asynchronous decoder output queue that preserves H.264/H.265 B-frame order.
 - [x] Recognize X6 bare-air lens ID 193 in V6 offset parsing and reject mismatched dual-lens IDs/dimensions; this is synthetic structural coverage only, not validation of X6 projection geometry.
@@ -69,13 +69,13 @@ The Linux Vulkan Video and macOS VideoToolbox implementations are not Windows
 implementations. The Windows branch now exposes a shared D3D12 graphics-device API, adapter listing/selection,
 a process-wide Media Foundation runtime and hardware-transform enumeration, an adapter-matched
 D3D11 video-device manager with its D3D-aware MFT attachment helper and a combined
-adapter-bound MFT session constructor, plus the shared
+adapter-bound MFT session constructor, plus a progressive video media-type builder and single-stream decoder type-negotiation entry point, plus the shared
 Decoder/Ring and Encoder/Input compatibility types. The encoder input has a GPU-side copy
 path from the renderer's NV12/P010 buffer into plane textures.
 
-The compatibility types are not yet a working codec backend: the decoder deliberately returns
+The media-type negotiation helper is not yet connected to a decode worker or sample submission. The compatibility types are not yet a working codec backend: the decoder deliberately returns
 an explicit unsupported error rather than inventing frames, and the encoder does not yet create
-an MFT session or emit packets. The remaining major work is wiring the MFT activation wrapper into real codec sessions, negotiating input/output
-media types, implementing asynchronous ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,
+an MFT session or emit packets. The remaining major work is wiring negotiated MFT sessions into real codec workers, implementing
+ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,
 transferring NV12/P010 surfaces, and validating real X6 files. No working Windows release is claimed until the app builds and actual X6 recordings
 play, stitch, stabilize and export correctly.

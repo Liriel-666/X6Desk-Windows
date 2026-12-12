@@ -28,8 +28,10 @@ use windows::{
         MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
         MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
-        MFCreateDXGIDeviceManager, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_HEVC,
-        MFVideoFormat_NV12, MFVideoFormat_P010,
+        MFCreateDXGIDeviceManager, MFCreateMediaType, MFMediaType_Video,
+        MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+        MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFVideoFormat_H264, MFVideoFormat_HEVC,
+        MFVideoFormat_NV12, MFVideoFormat_P010, MFT_OUTPUT_STREAM_INFO,
     },
 };
  
@@ -276,6 +278,77 @@ impl AdapterMftSession {
     pub(crate) fn transform(&self) -> &IMFTransform {
         &self.session.transform
     }
+
+    /// Negotiate a single-stream compressed-video decoder and return the
+    /// transform's output-buffer requirements. Stream IDs are zero for the
+    /// single-stream hardware decoder MFTs selected by MFTEnumEx.
+    #[allow(dead_code)]
+    pub(crate) fn configure_video_decoder(
+        &self,
+        input_subtype: windows::core::GUID,
+        output_subtype: windows::core::GUID,
+        width: u32,
+        height: u32,
+        frame_rate_num: u32,
+        frame_rate_den: u32,
+    ) -> Result<MFT_OUTPUT_STREAM_INFO, String> {
+        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+            return Err("decoder dimensions must be positive even values".into());
+        }
+        if frame_rate_num == 0 || frame_rate_den == 0 {
+            return Err("decoder frame rate numerator and denominator must be positive".into());
+        }
+
+        let input_type = video_media_type(
+            input_subtype, width, height, frame_rate_num, frame_rate_den,
+        )?;
+        let output_type = video_media_type(
+            output_subtype, width, height, frame_rate_num, frame_rate_den,
+        )?;
+        unsafe {
+            self.session.transform.SetInputType(0, &input_type, 0)
+        }.map_err(|e| format!("MFT SetInputType failed: {e}"))?;
+        unsafe {
+            self.session.transform.SetOutputType(0, &output_type, 0)
+        }.map_err(|e| format!("MFT SetOutputType failed: {e}"))?;
+        unsafe {
+            self.session.transform.GetOutputStreamInfo(0)
+        }.map_err(|e| format!("MFT GetOutputStreamInfo failed after negotiation: {e}"))
+    }
+}
+
+/// Construct a progressive, square-pixel video media type. MF stores frame
+/// dimensions and rational values as two packed 32-bit integers in UINT64.
+fn video_media_type(
+    subtype: windows::core::GUID,
+    width: u32,
+    height: u32,
+    frame_rate_num: u32,
+    frame_rate_den: u32,
+) -> Result<windows::Win32::Media::MediaFoundation::IMFMediaType, String> {
+    let media_type = unsafe { MFCreateMediaType() }
+        .map_err(|e| format!("MFCreateMediaType failed: {e}"))?;
+    unsafe {
+        media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .map_err(|e| format!("setting MF major type failed: {e}"))?;
+        media_type.SetGUID(&MF_MT_SUBTYPE, &subtype)
+            .map_err(|e| format!("setting MF subtype failed: {e}"))?;
+        media_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))
+            .map_err(|e| format!("setting MF frame size failed: {e}"))?;
+        media_type.SetUINT64(
+            &MF_MT_FRAME_RATE, pack_u32_pair(frame_rate_num, frame_rate_den),
+        ).map_err(|e| format!("setting MF frame rate failed: {e}"))?;
+        media_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))
+            .map_err(|e| format!("setting MF pixel aspect ratio failed: {e}"))?;
+        // MFVideoInterlace_Progressive has the documented value 2.
+        media_type.SetUINT32(&MF_MT_INTERLACE_MODE, 2)
+            .map_err(|e| format!("setting MF interlace mode failed: {e}"))?;
+    }
+    Ok(media_type)
+}
+
+fn pack_u32_pair(high: u32, low: u32) -> u64 {
+    (u64::from(high) << 32) | u64::from(low)
 }
 
 /// Activate a hardware transform on the worker that owns the D3D11 device
@@ -454,6 +527,12 @@ fn discover_hardware_codecs() -> Result<HardwareCodecs, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn media_foundation_rational_values_pack_high_then_low() {
+        assert_eq!(super::pack_u32_pair(3840, 2160), 0x0000_0F00_0000_0870);
+        assert_eq!(super::pack_u32_pair(30000, 1001), 0x0000_7530_0000_03E9);
+    }
+
     #[test]
     fn enum_flag_has_hardware_filter() {
         use windows::Win32::Media::MediaFoundation::{
