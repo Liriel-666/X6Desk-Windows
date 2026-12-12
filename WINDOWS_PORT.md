@@ -51,6 +51,7 @@ References:
 - [x] Add Windows `Decoder`/`Ring` compatibility types and allocate NV12/P010 plane textures; actual MFT input, asynchronous output drain, sample timestamps and B-frame reordering are still missing.
 - [x] Add Windows `Encoder`/`Input` compatibility types and a wgpu render-pass copy from the export buffer into NV12/P010 planes; actual MFT session creation, frame submission, parameter-set extraction and packet drain are still missing.
 - [ ] Connect Media Foundation decoder output to the timestamped frame queue used by Player and Export; preserve B-frame presentation order and seek/restart semantics.
+- [x] Add timestamped compressed-sample submission to an activated decoder MFT and a ProcessOutput drain primitive that returns owned bytes with the MFT presentation timestamp.
 - [ ] Connect Media Foundation encoder input/output to Export and RTMP; produce validated SPS/PPS/VPS and MP4/FLV packets.
 - [x] Create a D3D11 video device on the DXGI adapter matching the selected D3D12 GPU and expose the `MF_SA_D3D11_AWARE` / `MFT_MESSAGE_SET_D3D_MANAGER` attachment helper.
 - [x] Add an apartment-bound hardware-MFT activation wrapper with explicit shutdown and COM/MF lifetime ownership; MFT enumeration runs on a dedicated COM MTA worker.
@@ -73,7 +74,7 @@ adapter-bound MFT session constructor, plus a progressive video media-type build
 Decoder/Ring and Encoder/Input compatibility types. The encoder input has a GPU-side copy
 path from the renderer's NV12/P010 buffer into plane textures.
 
-The media-type negotiation helper currently targets the conventional stream-ID-zero, single-input/single-output MFT shape and is not yet connected to a decode worker or sample submission. Transforms requiring custom stream IDs or multiple streams still need explicit handling. The compatibility types are not yet a working codec backend: the decoder deliberately returns
+The media-type negotiation and sample I/O helpers currently target the conventional stream-ID-zero, single-input/single-output MFT shape. They can submit a timestamped compressed access unit and retrieve one output sample with its presentation timestamp, but they are not yet connected to a decode worker, a timestamp-to-frame-slot map, or the wgpu plane upload path. Transforms requiring custom stream IDs or multiple streams still need explicit handling. The compatibility types are not yet a working codec backend: the decoder deliberately returns
 an explicit unsupported error rather than inventing frames, and the encoder does not yet create
 an MFT session or emit packets. The remaining major work is wiring the MFT activation wrapper into real codec sessions, negotiating input/output
 media types, implementing asynchronous ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,

@@ -24,14 +24,17 @@ use windows::{
     },
     Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1},
     Win32::Media::MediaFoundation::{
-        IMFActivate, IMFDXGIDeviceManager, IMFTransform, MFTEnumEx, MFT_REGISTER_TYPE_INFO,
-        MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+        IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample, IMFTransform,
+        MFTEnumEx, MFT_REGISTER_TYPE_INFO, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
+        MFT_ENUM_FLAG_SORTANDFILTER, MFT_OUTPUT_DATA_BUFFER,
+        MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFCreateMemoryBuffer, MFCreateSample,
         MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFCreateMediaType, MFMediaType_Video,
         MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
         MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010, MFT_OUTPUT_STREAM_INFO,
+        MF_E_TRANSFORM_NEED_MORE_INPUT,
     },
 };
  
@@ -310,6 +313,134 @@ impl AdapterMftSession {
             self.session.transform.GetOutputStreamInfo(0)
         }.map_err(|e| format!("MFT GetOutputStreamInfo failed after negotiation: {e}"))
     }
+ 
+    /// Submit one complete compressed access unit as a timestamped MF sample.
+    /// The timestamp is caller-defined 100-ns presentation time; callers should
+    /// use a unique monotonic token when they need exact frame-slot recovery.
+    #[allow(dead_code)]
+    pub(crate) fn submit_access_unit(
+        &self,
+        stream_id: u32,
+        access_unit: &[u8],
+        timestamp_100ns: i64,
+        duration_100ns: i64,
+    ) -> Result<(), String> {
+        if access_unit.is_empty() {
+            return Err("cannot submit an empty compressed access unit".into());
+        }
+        if duration_100ns <= 0 {
+            return Err("compressed sample duration must be positive".into());
+        }
+        let length = u32::try_from(access_unit.len())
+            .map_err(|_| "compressed access unit exceeds Media Foundation's 32-bit buffer limit")?;
+        let buffer = unsafe { MFCreateMemoryBuffer(length) }
+            .map_err(|e| format!("MFCreateMemoryBuffer failed: {e}"))?;
+        copy_into_media_buffer(&buffer, access_unit)?;
+        unsafe { buffer.SetCurrentLength(length) }
+            .map_err(|e| format!("IMFMediaBuffer::SetCurrentLength failed: {e}"))?;
+
+        let sample = unsafe { MFCreateSample() }
+            .map_err(|e| format!("MFCreateSample failed: {e}"))?;
+        unsafe { sample.AddBuffer(&buffer) }
+            .map_err(|e| format!("IMFSample::AddBuffer failed: {e}"))?;
+        unsafe { sample.SetSampleTime(timestamp_100ns) }
+            .map_err(|e| format!("IMFSample::SetSampleTime failed: {e}"))?;
+        unsafe { sample.SetSampleDuration(duration_100ns) }
+            .map_err(|e| format!("IMFSample::SetSampleDuration failed: {e}"))?;
+        unsafe { self.session.transform.ProcessInput(stream_id, &sample, 0) }
+            .map_err(|e| format!("IMFTransform::ProcessInput failed: {e}"))
+    }
+
+    /// Pull one decoded output sample. None means the transform currently
+    /// needs more input; callers must keep draining after each accepted sample.
+    #[allow(dead_code)]
+    pub(crate) fn try_read_output(
+        &self,
+        stream_id: u32,
+        output_info: MFT_OUTPUT_STREAM_INFO,
+    ) -> Result<Option<MfOutputSample>, String> {
+        let transform = &self.session.transform;
+        let client_sample = if output_info.dwFlags
+            & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 == 0
+        {
+            let buffer = unsafe { MFCreateMemoryBuffer(output_info.cbSize.max(1)) }
+                .map_err(|e| format!("MFCreateMemoryBuffer for output failed: {e}"))?;
+            let sample = unsafe { MFCreateSample() }
+                .map_err(|e| format!("MFCreateSample for output failed: {e}"))?;
+            unsafe { sample.AddBuffer(&buffer) }
+                .map_err(|e| format!("adding output buffer to sample failed: {e}"))?;
+            Some(sample)
+        } else {
+            None
+        };
+
+        let mut output = MFT_OUTPUT_DATA_BUFFER {
+            dwStreamID: stream_id,
+            pSample: std::mem::ManuallyDrop::new(client_sample.clone()),
+            dwStatus: 0,
+            pEvents: std::mem::ManuallyDrop::new(None),
+        };
+        let mut status = 0u32;
+        let result = unsafe { transform.ProcessOutput(0, 1, &mut output, &mut status) };
+        let produced = std::mem::ManuallyDrop::into_inner(output.pSample);
+        let events = std::mem::ManuallyDrop::into_inner(output.pEvents);
+        drop(events);
+        if let Err(error) = result {
+            drop(produced);
+            if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
+                return Ok(None);
+            }
+            return Err(format!("IMFTransform::ProcessOutput failed: {error}"));
+        }
+        let sample = produced.or(client_sample)
+            .ok_or_else(|| "MFT reported output without returning a sample".to_string())?;
+        let timestamp_100ns = unsafe { sample.GetSampleTime() }
+            .map_err(|e| format!("decoded sample has no presentation timestamp: {e}"))?;
+        let buffer = unsafe { sample.ConvertToContiguousBuffer() }
+            .map_err(|e| format!("decoded sample buffer conversion failed: {e}"))?;
+        let data = copy_from_media_buffer(&buffer)?;
+        Ok(Some(MfOutputSample { timestamp_100ns, data }))
+    }
+
+}
+
+/// One decoded Media Foundation sample copied into owned system memory.
+#[allow(dead_code)]
+pub(crate) struct MfOutputSample {
+    pub timestamp_100ns: i64,
+    pub data: Vec<u8>,
+}
+
+fn copy_into_media_buffer(buffer: &IMFMediaBuffer, source: &[u8]) -> Result<(), String> {
+    let mut destination = ptr::null_mut();
+    unsafe { buffer.Lock(&mut destination, None, None) }
+        .map_err(|e| format!("IMFMediaBuffer::Lock for input failed: {e}"))?;
+    if destination.is_null() {
+        let _ = unsafe { buffer.Unlock() };
+        return Err("IMFMediaBuffer::Lock returned a null input pointer".into());
+    }
+    unsafe { ptr::copy_nonoverlapping(source.as_ptr(), destination, source.len()) };
+    unsafe { buffer.Unlock() }
+        .map_err(|e| format!("IMFMediaBuffer::Unlock for input failed: {e}"))
+}
+
+fn copy_from_media_buffer(buffer: &IMFMediaBuffer) -> Result<Vec<u8>, String> {
+    let length = unsafe { buffer.GetCurrentLength() }
+        .map_err(|e| format!("IMFMediaBuffer::GetCurrentLength failed: {e}"))? as usize;
+    let mut source = ptr::null_mut();
+    unsafe { buffer.Lock(&mut source, None, None) }
+        .map_err(|e| format!("IMFMediaBuffer::Lock for output failed: {e}"))?;
+    if source.is_null() && length != 0 {
+        let _ = unsafe { buffer.Unlock() };
+        return Err("IMFMediaBuffer::Lock returned a null output pointer".into());
+    }
+    let mut data = vec![0u8; length];
+    if length != 0 {
+        unsafe { ptr::copy_nonoverlapping(source, data.as_mut_ptr(), length) };
+    }
+    unsafe { buffer.Unlock() }
+        .map_err(|e| format!("IMFMediaBuffer::Unlock for output failed: {e}"))?;
+    Ok(data)
 }
 
 /// Construct a progressive, square-pixel video media type. MF stores frame
