@@ -31,26 +31,69 @@ pub use windows::gpu as windows_gpu;
 pub use mac::{decode, encode, gpu};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use decode::{Codec, Decoder, Ring};
+pub use decode::{Decoder, Ring};
+pub use pic::Codec;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use encode::{Cfg, Encoder, Input, Packet, Rate};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use gpu::Gpu;
 #[cfg(target_os = "linux")]
 pub use gpu::VideoQueue;
+#[cfg(target_os = "windows")]
+pub use windows::gpu::Gpu;
+
+/// Windows D3D12 adapters. Codec capabilities are deliberately reported as unavailable
+/// until the Media Foundation transform enumeration is implemented.
+#[cfg(target_os = "windows")]
+pub fn list(i: &wgpu::Instance) -> Vec<(wgpu::AdapterInfo, [String; 2], bool)> {
+    let adapters = pollster::block_on(i.enumerate_adapters(wgpu::Backends::DX12));
+    let default = adapters.iter().max_by_key(|a| match a.get_info().device_type {
+        wgpu::DeviceType::DiscreteGpu => 4,
+        wgpu::DeviceType::IntegratedGpu => 3,
+        wgpu::DeviceType::Other => 2,
+        wgpu::DeviceType::VirtualGpu => 1,
+        wgpu::DeviceType::Cpu => 0,
+    }).map(|a| a.get_info());
+    adapters.iter().map(|a| {
+        let info = a.get_info();
+        (info.clone(), ["not implemented (Media Foundation)".into(), "not implemented (Media Foundation)".into()], default.as_ref() == Some(&info))
+    }).collect()
+}
+
+#[cfg(target_os = "windows")]
+pub fn infos() -> Vec<(wgpu::AdapterInfo, bool)> {
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    d.backends = wgpu::Backends::DX12;
+    list(&wgpu::Instance::new(d)).into_iter().map(|(i, _, default)| (i, default)).collect()
+}
+
+#[cfg(target_os = "windows")]
+pub fn names() -> Vec<String> {
+    infos().into_iter().map(|(i, _)| i.name).collect()
+}
+
+#[cfg(target_os = "windows")]
+pub fn gpus() -> String {
+    let mut out = String::from("GPUs, for --gpu <index or a part of the name>:");
+    for (n, (info, codecs, default)) in {
+        let mut d = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        d.backends = wgpu::Backends::DX12;
+        list(&wgpu::Instance::new(d)).into_iter().enumerate()
+    } {
+        out += &format!("\n  {n}: {} (driver {} {}); decodes {}; encodes {}{}", info.name, info.driver, info.driver_info, codecs[0], codecs[1], if default { " (the default)" } else { "" });
+    }
+    out
+}
 
 /// The adapter `--gpu` chose for every `Gpu` of the process: an index in [`gpus`]' list or a part of an adapter's
 /// name ([`pick`]); unset, wgpu's high-performance adapter, as without the flag.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub static PICK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// [`PICK`] is a preference (the Settings screen's), not `--gpu`'s choice: when its device doesn't open, `Gpu::first`
 /// goes on with the others as without it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub static PREFER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The test hook's (`X5DESK_TEST=gpu-open-fail`): the device of the first adapter `Gpu::first` tries does not open.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Which of the adapters named `n` `w` means: index `w`, else the one whose name has `w` in it, in any case.
