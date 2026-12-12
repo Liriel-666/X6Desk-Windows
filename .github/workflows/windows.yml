@@ -15,6 +15,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - name: Show Windows toolchain
+        run: rustc -Vv
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
       - name: Check Windows video crate
