@@ -31,12 +31,18 @@ pub use windows::gpu as windows_gpu;
 
 #[cfg(target_os = "macos")]
 pub use mac::{decode, encode, gpu};
+#[cfg(target_os = "windows")]
+pub use windows::{decode, encode};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use decode::{Decoder, Ring};
+#[cfg(target_os = "windows")]
+pub use windows::decode::{Decoder, Ring};
 pub use pic::Codec;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use encode::{Encoder, Input};
+#[cfg(target_os = "windows")]
+pub use windows::encode::{Encoder, Input};
 pub use stream::{Cfg, Packet, Rate};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use gpu::Gpu;
