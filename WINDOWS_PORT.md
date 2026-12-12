@@ -51,7 +51,8 @@ References:
 - [ ] Connect Media Foundation decoder output to the timestamped frame queue used by Player and Export; preserve B-frame presentation order and seek/restart semantics.
 - [ ] Connect Media Foundation encoder input/output to Export and RTMP; produce validated SPS/PPS/VPS and MP4/FLV packets.
 - [x] Create a D3D11 video device on the DXGI adapter matching the selected D3D12 GPU and expose the `MF_SA_D3D11_AWARE` / `MFT_MESSAGE_SET_D3D_MANAGER` attachment helper.
-- [ ] Bind the adapter-specific D3D11 manager to each activated decoder/encoder MFT before media-type negotiation.
+- [x] Add an apartment-bound hardware-MFT activation wrapper with explicit shutdown and COM/MF lifetime ownership.
+- [ ] Wire the adapter-specific manager and activated MFT into decoder/encoder media-type negotiation and stream lifetime.
 - [ ] Add D3D11/MFT-to-D3D12/wgpu texture transfer and synchronization; test Intel + AMD combinations.
 - [ ] Implement a timestamped asynchronous decoder output queue that preserves H.264/H.265 B-frame order.
 - [ ] Verify Insta360 X6 .insv parsing, stitching, gyro metadata, and export.
@@ -68,7 +69,7 @@ path from the renderer's NV12/P010 buffer into plane textures.
 
 The compatibility types are not yet a working codec backend: the decoder deliberately returns
 an explicit unsupported error rather than inventing frames, and the encoder does not yet create
-an MFT session or emit packets. The remaining major work is activating and configuring MFT sessions with that manager, the asynchronous
-Media Foundation sample pipeline, per-frame timestamps/B-frame reordering, GPU/CPU surface transfer, and
-real-file validation. No working Windows release is claimed until the app builds and actual X6 recordings
+an MFT session or emit packets. The remaining major work is wiring the MFT activation wrapper into real codec sessions, negotiating input/output
+media types, implementing asynchronous ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,
+transferring NV12/P010 surfaces, and validating real X6 files. No working Windows release is claimed until the app builds and actual X6 recordings
 play, stitch, stabilize and export correctly.
