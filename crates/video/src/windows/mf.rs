@@ -10,12 +10,23 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, MFTEnumEx, MFT_REGISTER_TYPE_INFO, MFT_ENUM_FLAG,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
-    MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_HEVC,
-    MFVideoFormat_NV12, MFVideoFormat_P010,
+use windows::Win32::{
+    Foundation::HMODULE,
+    Graphics::{
+        Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
+        Direct3D11::{
+            D3D11CreateDevice, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+            ID3D11Device, ID3D11DeviceContext,
+        },
+        Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1},
+    },
+    Media::MediaFoundation::{
+        IMFActivate, IMFDXGIDeviceManager, MFTEnumEx, MFT_REGISTER_TYPE_INFO, MFT_ENUM_FLAG,
+        MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+        MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
+        MFCreateDXGIDeviceManager, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_HEVC,
+        MFVideoFormat_NV12, MFVideoFormat_P010,
+    },
 };
 
 const MF_VERSION: u32 = 0x0002_0070;
@@ -99,6 +110,77 @@ impl Drop for ComApartment {
             unsafe { CoUninitialize() };
         }
     }
+}
+
+/// D3D11 device and Media Foundation device manager for the selected DXGI adapter.
+/// Keep this object on the codec worker's COM MTA thread; COM interface wrappers
+/// are intentionally not sent between threads.
+pub(crate) struct D3D11Manager {
+    pub manager: IMFDXGIDeviceManager,
+    pub token: u32,
+    _device: ID3D11Device,
+    _context: ID3D11DeviceContext,
+}
+
+/// Create a D3D11 video device on the same physical adapter selected by wgpu's
+/// D3D12 backend, then wrap it in an IMFDXGIDeviceManager for D3D-aware MFTs.
+/// Frame surfaces are not yet shared with wgpu; the planned first bridge is a
+/// conservative CPU copy until explicit D3D11/D3D12 resource synchronization
+/// has been implemented.
+pub(crate) fn d3d11_manager(info: &wgpu::AdapterInfo) -> Result<D3D11Manager, String> {
+    let _runtime = MediaFoundation::acquire()?;
+    let _com = ComApartment::mta()?;
+    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
+        .map_err(|e| format!("CreateDXGIFactory1 failed: {e}"))?;
+    let mut matched = None;
+    for index in 0..64 {
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Ok(adapter) => adapter,
+            Err(_) => break,
+        };
+        let desc = unsafe { adapter.GetDesc1() }
+            .map_err(|e| format!("IDXGIAdapter1::GetDesc1 failed: {e}"))?;
+        if desc.VendorId == info.vendor && desc.DeviceId == info.device {
+            matched = Some(adapter);
+            break;
+        }
+    }
+    let adapter = matched.ok_or_else(|| format!(
+        "no DXGI adapter matches selected D3D12 adapter {} (vendor {:04x}, device {:04x})",
+        info.name, info.vendor, info.device
+    ))?;
+    let base: IDXGIAdapter = adapter.cast()
+        .map_err(|e| format!("IDXGIAdapter1 cast failed: {e}"))?;
+
+    let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+    let mut device: Option<ID3D11Device> = None;
+    let mut context: Option<ID3D11DeviceContext> = None;
+    let mut level = D3D_FEATURE_LEVEL_11_0;
+    unsafe {
+        D3D11CreateDevice(
+            &base,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            Some(&mut level),
+            Some(&mut context),
+        )
+    }.map_err(|e| format!("D3D11CreateDevice on {} failed: {e}", info.name))?;
+    let device = device.ok_or_else(|| "D3D11CreateDevice returned no device".to_string())?;
+    let context = context.ok_or_else(|| "D3D11CreateDevice returned no immediate context".to_string())?;
+
+    let mut token = 0u32;
+    let mut manager = None;
+    unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager) }
+        .map_err(|e| format!("MFCreateDXGIDeviceManager failed: {e}"))?;
+    let manager = manager.ok_or_else(|| "MFCreateDXGIDeviceManager returned no manager".to_string())?;
+    unsafe { manager.ResetDevice(&device, token) }
+        .map_err(|e| format!("IMFDXGIDeviceManager::ResetDevice failed: {e}"))?;
+
+    Ok(D3D11Manager { manager, token, _device: device, _context: context })
 }
 
 /// Hardware transforms found by Media Foundation. These are machine-wide
