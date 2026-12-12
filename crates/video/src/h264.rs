@@ -35,8 +35,11 @@ pub struct Sps {
 /// `n` scaling lists (4:2:0: 6 of 4×4, then the 8×8 ones): VideoToolbox (macOS) applies them itself, so they are
 /// stepped over (7.3.2.1.1.1); the Vulkan decoder takes none.
 fn matrices(b: &mut Bits, n: usize) -> Result<()> {
-    if cfg!(not(target_os = "macos")) {
-        return Err(Bad("H.264 scaling matrices unsupported"));
+    // Vulkan Video's parser/backend path does not implement scaling matrices.
+    // VideoToolbox and Media Foundation parse the parameter sets themselves,
+    // so the shared picture parser only needs to skip over their syntax.
+    if cfg!(target_os = "linux") {
+        return Err(Bad("H.264 scaling matrices unsupported by Vulkan Video"));
     }
     for i in 0..n {
         if b.f() {
