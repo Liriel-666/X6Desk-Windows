@@ -75,7 +75,7 @@ path from the renderer's NV12/P010 buffer into plane textures.
 
 The media-type negotiation helper is not yet connected to a decode worker or sample submission. The compatibility types are not yet a working codec backend: the decoder deliberately returns
 an explicit unsupported error rather than inventing frames, and the encoder does not yet create
-an MFT session or emit packets. The remaining major work is wiring negotiated MFT sessions into real codec workers, implementing
-ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,
+an MFT session or emit packets. The remaining major work is wiring the MFT activation wrapper into real codec sessions, negotiating input/output
+media types, implementing asynchronous ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,
 transferring NV12/P010 surfaces, and validating real X6 files. No working Windows release is claimed until the app builds and actual X6 recordings
 play, stitch, stabilize and export correctly.

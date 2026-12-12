@@ -292,12 +292,7 @@ impl AdapterMftSession {
         frame_rate_num: u32,
         frame_rate_den: u32,
     ) -> Result<MFT_OUTPUT_STREAM_INFO, String> {
-        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
-            return Err("decoder dimensions must be positive even values".into());
-        }
-        if frame_rate_num == 0 || frame_rate_den == 0 {
-            return Err("decoder frame rate numerator and denominator must be positive".into());
-        }
+        validate_video_format(width, height, frame_rate_num, frame_rate_den)?;
 
         let input_type = video_media_type(
             input_subtype, width, height, frame_rate_num, frame_rate_den,
@@ -345,6 +340,21 @@ fn video_media_type(
             .map_err(|e| format!("setting MF interlace mode failed: {e}"))?;
     }
     Ok(media_type)
+}
+
+fn validate_video_format(
+    width: u32,
+    height: u32,
+    frame_rate_num: u32,
+    frame_rate_den: u32,
+) -> Result<(), String> {
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        return Err("decoder dimensions must be positive even values".into());
+    }
+    if frame_rate_num == 0 || frame_rate_den == 0 {
+        return Err("decoder frame rate numerator and denominator must be positive".into());
+    }
+    Ok(())
 }
 
 fn pack_u32_pair(high: u32, low: u32) -> u64 {
@@ -531,6 +541,15 @@ mod tests {
     fn media_foundation_rational_values_pack_high_then_low() {
         assert_eq!(super::pack_u32_pair(3840, 2160), 0x0000_0F00_0000_0870);
         assert_eq!(super::pack_u32_pair(30000, 1001), 0x0000_7530_0000_03E9);
+    }
+
+    #[test]
+    fn decoder_media_type_rejects_invalid_dimensions_and_rate() {
+        assert!(super::validate_video_format(0, 1080, 30, 1).is_err());
+        assert!(super::validate_video_format(1921, 1080, 30, 1).is_err());
+        assert!(super::validate_video_format(1920, 1080, 0, 1).is_err());
+        assert!(super::validate_video_format(1920, 1080, 30, 0).is_err());
+        assert!(super::validate_video_format(1920, 1080, 30000, 1001).is_ok());
     }
 
     #[test]
