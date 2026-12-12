@@ -234,12 +234,12 @@ impl Encoder {
             (Codec::H264, false) => support.h264_encode,
             (Codec::H264, true) => false,
             (Codec::H265, false) => support.h265_encode,
-            (Codec::H265, true) => support.h265_main10_encode,
+            (Codec::H265, true) => support.h265_p010_encode,
         };
         let codec = match (cfg.codec, cfg.deep) {
             (Codec::H264, _) => "H.264",
             (Codec::H265, false) => "H.265 Main",
-            (Codec::H265, true) => "H.265 Main10",
+            (Codec::H265, true) => "H.265/P010",
         };
         if !present {
             return Err(Error::Gpu(format!("no Windows hardware {codec} encoder transform is registered")));
