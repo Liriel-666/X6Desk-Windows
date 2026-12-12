@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -26,12 +26,14 @@ jobs:
         run: rustc -Vv
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
-      - name: Compile Windows video unit tests
-        run: cargo test --locked -p video --lib --no-run
+      - name: Test Windows video crate
+        run: cargo test --locked -p video --lib
       - name: Check Windows video crate
         run: cargo check --locked -p video
       - name: Check Windows desktop application
         run: cargo check --locked -p app
+      - name: Check Windows app test targets
+        run: cargo check --locked --tests -p app
       - name: Build portable release executable
         run: cargo build --locked --release -p app
       - name: Assemble portable folder

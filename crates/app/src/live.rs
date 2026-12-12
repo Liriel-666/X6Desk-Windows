@@ -3715,24 +3715,25 @@ mod tests {
     struct Kid(std::process::Child, PathBuf);
 
     impl Kid {
-        /// Spawns `c`. The child also gets SIGKILL when this thread ends, so a test process that dies without
-        /// unwinding (killed, aborted) leaves no listener behind.
+        /// Spawns `c`. On Linux the child also gets SIGKILL if its parent dies without unwinding;
+        /// the drop guard kills and reaps it on ordinary test completion on every platform.
         fn new(c: &mut std::process::Command, f: &Path) -> Kid {
-            use std::os::unix::process::CommandExt;
-            let pp = std::process::id();
-            // only async-signal-safe calls between fork and exec
-            unsafe {
-                c.pre_exec(move || {
-                    // Linux only: elsewhere a killed test process can leave its listener running
-                    #[cfg(target_os = "linux")]
-                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                    // the parent died before the prctl
-                    if libc::getppid() as u32 != pp {
-                        libc::_exit(1);
-                    }
-                    Ok(())
-                })
-            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                let pp = std::process::id();
+                // only async-signal-safe calls between fork and exec
+                unsafe {
+                    c.pre_exec(move || {
+                        #[cfg(target_os = "linux")]
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                        if libc::getppid() as u32 != pp {
+                            libc::_exit(1);
+                        }
+                        Ok(())
+                    })
+                };
+            }
             Kid(c.spawn().unwrap(), f.into())
         }
     }

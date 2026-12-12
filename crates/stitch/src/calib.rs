@@ -39,9 +39,11 @@ pub struct Calib {
     pub lens: [Lens; 2],
 }
 
-/// Lens type 113 (X5, "A3"): FOV and the v1 polynomial normalised to radians.
+/// Bare-air lens IDs understood by this parser. X6 ID 193 is a V6-only profile.
 const X5_TYPE: u32 = 113;
+const X6_TYPE: u32 = 193;
 const X5_FOV: f64 = 200.0;
+const X6_FOV: f64 = 200.0;
 const X5_POLY: [f64; 4] = [1.0, -0.15262551, 0.22872608, -0.076451022];
 
 /// Parameter block size in f32s (`stitch.wgsl` `P`).
@@ -73,14 +75,46 @@ impl Calib {
         } else {
             (num(per - 2)?, num(per - 1)?, num(per)? as u32)
         };
-        if ty != X5_TYPE {
-            return Err(format!("lens type {ty} unsupported (X5 = {X5_TYPE})"));
+        let fov = match (ty, version) {
+            (X5_TYPE, _) => X5_FOV,
+            (X6_TYPE, 6) => X6_FOV,
+            (X6_TYPE, v) => {
+                return Err(format!(
+                    "X6 bare lens type {X6_TYPE} requires V6 calibration; found V{v}"
+                ));
+            }
+            (198 | 199, _) => {
+                return Err(format!(
+                    "X6 dive-case lens type {ty} needs its dedicated calibration conversion; it is not supported"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "lens type {ty} unsupported (bare profiles: X5={X5_TYPE}, X6={X6_TYPE} with V6)"
+                ));
+            }
+        };
+        // V2/V3/V6 store dimensions and a lens ID for each lens. Do not silently
+        // apply the first lens' profile to a differently tagged second lens.
+        if version != 1 {
+            let second_ty = num(2 * per)? as u32;
+            if second_ty != ty {
+                return Err(format!(
+                    "dual-lens calibration uses different lens IDs ({ty} and {second_ty})"
+                ));
+            }
+            let (second_w, second_h) = (num(2 * per - 2)?, num(2 * per - 1)?);
+            if second_w != w || second_h != h {
+                return Err(format!(
+                    "dual-lens calibration dimensions differ ({w}x{h} and {second_w}x{second_h})"
+                ));
+            }
         }
         let side = w / 2.0;
         if side != h {
             return Err(format!("unexpected calibration frame {w}x{h}"));
         }
-        let tm = (X5_FOV / 2.0).to_radians();
+        let tm = (fov / 2.0).to_radians();
         let poly_f = |r: f64, a: &[f64; 4]| {
             r / (tm * (a[0] + a[1] * tm + a[2] * tm * tm + a[3] * tm * tm * tm))
         };
@@ -125,7 +159,7 @@ impl Calib {
         Ok(Self {
             version,
             side,
-            fov: X5_FOV,
+            fov,
             lens: [lens(0)?, lens(1)?],
         })
     }
@@ -277,6 +311,35 @@ mod tests {
         for (s, v) in [(V1, 1), (V3, 3), (V6, 6)] {
             assert_eq!(Calib::parse(s).unwrap().version, v);
         }
+    }
+
+    #[test]
+    fn x6_bare_v6_lens_id_is_parseable() {
+        // Structural fixture only: these synthetic coefficients are not an X6
+        // camera sample and do not validate its measured projection geometry.
+        let offset = V6.replace("_113_", "_193_");
+        let c = Calib::parse(&offset).unwrap();
+        assert_eq!(c.version, 6);
+        assert_eq!(c.fov, 200.0);
+        assert!(matches!(&c.lens[0].model, Model::Omni { d, .. } if d.len() == 13));
+    }
+
+    #[test]
+    fn x6_bare_lens_id_requires_v6() {
+        let offset = V3.replace("_113_", "_193_");
+        let error = Calib::parse(&offset).unwrap_err();
+        assert!(error.contains("requires V6"), "{error}");
+    }
+
+    #[test]
+    fn both_lenses_must_have_matching_profile_and_dimensions() {
+        let mismatched_id = V6.replacen("_113_", "_193_", 1);
+        let error = Calib::parse(&mismatched_id).unwrap_err();
+        assert!(error.contains("different lens IDs"), "{error}");
+
+        let mismatched_size = V6.replacen("10752_5376_113", "10750_5376_113", 1);
+        let error = Calib::parse(&mismatched_size).unwrap_err();
+        assert!(error.contains("dimensions differ"), "{error}");
     }
 
     #[test]

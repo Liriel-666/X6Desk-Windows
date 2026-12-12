@@ -20,6 +20,7 @@ The Windows target and the camera-format port are separate tasks. The current st
 ## Current Windows-port status
 
 - Direct3D 12 adapter discovery/device creation is implemented in the Windows video backend.
+- The calibration parser recognizes the X6 bare-air lens ID `193` in V6 offsets and checks matching profile IDs and dimensions for both lenses. This is parser-level groundwork only; the synthetic test is not a real X6 recording, and X6 stitching geometry remains unverified.
 - The RAFT model cache is now platform-neutral for its lock and directory handling; Linux-only cache permission tests remain gated.
 - The discrete AMD Radeon is preferred automatically; the Intel integrated adapter can be selected as an alternative.
 - Media Foundation hardware-transform discovery runs on a dedicated COM MTA worker; a D3D11 device-manager factory for the selected adapter and an apartment-bound MFT activation helper are present. Actual decoder/encoder sessions and frame-surface interop are not connected yet.

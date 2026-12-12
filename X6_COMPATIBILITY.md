@@ -6,9 +6,11 @@ not make its X5 calibration and motion conventions correct for X6 recordings.
 
 ## Confirmed source-level blockers
 
-- `crates/stitch/src/calib.rs` currently accepts lens type `113` only. The X6 bare-air
-  profile is lens type `193`; X6 dive-case IDs `198` and `199` are distinct profiles.
-  Do not simply add these numbers to the accepted-ID list.
+- `crates/stitch/src/calib.rs` recognizes the X6 bare-air lens ID `193` only with
+  V6 offsets and checks matching profile IDs and dimensions in both lens records. This is
+  structural parser coverage using synthetic coefficients, not a validated X6 footage
+  fixture. X6 dive-case IDs `198` and `199` remain unsupported because they need
+  dedicated optical conversion.
 - The parser's V1/V2/V3/V6 layouts are already represented, including the 13-value V6
   distortion vector. The X6 projection can therefore reuse some of the existing math,
   but that does not validate its lens order, coordinate frame, FOV, crop or rotation.
@@ -26,8 +28,8 @@ not make its X5 calibration and motion conventions correct for X6 recordings.
 
 1. Add anonymized/sample X6 fixtures that include the actual V6 offset, both video
    tracks, trailer IMU and exposure records. Keep any proprietary footage out of Git.
-2. Parse the X6 bare-air calibration and compare both lens projections against known
-   image coordinates or a verified reference implementation.
+2. Validate the X6 bare-air V6 calibration against a real recording and compare both
+   lens projections against known image coordinates or a verified reference implementation.
 3. Confirm front/back track order, crop offsets, image-circle/FOV limits and blend
    geometry for both lenses.
 4. Transform the X6 IMU axes into the same body frame used by the stitch shader; verify

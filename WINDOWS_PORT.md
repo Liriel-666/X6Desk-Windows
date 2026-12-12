@@ -57,6 +57,7 @@ References:
 - [ ] Wire the adapter-specific manager and activated MFT into decoder/encoder media-type negotiation and stream lifetime.
 - [ ] Add D3D11/MFT-to-D3D12/wgpu texture transfer and synchronization; test Intel + AMD combinations.
 - [ ] Implement a timestamped asynchronous decoder output queue that preserves H.264/H.265 B-frame order.
+- [x] Recognize X6 bare-air lens ID 193 in V6 offset parsing and reject mismatched dual-lens IDs/dimensions; this is synthetic structural coverage only, not validation of X6 projection geometry.
 - [ ] Verify Insta360 X6 .insv parsing, stitching, gyro metadata, and export.
 - [ ] Package a portable folder (executable plus required runtime assets), no installer.
 
