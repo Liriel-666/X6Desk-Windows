@@ -63,7 +63,9 @@ impl Ring {
     /// Mark an output slot ready only after its MFT output has been copied to wgpu.
     pub(crate) fn mark_ready(&self, frame: u64) {
         let mut pending = self.ready_pending.lock().unwrap_or_else(|e| e.into_inner());
-        pending.insert(frame);
+        if frame >= self.done.load(Relaxed) {
+            pending.insert(frame);
+        }
         advance_ready(&self.done, &mut pending);
         drop(pending);
         self.ready_changed.notify_all();
@@ -83,8 +85,7 @@ impl Ring {
     /// consumer contract used by the macOS backend.
     pub fn release(&self, _gpu: &Gpu, frame: u64) {
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        if *free <= frame {
-            *free = frame + 1;
+        if advance_free(&mut free, frame) {
             self.freed.notify_all();
         }
     }
@@ -93,10 +94,24 @@ impl Ring {
 /// Advance the presentation watermark across only a contiguous run of completed frames.
 fn advance_ready(done: &AtomicU64, pending: &mut BTreeSet<u64>) {
     let mut ready = done.load(Relaxed);
-    while pending.remove(&ready) {
-        ready += 1;
+    while let Some(next) = ready.checked_add(1) {
+        if !pending.remove(&ready) {
+            break;
+        }
+        ready = next;
     }
     done.store(ready, Relaxed);
+}
+
+/// Advance the free-frame watermark without wrapping at the u64 boundary.
+fn advance_free(free: &mut u64, frame: u64) -> bool {
+    if *free <= frame {
+        if let Some(next) = frame.checked_add(1) {
+            *free = next;
+            return true;
+        }
+    }
+    false
 }
 
 /// One compressed stream's decoder. The Media Foundation transform is created
@@ -255,5 +270,23 @@ mod tests {
             advance_ready(&done, &mut ready);
         }
         assert_eq!(done.load(Relaxed), 3);
+    }
+
+    #[test]
+    fn presentation_watermark_does_not_wrap_at_u64_max() {
+        let pending = Mutex::new(BTreeSet::from([u64::MAX]));
+        let done = AtomicU64::new(u64::MAX);
+        advance_ready(&done, &mut pending.lock().unwrap());
+        assert_eq!(done.load(Relaxed), u64::MAX);
+        assert!(pending.lock().unwrap().contains(&u64::MAX));
+    }
+
+    #[test]
+    fn free_watermark_does_not_wrap_at_u64_max() {
+        let mut free = u64::MAX;
+        assert!(!advance_free(&mut free, u64::MAX));
+        assert_eq!(free, u64::MAX);
+        assert!(advance_free(&mut free, u64::MAX - 1));
+        assert_eq!(free, u64::MAX);
     }
 }
