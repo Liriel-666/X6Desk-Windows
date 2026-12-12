@@ -3,7 +3,7 @@
 //! same API. A decoded frame's planes come from `Ring::planes` on both.
 mod bits;
 // the Vulkan encoder writes its parameter sets; `check` and the parser tests write test streams
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 mod bitw;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod check;
