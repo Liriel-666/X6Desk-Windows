@@ -16,11 +16,9 @@ use crate::{
     player::{Eye, FMT, Tgt},
 };
 use eframe::{egui, egui_wgpu::RenderState};
-use media::{
-    aacenc,
-    mjpeg::{self, Mjpeg},
-    uvc::mic::{self, Mic},
-};
+use media::{aacenc, mjpeg::{self, Mjpeg}};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use media::uvc::mic::{self, Mic};
 use std::{
     collections::VecDeque,
     fmt::Write,
@@ -98,10 +96,12 @@ fn slack(s: &Sh) -> u64 {
 }
 
 /// AAC-LC of the microphone, kbit/s (stereo): the live outputs encode it again at their own rate.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 const MKBPS: u32 = 256;
 
 /// The camera's microphone into `sh` as AAC-LC (its own thread encodes), for as long as the handle lives; None, and a
 /// note in `sh`, when it is missing or fails.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn mic(sh: &Arc<Mutex<Sh>>) -> Option<Mic> {
     let (s2, s3) = (sh.clone(), sh.clone());
     let new = || aacenc::Enc::new(mic::RATE, 2, MKBPS * 1000);
@@ -775,6 +775,7 @@ pub(crate) mod tests {
     /// The X5 in Webcam Mode with its microphone held by another stream (skipped without it; nothing of what it shows
     /// or hears is kept): the pictures come, the sound does not. No AudioSpecificConfig (the outputs send silence), a
     /// note for the Capture screen, its report and the Live screen's name of the source.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[test]
     fn mic_busy() {
         if media::uvc::Uvc::find().is_err() {
@@ -806,6 +807,7 @@ pub(crate) mod tests {
     /// replayed at 30 fps or streamed, decoded by the two threads, uploaded and drawn by the preview (2880 × 1440: the
     /// equirect as a 2:1 equirect, which must give the picture back) or blitted (1920 × 1080). Compared on the CPU with
     /// the decoder's own RGBA.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[test]
     fn captures() {
         let d = std::env::var_os("X5_WEBCAM").map(PathBuf::from);
