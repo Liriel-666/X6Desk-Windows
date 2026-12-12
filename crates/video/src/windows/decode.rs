@@ -286,7 +286,9 @@ mod tests {
         let mut free = u64::MAX;
         assert!(!advance_free(&mut free, u64::MAX));
         assert_eq!(free, u64::MAX);
-        assert!(advance_free(&mut free, u64::MAX - 1));
+        // The exclusive watermark already equals MAX, so frame MAX - 1
+        // is released; attempting to release it again must make no progress.
+        assert!(!advance_free(&mut free, u64::MAX - 1));
         assert_eq!(free, u64::MAX);
     }
 }
