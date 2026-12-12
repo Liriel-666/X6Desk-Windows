@@ -53,10 +53,14 @@ impl Calib {
     pub fn parse(s: &str) -> Result<Self, String> {
         let t: Vec<&str> = s.trim().split('_').collect();
         let num = |i: usize| -> Result<f64, String> {
-            t.get(i)
+            let value = t.get(i)
                 .ok_or("offset too short")?
                 .parse::<f64>()
-                .map_err(|e| format!("token {i}: {e}"))
+                .map_err(|e| format!("token {i}: {e}"))?;
+            if !value.is_finite() {
+                return Err(format!("token {i}: calibration value must be finite"));
+            }
+            Ok(value)
         };
         if num(0)? != 2.0 {
             return Err("only 2-lens offsets are supported".into());
@@ -109,6 +113,9 @@ impl Calib {
                     "dual-lens calibration dimensions differ ({w}x{h} and {second_w}x{second_h})"
                 ));
             }
+        }
+        if w <= 0.0 || h <= 0.0 {
+            return Err(format!("calibration dimensions must be positive, found {w}x{h}"));
         }
         let side = w / 2.0;
         if side != h {
@@ -311,6 +318,19 @@ mod tests {
         for (s, v) in [(V1, 1), (V3, 3), (V6, 6)] {
             assert_eq!(Calib::parse(s).unwrap().version, v);
         }
+    }
+
+    #[test]
+    fn rejects_non_finite_calibration_values_and_zero_dimensions() {
+        for bad in ["NaN", "inf", "-inf"] {
+            let offset = V6.replacen("_4270.000_", &format!("_{bad}_"), 1);
+            let error = Calib::parse(&offset).unwrap_err();
+            assert!(error.contains("must be finite"), "{error}");
+        }
+
+        let zero_width = V6.replacen("10752_5376_113", "0_0_113", 1);
+        let error = Calib::parse(&zero_width).unwrap_err();
+        assert!(error.contains("dimensions must be positive"), "{error}");
     }
 
     #[test]
