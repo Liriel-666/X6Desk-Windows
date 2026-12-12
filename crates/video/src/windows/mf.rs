@@ -25,8 +25,9 @@ use windows::Win32::{
         Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1},
     },
     Media::MediaFoundation::{
-        IMFActivate, IMFDXGIDeviceManager, MFTEnumEx, MFT_REGISTER_TYPE_INFO, MFT_ENUM_FLAG,
-        MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+        IMFActivate, IMFDXGIDeviceManager, IMFTransform, MFTEnumEx, MFT_REGISTER_TYPE_INFO,
+        MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+        MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010,
@@ -134,6 +135,21 @@ impl D3D11Manager {
     /// same worker thread that owns this manager.
     pub(crate) fn raw_manager(&self) -> usize {
         self.manager.as_raw() as usize
+    }
+
+    /// Bind this manager only when the transform explicitly advertises
+    /// MF_SA_D3D11_AWARE. Windows requires the message before media types are
+    /// negotiated; non-D3D-aware transforms must not receive it.
+    pub(crate) fn attach_if_d3d_aware(&self, transform: &IMFTransform) -> Result<bool, String> {
+        let attributes = unsafe { transform.GetAttributes() }
+            .map_err(|e| format!("IMFTransform::GetAttributes failed: {e}"))?;
+        let aware = unsafe { attributes.GetUINT32(&MF_SA_D3D11_AWARE) }.unwrap_or(0) != 0;
+        if aware {
+            unsafe {
+                transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, self.raw_manager())
+            }.map_err(|e| format!("MFT_MESSAGE_SET_D3D_MANAGER failed: {e}"))?;
+        }
+        Ok(aware)
     }
 }
 
