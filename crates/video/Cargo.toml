@@ -17,7 +17,6 @@ wgpu-hal = { workspace = true, features = ["vulkan"] }
 # Windows: D3D12 through wgpu and Media Foundation for hardware video transforms.
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, features = ["dx12"] }
-windows-sys = { version = "0.61", features = ["Win32_Media_MediaFoundation"] }
 
 # VideoToolbox decode and encode into IOSurfaces that Metal (wgpu's backend there) copies from and to
 [target.'cfg(target_os = "macos")'.dependencies]
