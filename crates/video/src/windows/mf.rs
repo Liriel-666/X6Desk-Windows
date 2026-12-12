@@ -14,25 +14,22 @@ use std::{
 
 use windows::{
     core::Interface,
-    Win32::{
-        Foundation::HMODULE,
-
-    Graphics::{
-        Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
-        Direct3D11::{
-            D3D11CreateDevice, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
-            ID3D11Device, ID3D11DeviceContext,
-        },
-        Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1},
+    Win32::Foundation::HMODULE,
+    Win32::Graphics::Direct3D::{
+        D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
     },
-    Media::MediaFoundation::{
+    Win32::Graphics::Direct3D11::{
+        D3D11CreateDevice, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+        ID3D11Device, ID3D11DeviceContext,
+    },
+    Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1},
+    Win32::Media::MediaFoundation::{
         IMFActivate, IMFDXGIDeviceManager, IMFTransform, MFTEnumEx, MFT_REGISTER_TYPE_INFO,
         MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
         MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010,
-    },
     },
 };
  
