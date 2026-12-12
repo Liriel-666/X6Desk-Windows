@@ -10,6 +10,9 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # Ship a self-contained MSVC CRT so users do not need a separate VC++ runtime installer.
+      RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -33,6 +36,24 @@ jobs:
           New-Item -ItemType Directory -Force -Path portable-x6desk | Out-Null
           Copy-Item target/release/x5desk.exe portable-x6desk/
           Copy-Item README-WINDOWS.md portable-x6desk/README.txt
+          Copy-Item LICENSE portable-x6desk/LICENSE.txt
+          New-Item -ItemType Directory -Force -Path portable-x6desk/licenses | Out-Null
+          Get-ChildItem crates -Recurse -File | Where-Object {
+            $_.Name -match '^(LICENSE.*|NOTICE.*) -Path portable-x6desk/* -DestinationPath x6desk-windows-x64-portable.zip -Force
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6desk-windows-x64-portable
+          path: x6desk-windows-x64-portable.zip
+          if-no-files-found: error
+ -or
+            ($_.Name -eq 'README' -and $_.FullName -match '\\(models|fonts)\\')
+          } | ForEach-Object {
+            $relative = $_.FullName.Substring($PWD.Path.Length + 1)
+            $destination = Join-Path portable-x6desk/licenses $relative
+            New-Item -ItemType Directory -Force -Path (Split-Path $destination) | Out-Null
+            Copy-Item $_.FullName $destination
+          }
           Compress-Archive -Path portable-x6desk/* -DestinationPath x6desk-windows-x64-portable.zip -Force
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v4
