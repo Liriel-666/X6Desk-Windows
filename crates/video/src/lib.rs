@@ -30,8 +30,11 @@ pub use windows::gpu as windows_gpu;
 #[cfg(target_os = "macos")]
 pub use mac::{decode, encode, gpu};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use decode::{Codec, Decoder, Ring};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use encode::{Cfg, Encoder, Input, Packet, Rate};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use gpu::Gpu;
 #[cfg(target_os = "linux")]
 pub use gpu::VideoQueue;
