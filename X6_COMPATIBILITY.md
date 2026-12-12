@@ -1,0 +1,54 @@
+# Insta360 X6 compatibility work
+
+The Windows backend and camera-format support are separate milestones. The upstream
+application identifies itself as an Insta360 X5 editor; compiling it for Windows does
+not make its X5 calibration and motion conventions correct for X6 recordings.
+
+## Confirmed source-level blockers
+
+- `crates/stitch/src/calib.rs` currently accepts lens type `113` only. The X6 bare-air
+  profile is lens type `193`; X6 dive-case IDs `198` and `199` are distinct profiles.
+  Do not simply add these numbers to the accepted-ID list.
+- The parser's V1/V2/V3/V6 layouts are already represented, including the 13-value V6
+  distortion vector. The X6 projection can therefore reuse some of the existing math,
+  but that does not validate its lens order, coordinate frame, FOV, crop or rotation.
+- The current rotation builder and the fixed second-lens rotation are documented in
+  the code as X5-specific. X6 calibration needs its own camera-frame conversion; the
+  IMU axes and stabilization pose must use the same conversion.
+- `crates/export/src/lib.rs::Head::open` chooses the first two video tracks and reverses
+  them only for metadata stream value `4`. Verify X6's actual stream value and track
+  order against camera footage before relying on this ordering.
+- The clip opener currently reads the first two video tracks from the MP4 container.
+  X6's two-lens recording layout must be checked against real samples, including H.265
+  profile/bit depth, frame timing, audio track and metadata trailer alignment.
+
+## Required validation before enabling X6
+
+1. Add anonymized/sample X6 fixtures that include the actual V6 offset, both video
+   tracks, trailer IMU and exposure records. Keep any proprietary footage out of Git.
+2. Parse the X6 bare-air calibration and compare both lens projections against known
+   image coordinates or a verified reference implementation.
+3. Confirm front/back track order, crop offsets, image-circle/FOV limits and blend
+   geometry for both lenses.
+4. Transform the X6 IMU axes into the same body frame used by the stitch shader; verify
+   static horizon, yaw direction, pitch direction and rolling-shutter correction.
+5. Check 8-bit NV12 and 10-bit P010 paths separately from the stream's actual SPS data.
+6. Compare stitched frames and stabilization against Insta360 Studio or another
+   trusted reference before marking X6 support as enabled.
+7. Only then enable the appropriate lens profiles. Keep unsupported lens/accessory
+   profiles explicit and fail with a useful diagnostic rather than silently using X5
+   geometry.
+
+## Source notes
+
+The original application describes its calibration, lens geometry and tests as X5
+specific in `ARCHITECTURE.md` and `crates/stitch/src/calib.rs`. For X6 format research,
+the following public projects are useful implementation references, not official
+Insta360 specifications:
+
+- [OpenSpeleo/insta360-rs: INSV format notes](https://github.com/OpenSpeleo/insta360-rs/blob/9a5b89173b48dcc561b64dba91f9eb17520250ed/docs/INSV_FORMAT.md)
+- [OpenSpeleo/insta360-rs: X6 lens profiles](https://github.com/OpenSpeleo/insta360-rs/blob/9a5b89173b48dcc561b64dba91f9eb17520250ed/src-rust/profile.rs)
+- [CaptRauti/InstaReframeX6: V6 calibration extractor](https://github.com/CaptRauti/InstaReframeX6/blob/main/tools/insv_calib.py)
+
+No X6 footage has been validated by this branch yet. X6 playback, stitching and
+stabilization must remain marked as unverified until the tests above pass.
