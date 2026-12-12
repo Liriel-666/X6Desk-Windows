@@ -11,15 +11,9 @@ not make its X5 calibration and motion conventions correct for X6 recordings.
   structural parser coverage using synthetic coefficients, not a validated X6 footage
   fixture. X6 dive-case IDs `198` and `199` remain unsupported because they need
   dedicated optical conversion.
-- The parser's V1/V2/V3/V6 layouts are already represented. The V6 record contains
-  five radial, four tangential and four thin-prism coefficients; all 13 are retained by
-  the current Omni model. Public reverse-engineering of the Insta360 camera profile
-  identifies X6 bare-air lens ID 193 with a 200° full FOV and a 190° blend angle.
-  The current renderer still uses the shared X5-oriented blend/mask path, so the
-  vendor profile values are not yet fully applied or validated against X6 footage.
-- The same profile evidence identifies X6 dive-case IDs 198 and 199 and a dedicated
-  radial mask recipe. This branch deliberately rejects them until that accessory-specific
-  optical conversion and mask are implemented; they must not be treated as bare-air.
+- The parser's V1/V2/V3/V6 layouts are already represented, including the 13-value V6
+  distortion vector. The X6 projection can therefore reuse some of the existing math,
+  but that does not validate its lens order, coordinate frame, FOV, crop or rotation.
 - The current rotation builder and the fixed second-lens rotation are documented in
   the code as X5-specific. X6 calibration needs its own camera-frame conversion; the
   IMU axes and stabilization pose must use the same conversion.
@@ -48,12 +42,6 @@ not make its X5 calibration and motion conventions correct for X6 recordings.
    geometry.
 
 ## Source notes
-
-The X6 lens-ID/FOV/blend references above are cross-checked against the public
-[OpenSpeleo Insta360 camera profile registry](https://github.com/OpenSpeleo/insta360-rs/blob/9a5b89173b48dcc561b64dba91f9eb17520250ed/src-rust/profile.rs).
-Its INSV format notes describe V6 as five radial, four tangential and four thin-prism
-coefficients. These are useful independent format references, not a substitute for
-recording-specific calibration and image comparisons.
 
 The original application describes its calibration, lens geometry and tests as X5
 specific in `ARCHITECTURE.md` and `crates/stitch/src/calib.rs`. For X6 format research,

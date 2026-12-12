@@ -48,7 +48,7 @@ References:
 - [x] Add a Windows wgpu/D3D12 shared graphics-device API and adapter selection compatible with the app's global GPU manager.
 - [x] Port RAFT's device-specific cache slot/lock code away from unconditional Unix file-permission APIs; keep Unix-only permission/symlink tests gated.
 - [x] Add the Media Foundation process-runtime binding (`MFStartup`/`MFShutdown`) as the base for native codec sessions.
-- [x] Add Windows `Decoder`/`Ring` compatibility types and allocate NV12/P010 plane textures; actual MFT input, asynchronous output drain, sample timestamps and B-frame reordering are still missing.
+- [x] Add Windows `Decoder`/`Ring` compatibility types and allocate NV12/P010 plane textures; the ring now withholds presentation readiness until all earlier MFT output frames have been copied, preserving the contiguous presentation watermark. Actual MFT input, asynchronous output drain, sample timestamps and B-frame reordering are still missing.
 - [x] Add Windows `Encoder`/`Input` compatibility types and a wgpu render-pass copy from the export buffer into NV12/P010 planes; actual MFT session creation, frame submission, parameter-set extraction and packet drain are still missing.
 - [ ] Connect Media Foundation decoder output to the timestamped frame queue used by Player and Export; preserve B-frame presentation order and seek/restart semantics.
 - [ ] Connect Media Foundation encoder input/output to Export and RTMP; produce validated SPS/PPS/VPS and MP4/FLV packets.
@@ -71,7 +71,7 @@ D3D11 video-device manager with its D3D-aware MFT attachment helper, plus the sh
 Decoder/Ring and Encoder/Input compatibility types. The encoder input has a GPU-side copy
 path from the renderer's NV12/P010 buffer into plane textures.
 
-The compatibility types are not yet a working codec backend: the decoder deliberately returns
+The compatibility types are not yet a working codec backend: the decoder ring now has a blocking consumer-side readiness barrier for out-of-order MFT output, but the decoder deliberately returns
 an explicit unsupported error rather than inventing frames, and the encoder does not yet create
 an MFT session or emit packets. The remaining major work is wiring the MFT activation wrapper into real codec sessions, negotiating input/output
 media types, implementing asynchronous ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,

@@ -35,6 +35,7 @@ pub struct Ring {
     /// MFT output can arrive out of decode order; retain later completed slots
     /// until all earlier frame indices have also been copied into the ring.
     ready_pending: Mutex<BTreeSet<u64>>,
+    ready_changed: Condvar,
     free: Mutex<u64>,
     freed: Condvar,
 }
@@ -68,14 +69,28 @@ impl Ring {
             ready += 1;
         }
         self.done.store(ready, Relaxed);
+        drop(pending);
+        self.ready_changed.notify_all();
     }
 
-    pub fn acquire(&self, _gpu: &Gpu, _frame: u64) {}
+    /// Wait until the MFT worker has copied this presentation frame into its
+    /// ring slot. MFT output can be reordered, so a later frame is not exposed
+    /// until every preceding frame is ready.
+    pub fn acquire(&self, _gpu: &Gpu, frame: u64) {
+        let pending = self.ready_pending.lock().unwrap_or_else(|e| e.into_inner());
+        let _pending = self.ready_changed.wait_while(pending, |_| {
+            self.done.load(Relaxed) <= frame
+        }).unwrap_or_else(|e| e.into_inner());
+    }
 
+    /// Release a sampled frame and every earlier frame, matching the ordered
+    /// consumer contract used by the macOS backend.
     pub fn release(&self, _gpu: &Gpu, frame: u64) {
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        *free = (*free).max(frame + 1);
-        self.freed.notify_all();
+        if *free <= frame {
+            *free = frame + 1;
+            self.freed.notify_all();
+        }
     }
 }
 
@@ -178,6 +193,7 @@ impl Decoder {
             ring: Arc::new(Ring {
                 tex, deep, done: AtomicU64::new(0),
                 ready_pending: Mutex::new(BTreeSet::new()),
+                ready_changed: Condvar::new(),
                 free: Mutex::new(0), freed: Condvar::new(),
             }),
             w, h, view, frame: 0, failed: 0, took: Duration::ZERO, codec, st,
@@ -202,5 +218,43 @@ impl Decoder {
         Err(Error::Gpu(format!(
             "Windows {codec} MFT decoder is not connected to the timestamped output queue yet; no frame was fabricated"
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentation_watermark_waits_for_missing_earlier_frames() {
+        let pending = Mutex::new(BTreeSet::new());
+        let done = AtomicU64::new(0);
+
+        {
+            let mut ready = pending.lock().unwrap();
+            ready.insert(2);
+            let mut watermark = done.load(Relaxed);
+            while ready.remove(&watermark) { watermark += 1; }
+            done.store(watermark, Relaxed);
+        }
+        assert_eq!(done.load(Relaxed), 0);
+
+        {
+            let mut ready = pending.lock().unwrap();
+            ready.insert(0);
+            let mut watermark = done.load(Relaxed);
+            while ready.remove(&watermark) { watermark += 1; }
+            done.store(watermark, Relaxed);
+        }
+        assert_eq!(done.load(Relaxed), 1);
+
+        {
+            let mut ready = pending.lock().unwrap();
+            ready.insert(1);
+            let mut watermark = done.load(Relaxed);
+            while ready.remove(&watermark) { watermark += 1; }
+            done.store(watermark, Relaxed);
+        }
+        assert_eq!(done.load(Relaxed), 3);
     }
 }
