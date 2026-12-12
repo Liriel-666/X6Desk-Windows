@@ -33,6 +33,40 @@ pub struct Input {
 }
 
 impl Input {
+    /// Allocate the wgpu-side NV12/P010 planes independently of the MFT
+    /// worker. Useful for validating the copy path before a codec is activated.
+    pub fn new(gpu: &Gpu, cfg: &Cfg) -> Result<Arc<Input>> {
+        validate_config(cfg)?;
+        let (y_format, uv_format) = if cfg.deep {
+            (wgpu::TextureFormat::R16Unorm, wgpu::TextureFormat::Rg16Unorm)
+        } else {
+            (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
+        };
+        let tex = (0..SLOTS).map(|_| [
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Windows encoder luma"),
+                size: wgpu::Extent3d { width: cfg.w, height: cfg.h, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format: y_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }),
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Windows encoder chroma"),
+                size: wgpu::Extent3d { width: cfg.w / 2, height: cfg.h / 2, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format: uv_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }),
+        ]).collect();
+        Ok(Arc::new(Input {
+            tex, deep: cfg.deep, w: cfg.w, h: cfg.h,
+            filled: Mutex::new(0), done: Mutex::new(0), freed: Condvar::new(),
+            key: AtomicBool::new(false), copy: Copy::new(&gpu.device),
+        }))
+    }
+
     pub fn planes(&self, frame: u64) -> &[wgpu::Texture; 2] {
         &self.tex[(frame % SLOTS as u64) as usize]
     }
@@ -193,6 +227,16 @@ impl Copy {
     }
 }
 
+fn validate_config(cfg: &Cfg) -> Result<()> {
+    if cfg.w == 0 || cfg.h == 0 || cfg.w % 2 != 0 || cfg.h % 2 != 0 {
+        return Err(Error::Bad("picture size not even"));
+    }
+    if cfg.deep && cfg.codec != Codec::H265 {
+        return Err(Error::Bad("10-bit encode is H.265 only"));
+    }
+    Ok(())
+}
+
 /// A Windows encoder shell. It owns the same producer-facing surfaces as the
 /// other backends; packet generation is withheld until the MF transform worker
 /// is connected, rather than returning invalid H.264/HEVC output.
@@ -205,44 +249,13 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    pub fn new(gpu: &Gpu, cfg: &Cfg) -> Result<Encoder> {
-        if cfg.w == 0 || cfg.h == 0 || cfg.w % 2 != 0 || cfg.h % 2 != 0 {
-            return Err(Error::Bad("picture size not even"));
-        }
-        if cfg.deep && cfg.codec != Codec::H265 {
-            return Err(Error::Bad("10-bit encode is H.265 only"));
-        }
-        let (y_format, uv_format) = if cfg.deep {
-            (wgpu::TextureFormat::R16Unorm, wgpu::TextureFormat::Rg16Unorm)
-        } else {
-            (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
-        };
-        let tex = (0..SLOTS).map(|_| [
-            gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Windows encoder luma"),
-                size: wgpu::Extent3d { width: cfg.w, height: cfg.h, depth_or_array_layers: 1 },
-                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-                format: y_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            }),
-            gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Windows encoder chroma"),
-                size: wgpu::Extent3d { width: cfg.w / 2, height: cfg.h / 2, depth_or_array_layers: 1 },
-                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-                format: uv_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            }),
-        ]).collect();
-        let input = Arc::new(Input {
-            tex, deep: cfg.deep, w: cfg.w, h: cfg.h,
-            filled: Mutex::new(0), done: Mutex::new(0), freed: Condvar::new(),
-            key: AtomicBool::new(false), copy: Copy::new(&gpu.device),
-        });
-        // Probe the platform transform presence now; the actual MFT session must
-        // be created and drained on a dedicated COM MTA worker.
-        let support = super::mf::hardware_codecs().unwrap_or_default();
+    pub fn new(_gpu: &Gpu, cfg: &Cfg) -> Result<Encoder> {
+        validate_config(cfg)?;
+        // Probe platform transform presence. The MFT worker must be created
+        // and drained on a dedicated COM MTA thread; this shell intentionally
+        // refuses to create a nonfunctional Encoder.
+        let support = super::mf::hardware_codecs()
+            .map_err(|e| Error::Gpu(format!("Media Foundation encoder discovery: {e}")))?;
         let present = match (cfg.codec, cfg.deep) {
             (Codec::H264, false) => support.h264_encode,
             (Codec::H264, true) => false,
