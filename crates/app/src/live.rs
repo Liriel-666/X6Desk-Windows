@@ -44,10 +44,6 @@ use std::{
     fmt::Write as _,
     io::Write,
     ops::Range,
-    os::{
-        fd::AsFd,
-        unix::fs::{OpenOptionsExt, PermissionsExt},
-    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
@@ -58,6 +54,10 @@ use std::{
     time::{Duration, Instant},
 };
 use video::{Encoder, Gpu, Input, Packet, Rate};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsFd;
 
 mod follow;
 
@@ -309,7 +309,8 @@ impl Set {
         )
     }
 
-    /// Writes `f` owner-only, also when it exists already, and its directory (the app's config dir) too.
+    /// Writes `f` owner-only on Unix; on Windows the file inherits the profile directory's ACL.
+    #[cfg(unix)]
     fn save(&self, f: &Path) -> std::io::Result<()> {
         if let Some(d) = f.parent() {
             crate::private(d)?
@@ -321,6 +322,20 @@ impl Set {
             .mode(0o600)
             .open(f)?;
         o.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        o.write_all(self.text().as_bytes())
+    }
+
+    /// The Windows profile's ACL protects the configuration directory and its files.
+    #[cfg(not(unix))]
+    fn save(&self, f: &Path) -> std::io::Result<()> {
+        if let Some(d) = f.parent() {
+            crate::private(d)?
+        }
+        let mut o = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(f)?;
         o.write_all(self.text().as_bytes())
     }
 }
@@ -3249,6 +3264,7 @@ impl Outs {
                     Err(e) => *t.err.lock().unwrap() = Some(tr!("encoder input: {e}", e)),
                 }
             }
+            #[cfg(target_os = "linux")]
             if let Some((s, outs)) = obs.as_mut().filter(|_| ready) {
                 for (k, ((id, _, w, h, _), o)) in OBS.iter().zip(outs.iter_mut()).enumerate() {
                     let (Some(i), Some((r, vs, _))) = (ob[k], &o.ring) else {
