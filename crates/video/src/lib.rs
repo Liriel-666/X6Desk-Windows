@@ -20,6 +20,9 @@ mod mac;
 mod pic;
 mod stream;
 
+#[cfg(target_os = "windows")]
+pub mod windows;
+
 #[cfg(target_os = "macos")]
 pub use mac::{decode, encode, gpu};
 
