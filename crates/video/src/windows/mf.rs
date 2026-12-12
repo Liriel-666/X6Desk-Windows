@@ -5,7 +5,9 @@
 //! is bound to the selected D3D12 adapter or that a given stream profile opens.
 use std::{
     ffi::c_void,
+    marker::PhantomData,
     ptr,
+    rc::Rc,
     slice,
     sync::{Arc, OnceLock},
 };
@@ -37,7 +39,6 @@ use windows::Win32::{
 const MF_VERSION: u32 = 0x0002_0070;
 const MFSTARTUP_FULL: u32 = 0;
 const COINIT_MULTITHREADED: u32 = 0;
-const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
 
 /// Media Foundation and COM process/thread entry points.
 #[link(name = "mfplat")]
@@ -91,21 +92,25 @@ impl MediaFoundation {
     }
 }
 
-/// One COM apartment on the calling thread. S_FALSE is a successful nested
-/// initialization and must be balanced; RPC_E_CHANGED_MODE means this thread
-/// already has an apartment of a different type, which is still COM-initialized.
+/// One COM MTA apartment on the calling thread. S_FALSE is a successful nested
+/// initialization and must be balanced. RPC_E_CHANGED_MODE is an error: an STA
+/// or NTA thread is not a valid substitute for the dedicated codec MTA worker.
 struct ComApartment {
     owned: bool,
+    // COM interfaces and their apartment lease must never cross worker threads.
+    _not_send_or_sync: PhantomData<Rc<()>>,
 }
 impl ComApartment {
     fn mta() -> Result<Self, String> {
         let hr = unsafe { CoInitializeEx(ptr::null_mut(), COINIT_MULTITHREADED) };
         if hr >= 0 {
-            Ok(Self { owned: true })
-        } else if hr == RPC_E_CHANGED_MODE {
-            Ok(Self { owned: false })
+            // S_OK and S_FALSE both require a matching CoUninitialize.
+            Ok(Self { owned: true, _not_send_or_sync: PhantomData })
         } else {
-            Err(format!("CoInitializeEx failed: HRESULT 0x{:08X}", hr as u32))
+            Err(format!(
+                "CoInitializeEx(MTA) failed: HRESULT 0x{:08X}; this worker must not already be initialized as STA",
+                hr as u32
+            ))
         }
     }
 }
