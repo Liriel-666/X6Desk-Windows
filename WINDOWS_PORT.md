@@ -45,13 +45,15 @@ References:
 
 - [x] Add a Windows x64 CI workflow that checks the video crate and app, compiles video unit tests, builds a release executable, and assembles a portable ZIP artifact (build result still pending).
 - [x] Add a Windows wgpu/D3D12 shared graphics-device API and adapter selection compatible with the app's global GPU manager.
+- [x] Port RAFT's device-specific cache slot/lock code away from unconditional Unix file-permission APIs; keep Unix-only permission/symlink tests gated.
 - [x] Add the Media Foundation process-runtime binding (`MFStartup`/`MFShutdown`) as the base for native codec sessions.
 - [x] Add Windows `Decoder`/`Ring` compatibility types and allocate NV12/P010 plane textures; actual MFT input, asynchronous output drain, sample timestamps and B-frame reordering are still missing.
 - [x] Add Windows `Encoder`/`Input` compatibility types and a wgpu render-pass copy from the export buffer into NV12/P010 planes; actual MFT session creation, frame submission, parameter-set extraction and packet drain are still missing.
 - [ ] Connect Media Foundation decoder output to the timestamped frame queue used by Player and Export; preserve B-frame presentation order and seek/restart semantics.
 - [ ] Connect Media Foundation encoder input/output to Export and RTMP; produce validated SPS/PPS/VPS and MP4/FLV packets.
 - [x] Create a D3D11 video device on the DXGI adapter matching the selected D3D12 GPU and expose the `MF_SA_D3D11_AWARE` / `MFT_MESSAGE_SET_D3D_MANAGER` attachment helper.
-- [x] Add an apartment-bound hardware-MFT activation wrapper with explicit shutdown and COM/MF lifetime ownership.
+- [x] Add an apartment-bound hardware-MFT activation wrapper with explicit shutdown and COM/MF lifetime ownership; MFT enumeration runs on a dedicated COM MTA worker.
+- [x] Make the COM apartment lease non-Send/non-Sync and reject an existing STA instead of treating it as an MTA.
 - [ ] Wire the adapter-specific manager and activated MFT into decoder/encoder media-type negotiation and stream lifetime.
 - [ ] Add D3D11/MFT-to-D3D12/wgpu texture transfer and synchronization; test Intel + AMD combinations.
 - [ ] Implement a timestamped asynchronous decoder output queue that preserves H.264/H.265 B-frame order.
