@@ -24,7 +24,7 @@ use windows::{
     },
     Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1},
     Win32::Media::MediaFoundation::{
-        IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample, IMFTransform,
+        IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFTransform,
         MFTEnumEx, MFT_REGISTER_TYPE_INFO, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
         MFT_ENUM_FLAG_SORTANDFILTER, MFT_OUTPUT_DATA_BUFFER,
         MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFCreateMemoryBuffer, MFCreateSample,
@@ -361,7 +361,7 @@ impl AdapterMftSession {
     ) -> Result<Option<MfOutputSample>, String> {
         let transform = &self.session.transform;
         let client_sample = if output_info.dwFlags
-            & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 == 0
+            & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) == 0
         {
             let buffer = unsafe { MFCreateMemoryBuffer(output_info.cbSize.max(1)) }
                 .map_err(|e| format!("MFCreateMemoryBuffer for output failed: {e}"))?;
@@ -381,7 +381,7 @@ impl AdapterMftSession {
             pEvents: std::mem::ManuallyDrop::new(None),
         };
         let mut status = 0u32;
-        let result = unsafe { transform.ProcessOutput(0, 1, &mut output, &mut status) };
+        let result = unsafe { transform.ProcessOutput(0, std::slice::from_mut(&mut output), &mut status) };
         let produced = std::mem::ManuallyDrop::into_inner(output.pSample);
         let events = std::mem::ManuallyDrop::into_inner(output.pEvents);
         drop(events);
