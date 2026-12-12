@@ -90,15 +90,26 @@ impl Gpu {
     ) -> std::result::Result<(Gpu, T), E> {
         let instance = instance();
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
-        let mut preferred = crate::PICK.get().and_then(|pick| {
+        let selected = if let Some(pick) = crate::PICK.get() {
             let names: Vec<_> = adapters.iter().map(|a| a.get_info().name).collect();
-            crate::pick(&names, pick).ok()
-        });
-        if preferred.is_none() {
-            adapters.sort_by_key(|a| rank(a.get_info().device_type));
-        } else if let Some(index) = preferred.take() {
+            match crate::pick(&names, pick) {
+                Ok(index) => Some(index),
+                Err(error) if !crate::PREFER.load(std::sync::atomic::Ordering::Relaxed) => {
+                    return Err(Error::Gpu(format!("--gpu: {error}")).into());
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(index) = selected {
             let selected = adapters.remove(index);
             adapters.insert(0, selected);
+            if !crate::PREFER.load(std::sync::atomic::Ordering::Relaxed) {
+                adapters.truncate(1);
+            }
+        } else {
+            adapters.sort_by_key(|a| rank(a.get_info().device_type));
         }
         let mut failures = Vec::new();
         for (index, adapter) in adapters.into_iter().enumerate() {
