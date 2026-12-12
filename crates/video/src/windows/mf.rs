@@ -221,6 +221,99 @@ pub(crate) fn d3d11_manager(info: &wgpu::AdapterInfo) -> Result<D3D11Manager, St
     })
 }
 
+/// One activated hardware MFT. It is intentionally apartment-bound and
+/// must be created, used and dropped on the same COM MTA worker thread.
+pub(crate) struct MftSession {
+    pub transform: IMFTransform,
+    activation: IMFActivate,
+    _runtime: MediaFoundation,
+    _com: ComApartment,
+}
+
+impl MftSession {
+    /// Bind the selected adapter's D3D11 manager when this MFT advertises
+    /// Direct3D 11 awareness. Call before SetInputType/SetOutputType.
+    pub(crate) fn attach_device_manager(
+        &self,
+        manager: &D3D11Manager,
+    ) -> Result<bool, String> {
+        manager.attach_if_d3d_aware(&self.transform)
+    }
+}
+
+impl Drop for MftSession {
+    fn drop(&mut self) {
+        // Some MFTs require an explicit shutdown before their COM reference is released.
+        let _ = unsafe { self.activation.ShutdownObject() };
+    }
+}
+
+/// Activate the first registered hardware transform matching the requested
+/// compressed/uncompressed types. The returned object retains both the MF
+/// runtime lease and the COM apartment; do not move it to another thread.
+pub(crate) fn activate_hardware_transform(
+    category: windows::core::GUID,
+    input: MFT_REGISTER_TYPE_INFO,
+    output: Option<MFT_REGISTER_TYPE_INFO>,
+) -> Result<MftSession, String> {
+    let runtime = MediaFoundation::acquire()?;
+    let com = ComApartment::mta()?;
+    let flags: MFT_ENUM_FLAG = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+    let mut activations: *mut Option<IMFActivate> = ptr::null_mut();
+    let mut count = 0u32;
+    let result = unsafe {
+        MFTEnumEx(
+            category,
+            flags,
+            Some(&input as *const _),
+            output.as_ref().map(|value| value as *const _),
+            &mut activations,
+            &mut count,
+        )
+    };
+    if let Err(error) = result {
+        if !activations.is_null() {
+            unsafe { CoTaskMemFree(activations.cast()) };
+        }
+        return Err(format!("MFTEnumEx failed: {error}"));
+    }
+    if activations.is_null() || count == 0 {
+        if !activations.is_null() {
+            unsafe { CoTaskMemFree(activations.cast()) };
+        }
+        return Err("no matching hardware Media Foundation transform is registered".into());
+    }
+
+    let mut failures = Vec::new();
+    for index in 0..count as usize {
+        let slot = unsafe { &mut *activations.add(index) };
+        let Some(activation) = slot.take() else { continue; };
+        match unsafe { activation.ActivateObject::<IMFTransform>() } {
+            Ok(transform) => {
+                // Release every unused activation before freeing the containing array.
+                for rest in index + 1..count as usize {
+                    unsafe { *activations.add(rest) = None; }
+                }
+                unsafe { CoTaskMemFree(activations.cast()) };
+                return Ok(MftSession {
+                    transform,
+                    activation,
+                    _runtime: runtime,
+                    _com: com,
+                });
+            }
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    unsafe { CoTaskMemFree(activations.cast()) };
+    let detail = if failures.is_empty() {
+        "no activation object was returned".to_string()
+    } else {
+        failures.join("; ")
+    };
+    Err(format!("could not activate a hardware Media Foundation transform: {detail}"))
+}
+
 /// Hardware transforms found by Media Foundation. These are machine-wide
 /// registrations, not adapter-specific guarantees.
 #[derive(Clone, Copy, Debug, Default)]
