@@ -54,12 +54,16 @@ impl Ring {
     pub fn slots(&self) -> usize { self.tex.len() }
     pub fn ready(&self) -> u64 { self.done.load(Relaxed) }
 
+    /// Mark an output slot ready only after its MFT output has been copied to wgpu.
+    pub(crate) fn mark_ready(&self, frame: u64) {
+        self.done.fetch_max(frame + 1, Relaxed);
+    }
+
     pub fn acquire(&self, _gpu: &Gpu, _frame: u64) {}
 
     pub fn release(&self, _gpu: &Gpu, frame: u64) {
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
         *free = (*free).max(frame + 1);
-        self.done.store((*free).max(self.done.load(Relaxed)), Relaxed);
         self.freed.notify_all();
     }
 }
@@ -158,7 +162,6 @@ impl Decoder {
     pub fn failed(&self) -> u64 { self.failed }
 
     pub fn restart(&mut self) {
-        self.frame = 0;
         match &mut self.st {
             St::H264(state) => state.restart(),
             St::H265(state) => state.restart(),
