@@ -10,10 +10,10 @@ use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_FU
 struct Runtime;
 
 impl Runtime {
-    fn start() -> windows::core::Result<Self> {
+    fn start() -> Result<Self, String> {
         // MF_VERSION is 0x20070 (Windows 7 / MF 2.7 ABI); current Windows 10/11
         // implementations accept this baseline version.
-        unsafe { MFStartup(0x0002_0070, MFSTARTUP_FULL)? };
+        unsafe { MFStartup(0x0002_0070, MFSTARTUP_FULL) }.map_err(|e| e.to_string())?;
         Ok(Self)
     }
 }
@@ -31,13 +31,11 @@ pub(crate) struct MediaFoundation(Arc<Runtime>);
 
 impl MediaFoundation {
     pub(crate) fn acquire() -> windows::core::Result<Self> {
-        static RUNTIME: OnceLock<Arc<Runtime>> = OnceLock::new();
-        if let Some(runtime) = RUNTIME.get() {
-            return Ok(Self(runtime.clone()));
+        static RUNTIME: OnceLock<Result<Arc<Runtime>, String>> = OnceLock::new();
+        match RUNTIME.get_or_init(|| Runtime::start().map(Arc::new)) {
+            Ok(runtime) => Ok(Self(runtime.clone())),
+            Err(error) => Err(error.clone()),
         }
-        let runtime = Arc::new(Runtime::start()?);
-        let _ = RUNTIME.set(runtime.clone());
-        Ok(Self(RUNTIME.get().cloned().unwrap_or(runtime)))
     }
 
     /// Keep the process runtime lease live for the lifetime of a codec session.
