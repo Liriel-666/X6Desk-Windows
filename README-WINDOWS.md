@@ -17,7 +17,7 @@ Rust target.
 
 - Direct3D 12 adapter discovery/device creation is implemented in the Windows video backend.
 - The discrete AMD Radeon is preferred automatically; the Intel integrated adapter can be selected as an alternative.
-- A Media Foundation process-runtime binding is present, but codec transforms and frame-surface interop are not implemented yet.
+- Media Foundation hardware-transform discovery and a D3D11 device-manager factory for the selected adapter are present; MFT sessions and frame-surface interop are not connected yet.
 - Media Foundation hardware-transform discovery is implemented, but the decoder and encoder session pipelines are not connected yet. Windows Decoder/Ring and Encoder/Input compatibility APIs exist; decode and encoded-packet output are not operational.
 - The Windows decoder currently reports an explicit not-yet-connected error instead of returning fake frames; the encoder does not yet emit H.264/H.265 packets.
 - Insta360 X6 `.insv` playback, gyro stabilization, stitching, export,
