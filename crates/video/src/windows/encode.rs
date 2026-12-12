@@ -105,25 +105,11 @@ impl Input {
     pub fn copy_buffer(
         &self, gpu: &Gpu, buffer: &wgpu::Buffer, offset: u64, pitch: u32, frame: u64,
     ) -> Result<wgpu::CommandBuffer> {
-        let bytes = 1u64 + self.deep as u64;
-        let pitch64 = u64::from(pitch);
-        let y_bytes = pitch64.checked_mul(u64::from(self.h));
-        let total_bytes = pitch64.checked_mul(u64::from(self.h) + u64::from(self.h / 2));
-        let uv_offset = y_bytes.and_then(|n| offset.checked_add(n));
-        let end = total_bytes.and_then(|n| offset.checked_add(n));
-        let Some((uv_offset, end)) = uv_offset.zip(end) else {
-            return Err(Error::Bad("encoder buffer layout overflow"));
-        };
-        let row_bytes = u64::from(self.w).checked_mul(bytes);
-        if row_bytes.is_none_or(|row| pitch64 < row)
-            || pitch64 % (2 * bytes) != 0
-            || offset % (2 * bytes) != 0
-            || end > buffer.size()
-            || offset > u64::from(u32::MAX)
-            || uv_offset > u64::from(u32::MAX)
-            || !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
-        {
-            return Err(Error::Bad("buffer layout does not fit the encoder picture"));
+        let uv_offset = validate_copy_layout(
+            self.w, self.h, self.deep, offset, pitch, buffer.size(),
+        )?;
+        if !buffer.usage().contains(wgpu::BufferUsages::STORAGE) {
+            return Err(Error::Bad("encoder source buffer must have STORAGE usage"));
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let [y, uv] = self.planes(frame);
@@ -133,6 +119,72 @@ impl Input {
             [uv_offset as u32, pitch, self.deep as u32, 1],
         );
         Ok(encoder.finish())
+    }
+}
+
+/// Validate the byte layout consumed by the WGSL copy shader and return the UV-plane offset.
+fn validate_copy_layout(
+    width: u32, height: u32, deep: bool, offset: u64, pitch: u32, buffer_size: u64,
+) -> Result<u32> {
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        return Err(Error::Bad("encoder picture size must be positive and even"));
+    }
+    let bytes = 1u64 + u64::from(deep);
+    let pitch = u64::from(pitch);
+    let alignment = 2 * bytes;
+    let row_bytes = u64::from(width).checked_mul(bytes);
+    let y_bytes = pitch.checked_mul(u64::from(height));
+    let total_bytes = pitch.checked_mul(u64::from(height) + u64::from(height / 2));
+    let uv_offset = y_bytes.and_then(|n| offset.checked_add(n));
+    let end = total_bytes.and_then(|n| offset.checked_add(n));
+    let Some((row_bytes, uv_offset, end)) = row_bytes.zip(uv_offset).zip(end)
+        .map(|((row, uv), end)| (row, uv, end)) else {
+        return Err(Error::Bad("encoder buffer layout overflow"));
+    };
+    // The shader adds row/column byte offsets in u32 before indexing its
+    // storage array. Requiring the exclusive end <= 2^32 prevents wraparound
+    // even when the underlying GPU buffer itself is larger than 4 GiB.
+    let shader_address_limit = u64::from(u32::MAX) + 1;
+    if pitch < row_bytes
+        || pitch % alignment != 0
+        || offset % alignment != 0
+        || end > buffer_size
+        || end > shader_address_limit
+        || offset > u64::from(u32::MAX)
+        || uv_offset > u64::from(u32::MAX)
+    {
+        return Err(Error::Bad("buffer layout does not fit the encoder picture"));
+    }
+    Ok(uv_offset as u32)
+}
+
+#[cfg(test)]
+mod copy_layout_tests {
+    use super::validate_copy_layout;
+
+    #[test]
+    fn accepts_nv12_and_p010_layouts() {
+        assert_eq!(validate_copy_layout(1920, 1080, false, 0, 1920, 1920 * 1080 * 3 / 2).unwrap(), 1920 * 1080);
+        assert_eq!(validate_copy_layout(1920, 1080, true, 0, 3840, 3840 * 1080 * 3 / 2).unwrap(), 3840 * 1080);
+    }
+
+    #[test]
+    fn rejects_shader_address_wrap_even_when_buffer_is_large_enough() {
+        let offset = u64::from(u32::MAX) - 63;
+        assert!(validate_copy_layout(64, 2, false, offset, 64, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn rejects_arithmetic_overflow_and_short_buffers() {
+        assert!(validate_copy_layout(2, 2, false, u64::MAX - 1, 2, u64::MAX).is_err());
+        assert!(validate_copy_layout(4, 2, false, 0, 4, 11).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_pitch_and_dimensions() {
+        assert!(validate_copy_layout(4, 2, false, 0, 3, 32).is_err());
+        assert!(validate_copy_layout(3, 2, false, 0, 4, 32).is_err());
+        assert!(validate_copy_layout(4, 2, true, 0, 8, 47).is_err());
     }
 }
 
