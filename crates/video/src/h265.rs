@@ -354,8 +354,11 @@ pub struct Sps {
 /// Scaling lists (on, `data`: coded here rather than the defaults): VideoToolbox (macOS) applies them itself, so
 /// they are stepped over (7.3.4); the Vulkan decoder takes none.
 fn lists(b: &mut Bits, data: bool) -> Result<()> {
-    if cfg!(not(target_os = "macos")) {
-        return Err(Bad("H.265 scaling lists unsupported"));
+    // Vulkan Video does not accept the scaling-list path implemented by this
+    // parser. VideoToolbox and Media Foundation parse scaling lists themselves;
+    // the shared picture parser only needs to skip their syntax.
+    if cfg!(target_os = "linux") {
+        return Err(Bad("H.265 scaling lists unsupported by Vulkan Video"));
     }
     if !data {
         return Ok(());
