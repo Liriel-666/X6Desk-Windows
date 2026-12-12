@@ -20,15 +20,20 @@ The existing wgpu compute shaders and stitch pipeline should remain backend-neut
 
 ### Video decode and encode
 
-Use Windows Media Foundation hardware MFTs, with Direct3D 11-aware transforms where
-the driver exposes them. Enumerate decoder and encoder MFTs per adapter/device rather
-than assuming that every adapter supports every codec. The Intel HD Graphics 630 and
-Vega 64 have different codec capabilities and driver exposure.
+Use Windows Media Foundation transforms for H.264/H.265. MFT registration is
+machine-wide, so enumeration alone does not identify which GPU a transform will use.
+The runtime must create a D3D11 device manager for the selected adapter and pass it
+to D3D11-aware transforms. The Intel HD Graphics 630 and Vega 64 can expose different
+codec/profile support through their drivers.
 
-The first implementation should use NV12/P010 frame surfaces and a conservative
-copy/interop path into wgpu textures. Zero-copy interop can be added after correctness
-and synchronization are proven. If a hardware MFT is unavailable or rejects a stream,
-report that clearly and use a software fallback when one is available.
+The initial transfer path should be conservative: copy decoded NV12/P010 output into
+wgpu textures and copy the stitcher's NV12/P010 input to encoder-owned surfaces. Keep
+the D3D11/MFT and D3D12/wgpu resources separate until an explicit shared-resource or
+D3D11-on-12 bridge is implemented and synchronized. Zero-copy interop can follow
+after correctness is demonstrated. Hardware MFTs are asynchronous, so the codec
+worker must drain output independently of input submission and preserve sample
+timestamps/B-frame order. If a hardware MFT is unavailable or rejects a profile,
+report that clearly and use a software fallback only where available.
 
 References:
 - [wgpu backends](https://wgpu.rs/doc/wgpu/enum.Backend.html)
@@ -38,14 +43,16 @@ References:
 
 ## Porting milestones
 
-- [x] Add a Windows x64 CI workflow that checks the video crate and app, builds a release executable, and assembles a portable ZIP artifact (build result still pending).
+- [x] Add a Windows x64 CI workflow that checks the video crate and app, compiles video unit tests, builds a release executable, and assembles a portable ZIP artifact (build result still pending).
 - [x] Add a Windows wgpu/D3D12 shared graphics-device API and adapter selection compatible with the app's global GPU manager.
 - [x] Add the Media Foundation process-runtime binding (`MFStartup`/`MFShutdown`) as the base for native codec sessions.
 - [x] Add Windows `Decoder`/`Ring` compatibility types and allocate NV12/P010 plane textures; actual MFT input, asynchronous output drain, sample timestamps and B-frame reordering are still missing.
 - [x] Add Windows `Encoder`/`Input` compatibility types and a wgpu render-pass copy from the export buffer into NV12/P010 planes; actual MFT session creation, frame submission, parameter-set extraction and packet drain are still missing.
 - [ ] Connect Media Foundation decoder output to the timestamped frame queue used by Player and Export; preserve B-frame presentation order and seek/restart semantics.
 - [ ] Connect Media Foundation encoder input/output to Export and RTMP; produce validated SPS/PPS/VPS and MP4/FLV packets.
-- [ ] Add cross-device texture transfer/synchronization and test Intel + AMD combinations.
+- [ ] Create a D3D11 device manager for the selected adapter and bind it to each MFT session.
+- [ ] Add D3D11/MFT-to-D3D12/wgpu texture transfer and synchronization; test Intel + AMD combinations.
+- [ ] Implement a timestamped asynchronous decoder output queue that preserves H.264/H.265 B-frame order.
 - [ ] Verify Insta360 X6 .insv parsing, stitching, gyro metadata, and export.
 - [ ] Package a portable folder (executable plus required runtime assets), no installer.
 
