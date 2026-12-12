@@ -36,8 +36,8 @@ jobs:
         run: cargo check --locked -p video
       - name: Check Windows desktop application
         run: cargo check --locked -p app
-      - name: Check Windows app test targets
-        run: cargo check --locked --tests -p app
+      # App integration/unit tests currently exercise Unix-only sockets, process signals,
+      # file permissions and UVC APIs. Keep them on Unix CI; validate the Windows app itself above.
       - name: Build portable release executable
         run: cargo build --locked --release -p app
       - name: Assemble portable folder
