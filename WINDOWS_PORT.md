@@ -41,8 +41,10 @@ References:
 - [x] Add a Windows x64 CI workflow that checks the video crate and app, builds a release executable, and assembles a portable ZIP artifact (build result still pending).
 - [x] Add a Windows wgpu/D3D12 shared graphics-device API and adapter selection compatible with the app's global GPU manager.
 - [x] Add the Media Foundation process-runtime binding (`MFStartup`/`MFShutdown`) as the base for native codec sessions.
-- [ ] Implement the Windows `Decoder`/`Ring` API and Media Foundation H.264/H.265 decode to NV12/P010; the app's clip/player pipeline still depends on these types.
-- [ ] Implement the Windows `Encoder`/`Input` API and Media Foundation H.264/H.265 encode from NV12/P010; live output and export still depend on these types.
+- [x] Add Windows `Decoder`/`Ring` compatibility types and allocate NV12/P010 plane textures; actual MFT input, asynchronous output drain, sample timestamps and B-frame reordering are still missing.
+- [x] Add Windows `Encoder`/`Input` compatibility types and a wgpu render-pass copy from the export buffer into NV12/P010 planes; actual MFT session creation, frame submission, parameter-set extraction and packet drain are still missing.
+- [ ] Connect Media Foundation decoder output to the timestamped frame queue used by Player and Export; preserve B-frame presentation order and seek/restart semantics.
+- [ ] Connect Media Foundation encoder input/output to Export and RTMP; produce validated SPS/PPS/VPS and MP4/FLV packets.
 - [ ] Add cross-device texture transfer/synchronization and test Intel + AMD combinations.
 - [ ] Verify Insta360 X6 .insv parsing, stitching, gyro metadata, and export.
 - [ ] Package a portable folder (executable plus required runtime assets), no installer.
@@ -50,10 +52,14 @@ References:
 ## Current status
 
 The Linux Vulkan Video and macOS VideoToolbox implementations are not Windows
-implementations. The Windows branch now exposes a shared D3D12 graphics-device API,
-adapter listing/selection through the app's common GPU manager, and a process-wide
-Media Foundation runtime lease.
-The app is not yet buildable on Windows because its player/export/live pipelines
-still require the platform-specific Decoder, Ring, Encoder and Input APIs. Media Foundation decode/encode, X6 playback/stitching,
-export validation, and GPU interop are still outstanding; no working Windows
-release is claimed until the CI build and real-camera-file tests pass.
+implementations. The Windows branch now exposes a shared D3D12 graphics-device API, adapter listing/selection,
+a process-wide Media Foundation runtime and hardware-transform enumeration, plus the shared
+Decoder/Ring and Encoder/Input compatibility types. The encoder input has a GPU-side copy
+path from the renderer's NV12/P010 buffer into plane textures.
+
+The compatibility types are not yet a working codec backend: the decoder deliberately returns
+an explicit unsupported error rather than inventing frames, and the encoder does not yet create
+an MFT session or emit packets. The remaining major work is the asynchronous Media Foundation
+sample pipeline, per-frame timestamps/B-frame reordering, GPU/CPU surface transfer, and real-file
+validation. No working Windows release is claimed until the app builds and actual X6 recordings
+play, stitch, stabilize and export correctly.
