@@ -163,10 +163,12 @@ impl Copy {
             usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: true,
         });
         {
-            let mut mapped = uniform.slice(..).get_mapped_range_mut().expect("uniform buffer mapped at creation");
+            let mut bytes = [0u8; 16];
             for (i, value) in params.iter().enumerate() {
-                mapped[i * 4..i * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&value.to_ne_bytes());
             }
+            uniform.slice(..).get_mapped_range_mut().expect("uniform buffer mapped at creation")
+                .copy_from_slice(&bytes);
         }
         uniform.unmap();
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
