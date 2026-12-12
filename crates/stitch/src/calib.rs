@@ -65,7 +65,9 @@ impl Calib {
         if num(0)? != 2.0 {
             return Err("only 2-lens offsets are supported".into());
         }
-        let tail = num(t.len() - 1)? as u32;
+        let tail = t.get(t.len() - 1).ok_or("offset too short")?
+            .parse::<u32>()
+            .map_err(|e| format!("packed calibration version: {e}"))?;
         let version = (tail >> 16).max(1);
         let per = match version {
             1 => 6,
@@ -77,7 +79,8 @@ impl Calib {
         let (w, h, ty) = if version == 1 {
             (num(13)?, num(14)?, tail & 0xff)
         } else {
-            (num(per - 2)?, num(per - 1)?, num(per)? as u32)
+            (num(per - 2)?, num(per - 1)?, t.get(per).ok_or("offset too short")?
+                .parse::<u32>().map_err(|e| format!("lens type: {e}"))?)
         };
         let fov = match (ty, version) {
             (X5_TYPE, _) => X5_FOV,
@@ -101,7 +104,8 @@ impl Calib {
         // V2/V3/V6 store dimensions and a lens ID for each lens. Do not silently
         // apply the first lens' profile to a differently tagged second lens.
         if version != 1 {
-            let second_ty = num(2 * per)? as u32;
+            let second_ty = t.get(2 * per).ok_or("offset too short")?
+                .parse::<u32>().map_err(|e| format!("second lens type: {e}"))?;
             if second_ty != ty {
                 return Err(format!(
                     "dual-lens calibration uses different lens IDs ({ty} and {second_ty})"
@@ -128,6 +132,17 @@ impl Calib {
         let lens = |i: usize| -> Result<Lens, String> {
             let b = 1 + per * i;
             let v = |k: usize| num(b + k);
+            // V1/V2 use a radius-derived focal scale; V3/V6 store fx and fy.
+            // Non-positive focal values make projection singular or mirrored.
+            match version {
+                1 | 2 if v(0)? <= 0.0 => {
+                    return Err(format!("lens {i}: radius must be positive"));
+                }
+                3 | 6 if v(1)? <= 0.0 || v(2)? <= 0.0 => {
+                    return Err(format!("lens {i}: focal scales fx and fy must be positive"));
+                }
+                _ => {}
+            }
             let (model, c, ang) = match version {
                 1 => (
                     Model::Poly {
@@ -318,6 +333,30 @@ mod tests {
         for (s, v) in [(V1, 1), (V3, 3), (V6, 6)] {
             assert_eq!(Calib::parse(s).unwrap().version, v);
         }
+    }
+
+    #[test]
+    fn rejects_non_positive_focal_scales() {
+        let zero_fx = V6.replacen("4270.000", "0.000", 1);
+        let error = Calib::parse(&zero_fx).unwrap_err();
+        assert!(error.contains("focal scales fx and fy must be positive"), "{error}");
+
+        let negative_fy = V3.replacen("4271.000", "-1.000", 1);
+        let error = Calib::parse(&negative_fy).unwrap_err();
+        assert!(error.contains("focal scales fx and fy must be positive"), "{error}");
+
+        let zero_radius = V1.replacen("2650.000", "0.000", 1);
+        let error = Calib::parse(&zero_radius).unwrap_err();
+        assert!(error.contains("radius must be positive"), "{error}");
+    }
+
+    #[test]
+    fn rejects_fractional_or_overflowed_packed_version() {
+        let fractional = V6.replacen("394240", "394240.5", 1);
+        assert!(Calib::parse(&fractional).unwrap_err().contains("packed calibration version"));
+
+        let overflow = V6.replacen("394240", "999999999999999999999", 1);
+        assert!(Calib::parse(&overflow).unwrap_err().contains("packed calibration version"));
     }
 
     #[test]
