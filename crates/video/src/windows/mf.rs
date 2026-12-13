@@ -30,7 +30,7 @@ use windows::{
         MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFCreateMemoryBuffer, MFCreateSample,
         MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
-        MFCreateDXGIDeviceManager, MFCreateMediaType, MFMediaType_Video,
+        MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateAlignedMemoryBuffer, MFMediaType_Video,
         MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
         MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010, MFT_OUTPUT_STREAM_INFO,
@@ -363,8 +363,20 @@ impl AdapterMftSession {
         let client_sample = if output_info.dwFlags
             & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) == 0
         {
-            let buffer = unsafe { MFCreateMemoryBuffer(output_info.cbSize.max(1)) }
-                .map_err(|e| format!("MFCreateMemoryBuffer for output failed: {e}"))?;
+            // MFT_OUTPUT_STREAM_INFO carries the alignment requirement for
+            // client-allocated output buffers. Preserve it rather than assuming
+            // the allocator's default alignment is sufficient.
+            let buffer = if output_info.cbAlignment == 0 {
+                unsafe { MFCreateMemoryBuffer(output_info.cbSize.max(1)) }
+                    .map_err(|e| format!("MFCreateMemoryBuffer for output failed: {e}"))?
+            } else {
+                unsafe {
+                    MFCreateAlignedMemoryBuffer(
+                        output_info.cbSize.max(1),
+                        output_info.cbAlignment,
+                    )
+                }.map_err(|e| format!("MFCreateAlignedMemoryBuffer for output failed: {e}"))?
+            };
             let sample = unsafe { MFCreateSample() }
                 .map_err(|e| format!("MFCreateSample for output failed: {e}"))?;
             unsafe { sample.AddBuffer(&buffer) }
