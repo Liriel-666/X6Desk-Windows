@@ -342,17 +342,62 @@ impl Decoder {
         }
     }
 
-    pub fn decode(&mut self, _gpu: &Gpu, _access_unit: &[&[u8]]) -> Result<u64> {
+    /// Convert MP4 track ticks to Media Foundation's 100-ns clock and enter
+    /// the timestamp-aware decoder API. The worker connection is still pending.
+    pub fn decode_timed(
+        &mut self,
+        _gpu: &Gpu,
+        _access_unit: &[&[u8]],
+        pts: i64,
+        duration: u32,
+        timescale: u32,
+    ) -> Result<u64> {
+        let timestamp_100ns = ticks_to_100ns(pts, timescale)?;
+        let duration_100ns = ticks_to_100ns(i64::from(duration), timescale)?;
+        if duration_100ns <= 0 {
+            return Err(Error::Bad("video sample duration is below Media Foundation clock resolution"));
+        }
         let codec = match self.codec { Codec::H264 => "H.264", Codec::H265 => "H.265" };
         Err(Error::Gpu(format!(
-            "Windows {codec} MFT decoder is not connected to the timestamped output queue yet; no frame was fabricated"
+            "Windows {codec} MFT worker is not connected yet (sample PTS {timestamp_100ns}, duration {duration_100ns} in 100-ns units); no frame was fabricated"
         )))
+    }
+
+    pub fn decode(&mut self, gpu: &Gpu, access_unit: &[&[u8]]) -> Result<u64> {
+        self.decode_timed(gpu, access_unit, 0, 1, 10_000_000)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+/// Convert signed MP4 track ticks to Media Foundation's 100-ns clock
+/// without floating-point rounding or intermediate integer overflow.
+fn ticks_to_100ns(ticks: i64, timescale: u32) -> Result<i64> {
+    if timescale == 0 {
+        return Err(Error::Bad("MP4 video track has a zero timescale"));
+    }
+    let scaled = i128::from(ticks)
+        .checked_mul(10_000_000)
+        .ok_or(Error::Bad("MP4 timestamp conversion overflow"))?
+        / i128::from(timescale);
+    i64::try_from(scaled).map_err(|_| Error::Bad("Media Foundation timestamp is out of range"))
+}
+
+    #[test]
+    fn mp4_ticks_convert_to_media_foundation_clock_exactly() {
+        assert_eq!(ticks_to_100ns(90_000, 90_000).unwrap(), 10_000_000);
+        assert_eq!(ticks_to_100ns(3_003, 90_000).unwrap(), 333_666);
+        assert_eq!(ticks_to_100ns(-3_003, 90_000).unwrap(), -333_666);
+        assert_eq!(ticks_to_100ns(1, 10_000_000).unwrap(), 1);
+    }
+
+    #[test]
+    fn mp4_tick_conversion_rejects_invalid_scale_and_out_of_range_values() {
+        assert!(ticks_to_100ns(1, 0).is_err());
+        assert!(ticks_to_100ns(i64::MAX, 1).is_err());
+    }
 
     #[test]
     fn output_byte_layout_matches_nv12_and_p010_plane_extents() {
