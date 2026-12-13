@@ -75,11 +75,18 @@ impl Ring {
     /// into its ring slot. Readiness is published only after both queue writes
     /// have been enqueued, preserving the consumer's frame-ready contract.
     pub(crate) fn upload_output(&self, gpu: &Gpu, frame: u64, data: &[u8]) -> Result<()> {
+        const SLOT_WAIT: Duration = Duration::from_millis(50);
+        let first = self.tex.first().ok_or(Error::Bad("decoder ring has no slots"))?;
         let bytes_per_sample = if self.deep { 2usize } else { 1usize };
-        let row_bytes = (self.tex[0][0].width() as usize)
+        let row_bytes = (first[0].width() as usize)
             .checked_mul(bytes_per_sample)
             .ok_or(Error::Bad("decoded row size overflow"))?;
-        let height = self.tex[0][0].height() as usize;
+        let row_bytes_u32 = u32::try_from(row_bytes)
+            .map_err(|_| Error::Bad("decoded row pitch exceeds wgpu's limit"))?;
+        let height = first[0].height() as usize;
+        if !self.wait_for_slot(frame, SLOT_WAIT) {
+            return Err(Error::Full);
+        }
         let y_len = row_bytes.checked_mul(height)
             .ok_or(Error::Bad("decoded luma size overflow"))?;
         let uv_len = row_bytes.checked_mul(height / 2)
@@ -92,7 +99,7 @@ impl Ring {
         let [y, uv] = &self.tex[(frame % self.tex.len() as u64) as usize];
         let layout = |rows| wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(row_bytes as u32),
+            bytes_per_row: Some(row_bytes_u32),
             rows_per_image: Some(rows),
         };
         gpu.queue.write_texture(
