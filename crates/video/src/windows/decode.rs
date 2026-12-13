@@ -84,9 +84,6 @@ impl Ring {
         let row_bytes_u32 = u32::try_from(row_bytes)
             .map_err(|_| Error::Bad("decoded row pitch exceeds wgpu's limit"))?;
         let height = first[0].height() as usize;
-        if !self.wait_for_slot(frame, SLOT_WAIT) {
-            return Err(Error::Full);
-        }
         let y_len = row_bytes.checked_mul(height)
             .ok_or(Error::Bad("decoded luma size overflow"))?;
         let uv_len = row_bytes.checked_mul(height / 2)
@@ -97,6 +94,16 @@ impl Ring {
             return Err(Error::Bad("Media Foundation output size does not match the decoder planes"));
         }
         let [y, uv] = &self.tex[(frame % self.tex.len() as u64) as usize];
+        if uv.width() as usize * 2 != y.width() as usize
+            || uv.height() as usize * 2 != y.height() as usize
+        {
+            return Err(Error::Bad("decoder chroma plane dimensions do not match luma"));
+        }
+        // Validate the full output before waiting: malformed MFT samples must
+        // not stall the decode producer while a renderer releases a ring slot.
+        if !self.wait_for_slot(frame, SLOT_WAIT) {
+            return Err(Error::Full);
+        }
         let layout = |rows| wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(row_bytes_u32),
