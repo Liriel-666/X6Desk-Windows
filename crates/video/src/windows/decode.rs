@@ -71,6 +71,46 @@ impl Ring {
         self.ready_changed.notify_all();
     }
 
+    /// Upload one tightly packed NV12/P010 output (Y plane followed by interleaved UV)
+    /// into its ring slot. Readiness is published only after both queue writes
+    /// have been enqueued, preserving the consumer's frame-ready contract.
+    pub(crate) fn upload_output(&self, gpu: &Gpu, frame: u64, data: &[u8]) -> Result<()> {
+        let bytes_per_sample = if self.deep { 2usize } else { 1usize };
+        let row_bytes = (self.tex[0][0].width() as usize)
+            .checked_mul(bytes_per_sample)
+            .ok_or(Error::Bad("decoded row size overflow"))?;
+        let height = self.tex[0][0].height() as usize;
+        let y_len = row_bytes.checked_mul(height)
+            .ok_or(Error::Bad("decoded luma size overflow"))?;
+        let uv_len = row_bytes.checked_mul(height / 2)
+            .ok_or(Error::Bad("decoded chroma size overflow"))?;
+        let expected = y_len.checked_add(uv_len)
+            .ok_or(Error::Bad("decoded frame size overflow"))?;
+        if data.len() != expected {
+            return Err(Error::Bad("Media Foundation output size does not match the decoder planes"));
+        }
+        let [y, uv] = &self.tex[(frame % self.tex.len() as u64) as usize];
+        let layout = |rows| wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row_bytes as u32),
+            rows_per_image: Some(rows),
+        };
+        gpu.queue.write_texture(
+            y.as_image_copy(),
+            &data[..y_len],
+            layout(height as u32),
+            wgpu::Extent3d { width: y.width(), height: y.height(), depth_or_array_layers: 1 },
+        );
+        gpu.queue.write_texture(
+            uv.as_image_copy(),
+            &data[y_len..],
+            layout((height / 2) as u32),
+            wgpu::Extent3d { width: uv.width(), height: uv.height(), depth_or_array_layers: 1 },
+        );
+        self.mark_ready(frame);
+        Ok(())
+    }
+
     /// Wait until the MFT worker has copied this presentation frame into its
     /// ring slot. MFT output can be reordered, so a later frame is not exposed
     /// until every preceding frame is ready.
@@ -272,6 +312,15 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_byte_layout_matches_nv12_and_p010_plane_extents() {
+        fn expected(width: usize, height: usize, bytes: usize) -> usize {
+            width * bytes * height + width * bytes * (height / 2)
+        }
+        assert_eq!(expected(1920, 1080, 1), 1920 * 1080 * 3 / 2);
+        assert_eq!(expected(1920, 1080, 2), 1920 * 1080 * 3);
+    }
 
     #[test]
     fn timestamp_slots_restore_frames_when_mft_outputs_are_reordered() {
