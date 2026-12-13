@@ -24,11 +24,11 @@ use windows::{
     },
     Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1},
     Win32::Media::MediaFoundation::{
-        IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFTransform,
+        IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMF2DBuffer2, IMFTransform,
         MFTEnumEx, MFT_REGISTER_TYPE_INFO, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
         MFT_ENUM_FLAG_SORTANDFILTER, MFT_OUTPUT_DATA_BUFFER,
         MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFCreateMemoryBuffer, MFCreateSample,
-        MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
+        MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE, MF2DBuffer_LockFlags_Read,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateAlignedMemoryBuffer, MFMediaType_Video,
         MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
@@ -358,7 +358,11 @@ impl AdapterMftSession {
         &self,
         stream_id: u32,
         output_info: MFT_OUTPUT_STREAM_INFO,
+        width: u32,
+        height: u32,
+        bytes_per_sample: u32,
     ) -> Result<Option<MfOutputSample>, String> {
+        validate_output_layout(width, height, bytes_per_sample)?;
         let transform = &self.session.transform;
         let client_sample = if output_info.dwFlags
             & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) == 0
@@ -408,9 +412,18 @@ impl AdapterMftSession {
             .ok_or_else(|| "MFT reported output without returning a sample".to_string())?;
         let timestamp_100ns = unsafe { sample.GetSampleTime() }
             .map_err(|e| format!("decoded sample has no presentation timestamp: {e}"))?;
-        let buffer = unsafe { sample.ConvertToContiguousBuffer() }
-            .map_err(|e| format!("decoded sample buffer conversion failed: {e}"))?;
-        let data = copy_from_media_buffer(&buffer)?;
+        let buffer_count = unsafe { sample.GetBufferCount() }
+            .map_err(|e| format!("decoded sample buffer count failed: {e}"))?;
+        if buffer_count != 1 {
+            return Err(format!(
+                "decoded video sample has {buffer_count} buffers; exactly one 2D NV12/P010 buffer is required"
+            ));
+        }
+        let buffer = unsafe { sample.GetBufferByIndex(0) }
+            .map_err(|e| format!("decoded sample buffer lookup failed: {e}"))?;
+        let data = copy_nv12_p010_from_2d_buffer(
+            &buffer, width, height, bytes_per_sample,
+        )?;
         Ok(Some(MfOutputSample { timestamp_100ns, data }))
     }
 
@@ -434,6 +447,119 @@ fn copy_into_media_buffer(buffer: &IMFMediaBuffer, source: &[u8]) -> Result<(), 
     unsafe { ptr::copy_nonoverlapping(source.as_ptr(), destination, source.len()) };
     unsafe { buffer.Unlock() }
         .map_err(|e| format!("IMFMediaBuffer::Unlock for input failed: {e}"))
+}
+
+/// Validate dimensions and sample width before interpreting an MFT output surface.
+fn validate_output_layout(width: u32, height: u32, bytes_per_sample: u32) -> Result<(), String> {
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        return Err("NV12/P010 output dimensions must be positive and even".into());
+    }
+    if bytes_per_sample != 1 && bytes_per_sample != 2 {
+        return Err("NV12/P010 samples must use one byte (NV12) or two bytes (P010)".into());
+    }
+    width.checked_mul(bytes_per_sample)
+        .ok_or_else(|| "decoded video row size overflow".to_string())?;
+    Ok(())
+}
+
+/// Copy a Media Foundation 2D NV12/P010 surface into tightly packed Y + UV planes.
+/// The Lock2DSize scanline pointer is the first displayed luma row; positive pitch
+/// is required here so the UV plane's offset and row order are unambiguous.
+fn copy_nv12_p010_from_2d_buffer(
+    buffer: &IMFMediaBuffer,
+    width: u32,
+    height: u32,
+    bytes_per_sample: u32,
+) -> Result<Vec<u8>, String> {
+    validate_output_layout(width, height, bytes_per_sample)?;
+    let surface = buffer.cast::<IMF2DBuffer2>()
+        .map_err(|e| format!("MFT output buffer does not expose IMF2DBuffer2: {e}"))?;
+    let mut scanline0 = ptr::null_mut();
+    let mut pitch = 0i32;
+    let mut buffer_start = ptr::null_mut();
+    let mut buffer_length = 0u32;
+    unsafe {
+        surface.Lock2DSize(
+            MF2DBuffer_LockFlags_Read,
+            &mut scanline0,
+            &mut pitch,
+            &mut buffer_start,
+            &mut buffer_length,
+        )
+    }.map_err(|e| format!("IMF2DBuffer2::Lock2DSize failed: {e}"))?;
+
+    let copied = (|| {
+        if scanline0.is_null() || buffer_start.is_null() {
+            return Err("IMF2DBuffer2 returned a null surface pointer".to_string());
+        }
+        if pitch <= 0 {
+            return Err(format!(
+                "negative or zero MFT output pitch ({pitch}) is not supported by the NV12/P010 copier"
+            ));
+        }
+        let source = unsafe { slice::from_raw_parts(buffer_start, buffer_length as usize) };
+        let scanline_offset = unsafe { scanline0.offset_from(buffer_start) };
+        let scanline_offset = usize::try_from(scanline_offset)
+            .map_err(|_| "MFT scanline pointer precedes its buffer".to_string())?;
+        normalize_nv12_p010_rows(
+            source, scanline_offset, pitch as usize,
+            width as usize, height as usize, bytes_per_sample as usize,
+        )
+    })();
+    let unlocked = unsafe { surface.Unlock2D() }
+        .map_err(|e| format!("IMF2DBuffer2::Unlock2D failed: {e}"));
+    match (copied, unlocked) {
+        (Ok(data), Ok(())) => Ok(data),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+/// Remove per-row padding while retaining NV12/P010's contiguous Y then UV layout.
+fn normalize_nv12_p010_rows(
+    source: &[u8],
+    scanline0_offset: usize,
+    pitch: usize,
+    width: usize,
+    height: usize,
+    bytes_per_sample: usize,
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        return Err("NV12/P010 output dimensions must be positive and even".into());
+    }
+    if bytes_per_sample != 1 && bytes_per_sample != 2 {
+        return Err("NV12/P010 samples must use one or two bytes".into());
+    }
+    let row_bytes = width.checked_mul(bytes_per_sample)
+        .ok_or_else(|| "decoded video row size overflow".to_string())?;
+    if pitch < row_bytes {
+        return Err(format!("MFT pitch {pitch} is smaller than row size {row_bytes}"));
+    }
+    let rows = height.checked_add(height / 2)
+        .ok_or_else(|| "decoded video plane row count overflow".to_string())?;
+    let output_len = row_bytes.checked_mul(rows)
+        .ok_or_else(|| "decoded video output size overflow".to_string())?;
+    let y_span = pitch.checked_mul(height)
+        .ok_or_else(|| "decoded luma plane size overflow".to_string())?;
+    let uv_start = scanline0_offset.checked_add(y_span)
+        .ok_or_else(|| "decoded chroma plane offset overflow".to_string())?;
+    let mut output = vec![0u8; output_len];
+    for row in 0..rows {
+        let row_start = if row < height {
+            scanline0_offset.checked_add(pitch.checked_mul(row)
+                .ok_or_else(|| "decoded luma row offset overflow".to_string())?)
+        } else {
+            uv_start.checked_add(pitch.checked_mul(row - height)
+                .ok_or_else(|| "decoded chroma row offset overflow".to_string())?)
+        }.ok_or_else(|| "decoded video row offset overflow".to_string())?;
+        let row_end = row_start.checked_add(row_bytes)
+            .ok_or_else(|| "decoded video row end overflow".to_string())?;
+        let input = source.get(row_start..row_end)
+            .ok_or_else(|| format!("decoded video row {row} exceeds the locked surface buffer"))?;
+        let output_start = row * row_bytes;
+        output[output_start..output_start + row_bytes].copy_from_slice(input);
+    }
+    Ok(output)
 }
 
 fn copy_from_media_buffer(buffer: &IMFMediaBuffer) -> Result<Vec<u8>, String> {
@@ -680,6 +806,39 @@ fn discover_hardware_codecs() -> Result<HardwareCodecs, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nv12_rows_are_copied_without_pitch_padding() {
+        let source = [
+            1, 2, 3, 4, 90, 91,
+            5, 6, 7, 8, 92, 93,
+            11, 12, 13, 14, 94, 95,
+        ];
+        let output = super::normalize_nv12_p010_rows(&source, 0, 6, 4, 2, 1).unwrap();
+        assert_eq!(output, [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14]);
+    }
+
+    #[test]
+    fn p010_rows_keep_both_bytes_and_remove_padding() {
+        let source = [
+            1, 2, 3, 4, 5, 6, 7, 8, 90, 91, 92, 93,
+            11, 12, 13, 14, 15, 16, 17, 18, 94, 95, 96, 97,
+            21, 22, 23, 24, 25, 26, 27, 28, 98, 99, 100, 101,
+        ];
+        let output = super::normalize_nv12_p010_rows(&source, 0, 12, 4, 2, 2).unwrap();
+        assert_eq!(output, [
+            1, 2, 3, 4, 5, 6, 7, 8,
+            11, 12, 13, 14, 15, 16, 17, 18,
+            21, 22, 23, 24, 25, 26, 27, 28,
+        ]);
+    }
+
+    #[test]
+    fn nv12_row_copy_rejects_short_or_misaligned_surfaces() {
+        assert!(super::normalize_nv12_p010_rows(&[0; 11], 0, 4, 4, 2, 1).is_err());
+        assert!(super::normalize_nv12_p010_rows(&[0; 24], 0, 3, 4, 2, 1).is_err());
+        assert!(super::normalize_nv12_p010_rows(&[0; 24], 0, 4, 3, 2, 1).is_err());
+    }
+
     #[test]
     fn media_foundation_rational_values_pack_high_then_low() {
         assert_eq!(super::pack_u32_pair(3840, 2160), 0x0000_0F00_0000_0870);
