@@ -129,6 +129,22 @@ impl Ring {
             self.freed.notify_all();
         }
     }
+
+    /// Wait until the consumer has released the ring slot that this frame will reuse.
+    /// Returns false on timeout or if the required exclusive watermark overflows.
+    pub(crate) fn wait_for_slot(&self, frame: u64, timeout: Duration) -> bool {
+        let Some(required) = required_free_watermark(frame, self.tex.len() as u64) else {
+            return false;
+        };
+        if required == 0 {
+            return true;
+        }
+        let free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        let (free, result) = self.freed
+            .wait_timeout_while(free, timeout, |value| *value < required)
+            .unwrap_or_else(|e| e.into_inner());
+        *free >= required && !result.timed_out()
+    }
 }
 
 /// Advance the presentation watermark across only a contiguous run of completed frames.
@@ -141,6 +157,17 @@ fn advance_ready(done: &AtomicU64, pending: &mut BTreeSet<u64>) {
         ready = next;
     }
     done.store(ready, Relaxed);
+}
+
+/// Exclusive free watermark required before reusing a ring slot.
+fn required_free_watermark(frame: u64, slots: u64) -> Option<u64> {
+    if slots == 0 {
+        return None;
+    }
+    if frame < slots {
+        return Some(0);
+    }
+    frame.checked_add(1)?.checked_sub(slots)
 }
 
 /// Advance the free-frame watermark without wrapping at the u64 boundary.
@@ -394,6 +421,20 @@ mod tests {
         advance_ready(&done, &mut pending.lock().unwrap());
         assert_eq!(done.load(Relaxed), u64::MAX);
         assert!(pending.lock().unwrap().contains(&u64::MAX));
+    }
+
+    #[test]
+    fn ring_slot_wait_uses_exclusive_free_watermark() {
+        assert_eq!(required_free_watermark(0, 4), Some(0));
+        assert_eq!(required_free_watermark(3, 4), Some(0));
+        assert_eq!(required_free_watermark(4, 4), Some(1));
+        assert_eq!(required_free_watermark(9, 4), Some(6));
+        assert_eq!(required_free_watermark(9, 0), None);
+    }
+
+    #[test]
+    fn ring_slot_wait_rejects_counter_overflow() {
+        assert_eq!(required_free_watermark(u64::MAX, 4), None);
     }
 
     #[test]
