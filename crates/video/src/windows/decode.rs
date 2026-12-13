@@ -368,10 +368,6 @@ impl Decoder {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
 /// Convert signed MP4 track ticks to Media Foundation's 100-ns clock
 /// without floating-point rounding or intermediate integer overflow.
 fn ticks_to_100ns(ticks: i64, timescale: u32) -> Result<i64> {
@@ -384,6 +380,10 @@ fn ticks_to_100ns(ticks: i64, timescale: u32) -> Result<i64> {
         / i128::from(timescale);
     i64::try_from(scaled).map_err(|_| Error::Bad("Media Foundation timestamp is out of range"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn mp4_ticks_convert_to_media_foundation_clock_exactly() {
