@@ -80,3 +80,6 @@ an MFT session or emit packets. The remaining major work is wiring the MFT activ
 media types, implementing asynchronous ProcessInput/ProcessOutput and per-frame timestamps/B-frame reordering,
 transferring NV12/P010 surfaces, and validating real X6 files. No working Windows release is claimed until the app builds and actual X6 recordings
 play, stitch, stabilize and export correctly.
+
+
+Windows Media Foundation sessions now expose explicit begin/start-of-stream, flush-and-restart, and end-of-stream lifecycle notifications. These are prerequisites for seek-safe worker integration and are not yet called by the decoder path.

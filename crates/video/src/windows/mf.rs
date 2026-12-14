@@ -28,7 +28,10 @@ use windows::{
         MFTEnumEx, MFT_REGISTER_TYPE_INFO, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
         MFT_ENUM_FLAG_SORTANDFILTER, MFT_OUTPUT_DATA_BUFFER,
         MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFCreateMemoryBuffer, MFCreateSample,
-        MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE, MF2DBuffer_LockFlags_Read,
+        MFT_MESSAGE_SET_D3D_MANAGER, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+        MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_COMMAND_FLUSH,
+        MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
+        MF_SA_D3D11_AWARE, MF2DBuffer_LockFlags_Read,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateAlignedMemoryBuffer, MFMediaType_Video,
         MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
@@ -314,6 +317,41 @@ impl AdapterMftSession {
         }.map_err(|e| format!("MFT GetOutputStreamInfo failed after negotiation: {e}"))
     }
  
+    /// Notify the transform that a new input stream is starting.
+    /// Call once after media-type negotiation and before the first ProcessInput.
+    #[allow(dead_code)]
+    pub(crate) fn begin_streaming(&self) -> Result<(), String> {
+        unsafe {
+            self.session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+        }.map_err(|e| format!("MFT begin-streaming notification failed: {e}"))?;
+        unsafe {
+            self.session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+        }.map_err(|e| format!("MFT start-of-stream notification failed: {e}"))
+    }
+
+    /// Discard queued input/output after a seek, then start a fresh stream epoch.
+    /// Timestamp-to-frame mappings must be cleared by the caller at the same time.
+    #[allow(dead_code)]
+    pub(crate) fn flush_stream(&self) -> Result<(), String> {
+        unsafe {
+            self.session.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)
+        }.map_err(|e| format!("MFT flush command failed: {e}"))?;
+        unsafe {
+            self.session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+        }.map_err(|e| format!("MFT restart after flush failed: {e}"))
+    }
+
+    /// Signal end of stream before releasing the transform during normal shutdown.
+    #[allow(dead_code)]
+    pub(crate) fn end_streaming(&self) -> Result<(), String> {
+        unsafe {
+            self.session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)
+        }.map_err(|e| format!("MFT end-of-stream notification failed: {e}"))?;
+        unsafe {
+            self.session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)
+        }.map_err(|e| format!("MFT end-streaming notification failed: {e}"))
+    }
+
     /// Submit one complete compressed access unit as a timestamped MF sample.
     /// The timestamp is caller-defined 100-ns presentation time; callers should
     /// use a unique monotonic token when they need exact frame-slot recovery.
