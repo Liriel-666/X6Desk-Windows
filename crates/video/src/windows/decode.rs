@@ -347,7 +347,7 @@ impl Decoder {
     pub fn decode_timed(
         &mut self,
         _gpu: &Gpu,
-        _access_unit: &[&[u8]],
+        access_unit: &[&[u8]],
         pts: i64,
         duration: u32,
         timescale: u32,
