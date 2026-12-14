@@ -429,6 +429,28 @@ impl AdapterMftSession {
 
 }
 
+/// Convert MP4's length-prefixed NAL list into the Annex-B byte stream
+/// accepted by the Media Foundation H.264/HEVC decoder input path.
+pub(crate) fn annex_b_access_unit(nals: &[&[u8]]) -> Result<Vec<u8>, String> {
+    if nals.is_empty() {
+        return Err("compressed access unit contains no NAL units".into());
+    }
+    let capacity = nals.iter().try_fold(0usize, |size, nal| {
+        if nal.is_empty() {
+            return Err("compressed access unit contains an empty NAL unit".to_string());
+        }
+        size.checked_add(4)
+            .and_then(|size| size.checked_add(nal.len()))
+            .ok_or_else(|| "Annex-B access unit size overflow".to_string())
+    })?;
+    let mut output = Vec::with_capacity(capacity);
+    for nal in nals {
+        output.extend_from_slice(&[0, 0, 0, 1]);
+        output.extend_from_slice(nal);
+    }
+    Ok(output)
+}
+
 /// One decoded Media Foundation sample copied into owned system memory.
 #[allow(dead_code)]
 pub(crate) struct MfOutputSample {
@@ -806,6 +828,22 @@ fn discover_hardware_codecs() -> Result<HardwareCodecs, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mp4_nals_are_converted_to_annex_b_start_code_stream() {
+        let nals: [&[u8]; 2] = [&[0x67, 0x64], &[0x68, 0xee, 0x3c]];
+        assert_eq!(
+            super::annex_b_access_unit(&nals).unwrap(),
+            [0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x68, 0xee, 0x3c],
+        );
+    }
+
+    #[test]
+    fn annex_b_conversion_rejects_empty_nals_and_size_overflow() {
+        assert!(super::annex_b_access_unit(&[]).is_err());
+        let empty: [&[u8]; 1] = [&[]];
+        assert!(super::annex_b_access_unit(&empty).is_err());
+    }
+
     #[test]
     fn nv12_rows_are_copied_without_pitch_padding() {
         let source = [

@@ -354,12 +354,17 @@ impl Decoder {
     ) -> Result<u64> {
         let timestamp_100ns = ticks_to_100ns(pts, timescale)?;
         let duration_100ns = ticks_to_100ns(i64::from(duration), timescale)?;
+        // MP4 demuxing exposes length-prefixed NAL units; MF decoder input
+        // consumes Annex-B start-code framing. Keep this conversion at the
+        // Windows boundary so the shared clip loop remains format-agnostic.
+        let annex_b = super::mf::annex_b_access_unit(access_unit)
+            .map_err(Error::Gpu)?;
         if duration_100ns <= 0 {
             return Err(Error::Bad("video sample duration is below Media Foundation clock resolution"));
         }
         let codec = match self.codec { Codec::H264 => "H.264", Codec::H265 => "H.265" };
         Err(Error::Gpu(format!(
-            "Windows {codec} MFT worker is not connected yet (sample PTS {timestamp_100ns}, duration {duration_100ns} in 100-ns units); no frame was fabricated"
+            "Windows {codec} MFT worker is not connected yet ({} Annex-B bytes, sample PTS {timestamp_100ns}, duration {duration_100ns} in 100-ns units); no frame was fabricated", annex_b.len()
         )))
     }
 
