@@ -37,7 +37,7 @@ use windows::{
         MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
         MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010, MFT_OUTPUT_STREAM_INFO,
-        MF_E_TRANSFORM_NEED_MORE_INPUT,
+        MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
     },
 };
  
@@ -399,7 +399,7 @@ impl AdapterMftSession {
         width: u32,
         height: u32,
         bytes_per_sample: u32,
-    ) -> Result<Option<MfOutputSample>, String> {
+    ) -> Result<MfOutputStatus, String> {
         validate_output_layout(width, height, bytes_per_sample)?;
         let transform = &self.session.transform;
         let client_sample = if output_info.dwFlags
@@ -442,7 +442,10 @@ impl AdapterMftSession {
         if let Err(error) = result {
             drop(produced);
             if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
-                return Ok(None);
+                return Ok(MfOutputStatus::NeedMoreInput);
+            }
+            if error.code() == MF_E_TRANSFORM_STREAM_CHANGE {
+                return Ok(MfOutputStatus::StreamChange);
             }
             return Err(format!("IMFTransform::ProcessOutput failed: {error}"));
         }
@@ -462,7 +465,7 @@ impl AdapterMftSession {
         let data = copy_nv12_p010_from_2d_buffer(
             &buffer, width, height, bytes_per_sample,
         )?;
-        Ok(Some(MfOutputSample { timestamp_100ns, data }))
+        Ok(MfOutputStatus::Sample(MfOutputSample { timestamp_100ns, data }))
     }
 
 }
@@ -487,6 +490,15 @@ pub(crate) fn annex_b_access_unit(nals: &[&[u8]]) -> Result<Vec<u8>, String> {
         output.extend_from_slice(nal);
     }
     Ok(output)
+}
+
+/// Result of one ProcessOutput attempt. Stream changes require the caller to
+/// renegotiate the output media type before draining more samples.
+#[allow(dead_code)]
+pub(crate) enum MfOutputStatus {
+    Sample(MfOutputSample),
+    NeedMoreInput,
+    StreamChange,
 }
 
 /// One decoded Media Foundation sample copied into owned system memory.
