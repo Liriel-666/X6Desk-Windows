@@ -37,7 +37,7 @@ use windows::{
         MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
         MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010, MFT_OUTPUT_STREAM_INFO,
-        MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+        MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_E_NO_MORE_TYPES,
     },
 };
  
@@ -350,6 +350,47 @@ impl AdapterMftSession {
         unsafe {
             self.session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)
         }.map_err(|e| format!("MFT end-streaming notification failed: {e}"))
+    }
+
+    /// Re-negotiate the output after MF_E_TRANSFORM_STREAM_CHANGE.
+    /// Only accept a type with the requested pixel format and coded dimensions;
+    /// silently accepting a different size would corrupt the decoder ring.
+    #[allow(dead_code)]
+    pub(crate) fn renegotiate_video_decoder_output(
+        &self,
+        stream_id: u32,
+        output_subtype: windows::core::GUID,
+        width: u32,
+        height: u32,
+    ) -> Result<MFT_OUTPUT_STREAM_INFO, String> {
+        validate_video_format(width, height, 1, 1)?;
+        let transform = &self.session.transform;
+        for type_index in 0..128u32 {
+            let media_type = match unsafe {
+                transform.GetOutputAvailableType(stream_id, type_index)
+            } {
+                Ok(media_type) => media_type,
+                Err(error) if error.code() == MF_E_NO_MORE_TYPES => break,
+                Err(error) => return Err(format!(
+                    "MFT GetOutputAvailableType({type_index}) failed: {error}"
+                )),
+            };
+            let subtype = unsafe { media_type.GetGUID(&MF_MT_SUBTYPE) }
+                .map_err(|e| format!("reading MFT output subtype failed: {e}"))?;
+            let frame_size = unsafe { media_type.GetUINT64(&MF_MT_FRAME_SIZE) }
+                .map_err(|e| format!("reading MFT output frame size failed: {e}"))?;
+            if subtype != output_subtype || frame_size != pack_u32_pair(width, height) {
+                continue;
+            }
+            unsafe { transform.SetOutputType(stream_id, &media_type, 0) }
+                .map_err(|e| format!("setting changed MFT output type failed: {e}"))?;
+            return unsafe { transform.GetOutputStreamInfo(stream_id) }
+                .map_err(|e| format!("reading MFT output requirements after stream change failed: {e}"));
+        }
+        Err(format!(
+            "MFT stream changed but exposes no matching {}x{} output type",
+            width, height
+        ))
     }
 
     /// Submit one complete compressed access unit as a timestamped MF sample.

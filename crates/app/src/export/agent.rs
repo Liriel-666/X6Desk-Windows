@@ -26,6 +26,7 @@ use mcp::render::{
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read},
+    os::unix::process::ExitStatusExt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -41,11 +42,7 @@ use std::{
     time::{Duration, Instant},
 };
 use stitch::View;
-use video::{Codec, Gpu};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use video::check;
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
+use video::{Codec, Gpu, check};
 
 /// The process's one engine: never dropped, so no lane is ever joined.
 static ENG: OnceLock<Arc<Agent>> = OnceLock::new();
@@ -542,7 +539,6 @@ fn codec_id(c: Codec) -> &'static str {
 }
 
 /// A profile's caps as mcp reads them.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn cap(c: &check::Cap) -> r::Cap {
     r::Cap {
         codec: codec_id(c.codec).into(),
@@ -555,13 +551,11 @@ fn cap(c: &check::Cap) -> r::Cap {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn profile(codec: Codec, deep: bool) -> String {
     format!("{}{}", codec_id(codec), if deep { " 10-bit" } else { "" })
 }
 
 /// Self-test step 3: the X5's H.265 at its size; what the device decodes per profile.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn decode(g: &Gpu, say: &dyn Fn(String)) -> Result<Vec<r::Cap>, (u8, String)> {
     ::export::scoped(&g.device, || check::h265(g, X5, false)).map_err(|e| {
         (
@@ -580,7 +574,6 @@ fn decode(g: &Gpu, say: &dyn Fn(String)) -> Result<Vec<r::Cap>, (u8, String)> {
 }
 
 /// Self-test step 5: the encode profiles that put a picture through (none: stills only).
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn encode(g: &Gpu, say: &dyn Fn(String)) -> Vec<r::Cap> {
     (check::caps(g).1.iter())
         .filter(
@@ -594,30 +587,6 @@ fn encode(g: &Gpu, say: &dyn Fn(String)) -> Vec<r::Cap> {
         )
         .map(cap)
         .collect()
-}
-
-/// Windows currently has machine-wide MFT inventory only; it cannot truthfully report per-adapter
-/// stream-level caps or run a decode self-test until the MF worker is connected.
-#[cfg(target_os = "windows")]
-fn decode(_g: &Gpu, say: &dyn Fn(String)) -> Result<Vec<r::Cap>, (u8, String)> {
-    say("Windows: hardware MFT inventory is available, but stream-level decoder validation is not wired yet".into());
-    Ok(Vec::new())
-}
-
-#[cfg(target_os = "windows")]
-fn encode(_g: &Gpu, say: &dyn Fn(String)) -> Vec<r::Cap> {
-    say("Windows: hardware MFT inventory is available, but stream-level encoder validation is not wired yet".into());
-    Vec::new()
-}
-
-#[cfg(unix)]
-fn was_signaled(status: &std::process::ExitStatus) -> bool {
-    status.signal().is_some()
-}
-
-#[cfg(not(unix))]
-fn was_signaled(_status: &std::process::ExitStatus) -> bool {
-    false
 }
 
 /// The self-test in a child, `<exe> mcp gpu-check` (on `--gpu`'s adapter, `skip` passed over): its stdin a pipe (it
@@ -704,7 +673,7 @@ fn child(
             "the GPU check hung (no answer in {} s)",
             CHILD.as_secs()
         ))),
-        Some(s) if was_signaled(&s) => Err(crash(format!("the GPU check crashed ({s})"))),
+        Some(s) if s.signal().is_some() => Err(crash(format!("the GPU check crashed ({s})"))),
         // a code with no answer after the adapter it named: ended on it (a driver's exit(), an abort made a code), as a
         // crash; its own failure answers first
         Some(s) if !s.success() && mcp::cli::gpu_trying(last).is_some() => Err(crash(format!(
@@ -1046,18 +1015,13 @@ impl Render for Agent {
                 ::export::scoped(&g.device, || Ok(stitch::Ctx::new(&g.device, &g.queue)))
                     .map_err(|e| Step(2, e))?;
                 let dec = decode(g, &say).map_err(|(n, w)| Step(n, w))?;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                {
-                    match ::export::scoped(&g.device, || check::pcm(g, PCM)) {
-                        Ok(None) => {}
-                        Ok(Some(w)) => say(format!("the pixel check skipped: {w}")),
-                        Err(e) => {
-                            return Err(Step(4, format!("the decoder's pictures are wrong: {e}")));
-                        }
+                match ::export::scoped(&g.device, || check::pcm(g, PCM)) {
+                    Ok(None) => {}
+                    Ok(Some(w)) => say(format!("the pixel check skipped: {w}")),
+                    Err(e) => {
+                        return Err(Step(4, format!("the decoder's pictures are wrong: {e}")));
                     }
                 }
-                #[cfg(target_os = "windows")]
-                say("the pixel self-test is unavailable on Windows until the MFT decoder is connected".into());
                 Ok((dec, encode(g, &say)))
             },
         )

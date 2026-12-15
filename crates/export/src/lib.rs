@@ -57,8 +57,7 @@ use std::{
 use stitch::{Calib, Ctx, Flow, Fmt, Frame, Mode, Opts, Pose, Preview, Raft, Stitcher, View, Yuv};
 use video::{Cfg, Codec, Decoder, Encoder, Gpu, Packet, Rate, decode::OUT};
 
-// This fixture uses video::check test bitstreams, available only on Linux and macOS.
-#[cfg(all(feature = "synth", any(target_os = "linux", target_os = "macos")))]
+#[cfg(feature = "synth")]
 pub mod synth;
 
 /// A frame counts as shown at t this much early (a time rounded to audio samples still shows its frame).

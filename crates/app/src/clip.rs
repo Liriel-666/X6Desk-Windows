@@ -454,13 +454,8 @@ fn run(
             }
             let mut au = [&[][..]; 64];
             let c = nals(&buf, nal[i], &mut au);
-            let track = &mp4s[fi].tracks[ti];
             loop {
-                #[cfg(target_os = "windows")]
-                let decoded = decs[i].decode_timed(g, &au[..c], s.pts, s.dur, track.timescale);
-                #[cfg(not(target_os = "windows"))]
-                let decoded = decs[i].decode(g, &au[..c]);
-                match decoded {
+                match decs[i].decode(g, &au[..c]) {
                     Ok(x) => {
                         f[i] = x;
                         break;

@@ -11,7 +11,7 @@ use crate::{
     pic::{Codec, St, OUT as MIN_OUT},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::BTreeSet,
     ops::Deref,
     sync::{
         Arc, Condvar, Mutex,
@@ -71,60 +71,6 @@ impl Ring {
         self.ready_changed.notify_all();
     }
 
-    /// Upload one tightly packed NV12/P010 output (Y plane followed by interleaved UV)
-    /// into its ring slot. Readiness is published only after both queue writes
-    /// have been enqueued, preserving the consumer's frame-ready contract.
-    pub(crate) fn upload_output(&self, gpu: &Gpu, frame: u64, data: &[u8]) -> Result<()> {
-        const SLOT_WAIT: Duration = Duration::from_millis(50);
-        let first = self.tex.first().ok_or(Error::Bad("decoder ring has no slots"))?;
-        let bytes_per_sample = if self.deep { 2usize } else { 1usize };
-        let row_bytes = (first[0].width() as usize)
-            .checked_mul(bytes_per_sample)
-            .ok_or(Error::Bad("decoded row size overflow"))?;
-        let row_bytes_u32 = u32::try_from(row_bytes)
-            .map_err(|_| Error::Bad("decoded row pitch exceeds wgpu's limit"))?;
-        let height = first[0].height() as usize;
-        let y_len = row_bytes.checked_mul(height)
-            .ok_or(Error::Bad("decoded luma size overflow"))?;
-        let uv_len = row_bytes.checked_mul(height / 2)
-            .ok_or(Error::Bad("decoded chroma size overflow"))?;
-        let expected = y_len.checked_add(uv_len)
-            .ok_or(Error::Bad("decoded frame size overflow"))?;
-        if data.len() != expected {
-            return Err(Error::Bad("Media Foundation output size does not match the decoder planes"));
-        }
-        let [y, uv] = &self.tex[(frame % self.tex.len() as u64) as usize];
-        if uv.width() as usize * 2 != y.width() as usize
-            || uv.height() as usize * 2 != y.height() as usize
-        {
-            return Err(Error::Bad("decoder chroma plane dimensions do not match luma"));
-        }
-        // Validate the full output before waiting: malformed MFT samples must
-        // not stall the decode producer while a renderer releases a ring slot.
-        if !self.wait_for_slot(frame, SLOT_WAIT) {
-            return Err(Error::Full);
-        }
-        let layout = |rows| wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(row_bytes_u32),
-            rows_per_image: Some(rows),
-        };
-        gpu.queue.write_texture(
-            y.as_image_copy(),
-            &data[..y_len],
-            layout(height as u32),
-            wgpu::Extent3d { width: y.width(), height: y.height(), depth_or_array_layers: 1 },
-        );
-        gpu.queue.write_texture(
-            uv.as_image_copy(),
-            &data[y_len..],
-            layout((height / 2) as u32),
-            wgpu::Extent3d { width: uv.width(), height: uv.height(), depth_or_array_layers: 1 },
-        );
-        self.mark_ready(frame);
-        Ok(())
-    }
-
     /// Wait until the MFT worker has copied this presentation frame into its
     /// ring slot. MFT output can be reordered, so a later frame is not exposed
     /// until every preceding frame is ready.
@@ -143,22 +89,6 @@ impl Ring {
             self.freed.notify_all();
         }
     }
-
-    /// Wait until the consumer has released the ring slot that this frame will reuse.
-    /// Returns false on timeout or if the required exclusive watermark overflows.
-    pub(crate) fn wait_for_slot(&self, frame: u64, timeout: Duration) -> bool {
-        let Some(required) = required_free_watermark(frame, self.tex.len() as u64) else {
-            return false;
-        };
-        if required == 0 {
-            return true;
-        }
-        let free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        let (free, result) = self.freed
-            .wait_timeout_while(free, timeout, |value| *value < required)
-            .unwrap_or_else(|e| e.into_inner());
-        *free >= required && !result.timed_out()
-    }
 }
 
 /// Advance the presentation watermark across only a contiguous run of completed frames.
@@ -173,17 +103,6 @@ fn advance_ready(done: &AtomicU64, pending: &mut BTreeSet<u64>) {
     done.store(ready, Relaxed);
 }
 
-/// Exclusive free watermark required before reusing a ring slot.
-fn required_free_watermark(frame: u64, slots: u64) -> Option<u64> {
-    if slots == 0 {
-        return None;
-    }
-    if frame < slots {
-        return Some(0);
-    }
-    frame.checked_add(1)?.checked_sub(slots)
-}
-
 /// Advance the free-frame watermark without wrapping at the u64 boundary.
 fn advance_free(free: &mut u64, frame: u64) -> bool {
     if *free <= frame {
@@ -193,34 +112,6 @@ fn advance_free(free: &mut u64, frame: u64) -> bool {
         }
     }
     false
-}
-
-/// Maps Media Foundation presentation timestamps back to submitted ring slots.
-/// A FIFO per timestamp is required: some sources legitimately repeat PTS values,
-/// and MFT output may arrive in decode order rather than submission order.
-#[derive(Default)]
-struct TimestampSlots {
-    by_timestamp: BTreeMap<i64, VecDeque<u64>>,
-}
-
-impl TimestampSlots {
-    fn insert(&mut self, timestamp_100ns: i64, frame: u64) {
-        self.by_timestamp.entry(timestamp_100ns).or_default().push_back(frame);
-    }
-
-    fn take(&mut self, timestamp_100ns: i64) -> Option<u64> {
-        let frames = self.by_timestamp.get_mut(&timestamp_100ns)?;
-        let frame = frames.pop_front();
-        if frames.is_empty() {
-            self.by_timestamp.remove(&timestamp_100ns);
-        }
-        frame
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.by_timestamp.values().map(VecDeque::len).sum()
-    }
 }
 
 /// One compressed stream's decoder. The Media Foundation transform is created
@@ -342,114 +233,17 @@ impl Decoder {
         }
     }
 
-    /// Convert MP4 track ticks to Media Foundation's 100-ns clock and enter
-    /// the timestamp-aware decoder API. The worker connection is still pending.
-    pub fn decode_timed(
-        &mut self,
-        _gpu: &Gpu,
-        access_unit: &[&[u8]],
-        pts: i64,
-        duration: u32,
-        timescale: u32,
-    ) -> Result<u64> {
-        let timestamp_100ns = ticks_to_100ns(pts, timescale)?;
-        let duration_100ns = ticks_to_100ns(i64::from(duration), timescale)?;
-        // MP4 demuxing exposes length-prefixed NAL units; MF decoder input
-        // consumes Annex-B start-code framing. Keep this conversion at the
-        // Windows boundary so the shared clip loop remains format-agnostic.
-        let annex_b = super::mf::annex_b_access_unit(access_unit)
-            .map_err(Error::Gpu)?;
-        if duration_100ns <= 0 {
-            return Err(Error::Bad("video sample duration is below Media Foundation clock resolution"));
-        }
+    pub fn decode(&mut self, _gpu: &Gpu, _access_unit: &[&[u8]]) -> Result<u64> {
         let codec = match self.codec { Codec::H264 => "H.264", Codec::H265 => "H.265" };
         Err(Error::Gpu(format!(
-            "Windows {codec} MFT worker is not connected yet ({} Annex-B bytes, sample PTS {timestamp_100ns}, duration {duration_100ns} in 100-ns units); no frame was fabricated", annex_b.len()
+            "Windows {codec} MFT decoder is not connected to the timestamped output queue yet; no frame was fabricated"
         )))
     }
-
-    pub fn decode(&mut self, gpu: &Gpu, access_unit: &[&[u8]]) -> Result<u64> {
-        self.decode_timed(gpu, access_unit, 0, 1, 10_000_000)
-    }
-}
-
-/// Convert signed MP4 track ticks to Media Foundation's 100-ns clock
-/// without floating-point rounding or intermediate integer overflow.
-fn ticks_to_100ns(ticks: i64, timescale: u32) -> Result<i64> {
-    if timescale == 0 {
-        return Err(Error::Bad("MP4 video track has a zero timescale"));
-    }
-    let scaled = i128::from(ticks)
-        .checked_mul(10_000_000)
-        .ok_or(Error::Bad("MP4 timestamp conversion overflow"))?
-        / i128::from(timescale);
-    i64::try_from(scaled).map_err(|_| Error::Bad("Media Foundation timestamp is out of range"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mp4_ticks_convert_to_media_foundation_clock_exactly() {
-        assert_eq!(ticks_to_100ns(90_000, 90_000).unwrap(), 10_000_000);
-        assert_eq!(ticks_to_100ns(3_003, 90_000).unwrap(), 333_666);
-        assert_eq!(ticks_to_100ns(-3_003, 90_000).unwrap(), -333_666);
-        assert_eq!(ticks_to_100ns(1, 10_000_000).unwrap(), 1);
-    }
-
-    #[test]
-    fn mp4_tick_conversion_rejects_invalid_scale_and_out_of_range_values() {
-        assert!(ticks_to_100ns(1, 0).is_err());
-        assert!(ticks_to_100ns(i64::MAX, 1).is_err());
-    }
-
-    #[test]
-    fn output_byte_layout_matches_nv12_and_p010_plane_extents() {
-        fn expected(width: usize, height: usize, bytes: usize) -> usize {
-            width * bytes * height + width * bytes * (height / 2)
-        }
-        assert_eq!(expected(1920, 1080, 1), 1920 * 1080 * 3 / 2);
-        assert_eq!(expected(1920, 1080, 2), 1920 * 1080 * 3);
-    }
-
-    #[test]
-    fn timestamp_slots_restore_frames_when_mft_outputs_are_reordered() {
-        let mut slots = TimestampSlots::default();
-        slots.insert(10_000, 0);
-        slots.insert(20_000, 1);
-        slots.insert(30_000, 2);
-
-        assert_eq!(slots.take(30_000), Some(2));
-        assert_eq!(slots.take(10_000), Some(0));
-        assert_eq!(slots.take(20_000), Some(1));
-        assert_eq!(slots.take(20_000), None);
-        assert_eq!(slots.len(), 0);
-    }
-
-    #[test]
-    fn timestamp_slots_keep_duplicate_pts_in_submission_order() {
-        let mut slots = TimestampSlots::default();
-        slots.insert(40_000, 7);
-        slots.insert(40_000, 8);
-        slots.insert(50_000, 9);
-
-        assert_eq!(slots.take(40_000), Some(7));
-        assert_eq!(slots.take(40_000), Some(8));
-        assert_eq!(slots.take(40_000), None);
-        assert_eq!(slots.take(50_000), Some(9));
-        assert_eq!(slots.len(), 0);
-    }
-
-    #[test]
-    fn unknown_output_timestamp_does_not_consume_pending_slots() {
-        let mut slots = TimestampSlots::default();
-        slots.insert(60_000, 11);
-
-        assert_eq!(slots.take(99_000), None);
-        assert_eq!(slots.len(), 1);
-        assert_eq!(slots.take(60_000), Some(11));
-    }
 
     #[test]
     fn presentation_watermark_waits_for_missing_earlier_frames() {
@@ -485,20 +279,6 @@ mod tests {
         advance_ready(&done, &mut pending.lock().unwrap());
         assert_eq!(done.load(Relaxed), u64::MAX);
         assert!(pending.lock().unwrap().contains(&u64::MAX));
-    }
-
-    #[test]
-    fn ring_slot_wait_uses_exclusive_free_watermark() {
-        assert_eq!(required_free_watermark(0, 4), Some(0));
-        assert_eq!(required_free_watermark(3, 4), Some(0));
-        assert_eq!(required_free_watermark(4, 4), Some(1));
-        assert_eq!(required_free_watermark(9, 4), Some(6));
-        assert_eq!(required_free_watermark(9, 0), None);
-    }
-
-    #[test]
-    fn ring_slot_wait_rejects_counter_overflow() {
-        assert_eq!(required_free_watermark(u64::MAX, 4), None);
     }
 
     #[test]
