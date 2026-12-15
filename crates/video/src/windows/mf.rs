@@ -379,7 +379,7 @@ impl AdapterMftSession {
                 .map_err(|e| format!("reading MFT output subtype failed: {e}"))?;
             let frame_size = unsafe { media_type.GetUINT64(&MF_MT_FRAME_SIZE) }
                 .map_err(|e| format!("reading MFT output frame size failed: {e}"))?;
-            if subtype != output_subtype || frame_size != pack_u32_pair(width, height) {
+            if !matches_video_output_type(subtype, frame_size, output_subtype, width, height) {
                 continue;
             }
             unsafe { transform.SetOutputType(stream_id, &media_type, 0) }
@@ -739,6 +739,18 @@ fn validate_video_format(
     Ok(())
 }
 
+/// Check that a dynamic MFT output type still fits the decoder's allocated planes.
+fn matches_video_output_type(
+    actual_subtype: windows::core::GUID,
+    actual_frame_size: u64,
+    requested_subtype: windows::core::GUID,
+    width: u32,
+    height: u32,
+) -> bool {
+    actual_subtype == requested_subtype
+        && actual_frame_size == pack_u32_pair(width, height)
+}
+
 fn pack_u32_pair(high: u32, low: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
@@ -972,6 +984,24 @@ mod tests {
     fn media_foundation_rational_values_pack_high_then_low() {
         assert_eq!(super::pack_u32_pair(3840, 2160), 0x0000_0F00_0000_0870);
         assert_eq!(super::pack_u32_pair(30000, 1001), 0x0000_7530_0000_03E9);
+    }
+
+    #[test]
+    fn stream_change_accepts_only_the_expected_subtype_and_dimensions() {
+        let size = super::pack_u32_pair(3840, 2160);
+        assert!(super::matches_video_output_type(
+            super::MFVideoFormat_P010, size, super::MFVideoFormat_P010, 3840, 2160,
+        ));
+        assert!(!super::matches_video_output_type(
+            super::MFVideoFormat_NV12, size, super::MFVideoFormat_P010, 3840, 2160,
+        ));
+        assert!(!super::matches_video_output_type(
+            super::MFVideoFormat_P010, size, super::MFVideoFormat_P010, 1920, 1080,
+        ));
+        assert!(!super::matches_video_output_type(
+            super::MFVideoFormat_P010, super::pack_u32_pair(3840, 2168),
+            super::MFVideoFormat_P010, 3840, 2160,
+        ));
     }
 
     #[test]
