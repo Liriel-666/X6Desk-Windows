@@ -49,6 +49,9 @@ pub struct Meta {
     pub serial: String,   // #1
     pub camera: String,   // #2 "Insta360 X5"
     pub firmware: String, // #3
+    /// Raw guard state (#68). On the X6 we observed 0 bare and 5 with Premium Lens Guards.
+    /// Absence is distinct from zero. Other models may use different codes.
+    pub guard_code: Option<u64>,
     /// #7 local date and time as the decimal number YYYYMMDDhhmmss.
     pub created: u64,
     /// #117 seconds east of GMT.
@@ -341,6 +344,7 @@ impl Meta {
                 (1, F::Bytes(b)) => m.serial = s(b),
                 (2, F::Bytes(b)) => m.camera = s(b),
                 (3, F::Bytes(b)) => m.firmware = s(b),
+                (68, F::Int(x)) => m.guard_code = Some(x),
                 (5, F::Bytes(b)) => v1 = Some(b),
                 (54, F::Bytes(b)) => v3 = Some(b),
                 (111, F::Bytes(b)) => v6 = Some(b),
@@ -476,6 +480,36 @@ fn fields(mut b: &[u8]) -> impl Iterator<Item = (u64, F<'_>)> {
 mod tests {
     use super::*;
     use crate::{mp4::Mp4, tests::samples};
+
+    #[test]
+    fn guard_state() {
+        // Build unindexed V3 trailers with one metadata record. Field 68 has
+        // varint key 0xa0 0x04. A different wire type is not a guard code.
+        let path = crate::tests::fixtures().join(format!("guard-{}.insv", std::process::id()));
+        for (field, expected) in [
+            (&[][..], None),
+            (&[0xa0, 4, 0][..], Some(0)),
+            (&[0xa0, 4, 5][..], Some(5)),
+            (&[0xa0, 4, 0xac, 2][..], Some(300)),
+            (&[0xa2, 4, 1, 5][..], None),
+            (&[0xa0, 4, 0x80][..], None),
+        ] {
+            let mut b = vec![0x12, 2, b'X', b'6'];
+            b.extend_from_slice(field);
+            let size = b.len() as u32;
+            b.extend([0, METADATA]);
+            b.extend(size.to_le_bytes());
+            b.extend([0; 32]);
+            b.extend((size + 78).to_le_bytes());
+            b.extend(3u32.to_le_bytes());
+            b.extend(MAGIC);
+            std::fs::write(&path, b).unwrap();
+            let m = Trailer::open(&path).unwrap().meta;
+            assert_eq!(m.camera, "X6");
+            assert_eq!(m.guard_code, expected);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     /// A HIGHLIGHT record in the X5's block order (kinds 1, 2, 3, 4, 16, 17, 18): two marks, a pair in kind 2 passed
     /// over; an unknown kind or a short block ends the walk with what came before.
