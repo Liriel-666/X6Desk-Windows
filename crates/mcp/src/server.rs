@@ -552,6 +552,7 @@ fn plug(p: Option<Plug>) -> Value {
         Some(Plug::None) => "none".into(),
         Some(Plug::Disk) => "U-disk mode".into(),
         Some(Plug::Other) => "another USB mode (not Android App)".into(),
+        Some(Plug::X6) => "an Insta360 X6 in app mode; x5desk --x6-status reads its status".into(),
         Some(Plug::App) => "app mode".into(),
     }
 }

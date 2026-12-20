@@ -1658,8 +1658,13 @@ fn gpu_flag(a: &mut Vec<OsString>) -> Result<Option<String>, String> {
     }
 }
 
+mod x6_status;
+
 fn main() -> eframe::Result {
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--x6-status") {
+        std::process::exit(x6_status::run(&args[1..]));
+    }
     // the window's and the MCP server's: every `video::Gpu` of the process, the MCP's `gpu-check` child's too
     let flag = match gpu_flag(&mut args) {
         Ok(Some(w)) if w == "list" => {

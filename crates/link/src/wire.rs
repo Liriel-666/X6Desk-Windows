@@ -23,11 +23,16 @@ pub fn put(v: &mut Vec<u8>, t: u8, head: &[u8], body: &[u8]) {
 
 /// Message packet (type 4): method, content type 2 (protobuf), `end | dir 0 | id`, reserved.
 pub fn msg(v: &mut Vec<u8>, code: u16, id: u32, end: bool, body: &[u8]) {
+    let h = message_header(code, id, end);
+    put(v, 4, &h, body)
+}
+
+pub fn message_header(code: u16, id: u32, end: bool) -> [u8; 9] {
     let mut h = [0; 9];
     h[..2].copy_from_slice(&code.to_le_bytes());
     h[2] = 2;
     h[3..7].copy_from_slice(&((end as u32) << 31 | id & 0x3FFF_FFFF).to_le_bytes());
-    put(v, 4, &h, body)
+    h
 }
 
 /// Socket tunnel packet (type 7).

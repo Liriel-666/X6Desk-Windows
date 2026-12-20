@@ -1,11 +1,12 @@
 //! The camera's I/O thread: sync, heartbeats, requests and responses, fragments, notifications, stream packets
-//! and HTTP transfers, over any [`Link`].
+//! and HTTP transfers, over any [`Link`], in its [`Framing`].
 
 use crate::{
     Done, Error, Event, Frame, Link, Msg, Note, Pool, Result,
+    framing::Framing,
     http::{Prog, Xfer},
     pb,
-    wire::{self, Pkt},
+    wire::Pkt,
 };
 use prost::Message;
 use std::{
@@ -22,7 +23,7 @@ use std::{
 
 const SEC: Duration = Duration::from_secs(1);
 /// No inbound byte for this long: the link is dead (the camera heartbeats about once a second).
-const IDLE: Duration = Duration::from_secs(30);
+const IDLE: Duration = Duration::from_secs(10);
 
 pub(crate) struct Io<L> {
     l: L,
@@ -32,6 +33,7 @@ pub(crate) struct Io<L> {
     rx: Vec<u8>,
     out: Vec<u8>,
     id: u32,
+    fr: Framing,
     reqs: Vec<(u32, Instant, Done)>,
     frags: Vec<(u32, Vec<u8>)>,
     xs: Vec<Xfer>,
@@ -59,6 +61,7 @@ pub(crate) fn run<L: Link>(
         Err(e) => return drop(ready.send(Err(e))),
     };
     let now = Instant::now();
+    let fr = l.framing();
     let mut s = Io {
         l,
         ch,
@@ -66,7 +69,8 @@ pub(crate) fn run<L: Link>(
         pool,
         rx: vec![],
         out: vec![],
-        id: 0,
+        id: fr.first_id(),
+        fr,
         reqs: vec![],
         frags: vec![],
         xs: vec![],
@@ -109,9 +113,11 @@ impl<L: Link> Io<L> {
         }
     }
 
-    /// Sync handshake: drop everything before the marker, frame from the byte after it.
+    /// Sync handshake: drop everything before the stream's start ([`Framing::start`]), frame from there.
     fn sync(&mut self) -> Result<()> {
-        self.l.send(wire::SYNC)?;
+        if let Some(p) = self.fr.hello() {
+            self.l.send(p)?;
+        }
         self.heartbeat()?;
         let end = Instant::now() + Duration::from_secs(30);
         let mut got = 0;
@@ -131,16 +137,10 @@ impl<L: Link> Io<L> {
                     got += v.len();
                     self.rx.extend_from_slice(&v);
                     self.recycle(v);
-                    if self.rx.windows(8).any(|w| w == wire::BUSY) {
-                        return Err(Error::Busy);
-                    }
-                    if let Some(i) = wire::mark(&self.rx) {
-                        self.rx.drain(..i);
+                    if self.fr.start(&mut self.rx)? {
                         self.seen = Instant::now();
                         return self.parse();
                     }
-                    let k = self.rx.len().saturating_sub(wire::MARK.len() - 1);
-                    self.rx.drain(..k);
                 }
                 Ok(Msg::Close(tx)) => return Err(self.close(tx)),
                 Ok(Msg::Gone(e)) => return Err(e),
@@ -157,7 +157,8 @@ impl<L: Link> Io<L> {
 
     fn heartbeat(&mut self) -> Result<()> {
         self.hb = Instant::now();
-        Ok(self.l.send(wire::HB)?)
+        let p = self.fr.heartbeat();
+        Ok(self.l.send(&p)?)
     }
 
     /// Wi-Fi only: an identity read (READ_SETTINGS), then AUTHORIZE; on status 1 (not authorized) wait for the user to
@@ -272,7 +273,7 @@ impl<L: Link> Io<L> {
         let rx = std::mem::take(&mut self.rx);
         let mut o = 0;
         let r = loop {
-            match wire::next(&rx[o..]) {
+            match self.fr.next(&rx[o..]) {
                 Ok(Some((p, n))) => {
                     o += n;
                     if let Err(e) = self.on(p) {
@@ -366,19 +367,8 @@ impl<L: Link> Io<L> {
             _ => {}
         }
         self.reqs.push((self.id, Instant::now() + t, done));
-        let n = body.len().div_ceil(wire::FRAG).max(1);
-        for i in 0..n {
-            self.out.clear();
-            wire::msg(
-                &mut self.out,
-                code,
-                self.id,
-                i + 1 == n,
-                &body[i * wire::FRAG..((i + 1) * wire::FRAG).min(body.len())],
-            );
-            self.l.send(&self.out)?
-        }
-        Ok(())
+        let Io { l, fr, out, id, .. } = self;
+        Ok(fr.request(code, *id, body, out, |p| l.send(p))?)
     }
 
     fn get(

@@ -310,6 +310,10 @@ pub fn status(i: &Info) -> String {
             _ => t("Connecting…").into(),
         },
         (_, Some(Plug::App), _) => t("X5 found").into(),
+        (_, Some(Plug::X6), _) => t(
+            "Insta360 X6 on USB in app mode: this window does not connect to an X6 yet; use --x6-status to read its status",
+        )
+        .into(),
         (_, p, _) => match (i.disk.iter().find(|v| v.cam.is_some()), &i.src) {
             (Some(v), Some(r)) if *r == v.root => {
                 tr!(
@@ -838,6 +842,7 @@ impl Cam {
             (_, _, Some(Plug::App)) => tr!("on USB in app mode · {auto}", auto),
             (_, _, Some(Plug::Disk)) => t("on USB in U-disk mode").into(),
             (_, _, Some(Plug::Other)) => t("on USB in another mode").into(),
+            (_, _, Some(Plug::X6)) => t("X6 on USB in app mode · status available").into(),
             _ => tr!("not on USB · {auto}", auto),
         };
         (s, status(i))
@@ -1037,6 +1042,7 @@ impl Cam {
             (_, Some(Plug::App)) => "X5 found on USB",
             (_, Some(Plug::Disk)) => "Camera in U-disk mode",
             (_, Some(Plug::Other)) => "Camera in another USB mode",
+            (_, Some(Plug::X6)) => "Insta360 X6 on USB",
             _ => "No camera connected",
         });
         let s = match (i.conn, i.plug) {

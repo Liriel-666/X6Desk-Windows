@@ -7,13 +7,16 @@
 //! can block on or poll. Notifications, live-preview packets and the loss of the link arrive on the [`Event`]
 //! receiver returned with the handle. The session closes when the last handle is dropped or on [`Camera::close`].
 
+mod framing;
 mod http;
 mod io;
 #[cfg(feature = "sim")]
 mod sim;
 mod tcp;
+mod ucd2;
 mod usb;
 mod wire;
+pub mod x6;
 
 pub use http::Prog;
 pub use proto as pb;
@@ -93,6 +96,8 @@ pub enum Error {
     Cancelled,
     /// The camera's file changed since the partial download; the partial file was removed.
     Changed,
+    /// The camera answered, but not with what the request needs (another model, a missing field).
+    Unexpected(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -114,11 +119,24 @@ impl fmt::Display for Error {
             Error::Unauthorized(s) => write!(f, "not authorized ({s})"),
             Error::Cancelled => f.write_str("cancelled"),
             Error::Changed => f.write_str("file changed on the camera"),
+            Error::Unexpected(s) => write!(f, "unexpected answer: {s}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// Whether the camera's USB interface is another process's: nusb's busy claim (macOS `kIOReturnExclusiveAccess`
+    /// at the interface's open, Linux `EBUSY` at its claim), or [`std::io::ErrorKind::ResourceBusy`] (a simulated
+    /// camera another process holds). Never retried by itself: that process may hold it for long.
+    pub fn in_use(&self) -> bool {
+        let Error::Io(e) = self else { return false };
+        e.kind() == std::io::ErrorKind::ResourceBusy
+            || (e.get_ref().and_then(|i| i.downcast_ref::<nusb::Error>()))
+                .is_some_and(|n| n.kind() == nusb::ErrorKind::Busy)
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
@@ -325,6 +343,10 @@ pub(crate) enum Msg {
 /// A byte transport carrying the packet stream plus HTTP connections to the camera's server. Readers feed `Msg::Rx`
 /// / `Msg::Http` / `Msg::Gone` into the session's channel.
 pub(crate) trait Link: Send + 'static {
+    /// How the stream is framed: the X5's packets, unless the link says otherwise (an X6 over USB: UCD2 envelopes).
+    fn framing(&self) -> framing::Framing {
+        framing::Framing::X5
+    }
     /// One whole packet.
     fn send(&mut self, p: &[u8]) -> std::io::Result<()>;
     fn http_open(&mut self, c: u32, req: &[u8]) -> std::io::Result<()>;

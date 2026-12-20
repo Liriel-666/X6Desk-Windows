@@ -30,6 +30,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Test Windows video crate
         run: cargo test --locked -p video --lib
+      - name: Test Windows camera link
+        run: cargo test --locked -p link --lib
       - name: Test X6 calibration parser
         run: cargo test --locked -p stitch --lib calib::tests
       - name: Check Windows video crate
