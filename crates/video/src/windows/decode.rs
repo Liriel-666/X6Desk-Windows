@@ -210,7 +210,7 @@ impl TimestampSlots {
     /// Allocate a unique timestamp token for one submitted frame.
     /// The caller writes this token to IMFSample::SetSampleTime and later
     /// uses the returned output timestamp to recover the presentation slot.
-    fn insert(&mut self, frame: u64) -> Option<i64> {
+    fn insert(&mut self, _source_pts_100ns: i64, frame: u64) -> Option<i64> {
         let timestamp = self.next_timestamp;
         self.next_timestamp = timestamp.checked_add(1)?;
         self.by_timestamp.insert(timestamp, frame);
@@ -425,9 +425,9 @@ mod tests {
     #[test]
     fn timestamp_tokens_restore_frames_when_mft_outputs_are_reordered() {
         let mut slots = TimestampSlots::default();
-        let first = slots.insert(0).unwrap();
-        let second = slots.insert(1).unwrap();
-        let third = slots.insert(2).unwrap();
+        let first = slots.insert(0, 0).unwrap();
+        let second = slots.insert(1, 1).unwrap();
+        let third = slots.insert(2, 2).unwrap();
 
         assert_eq!((first, second, third), (0, 1, 2));
         assert_eq!(slots.take(third), Some(2));
@@ -443,8 +443,8 @@ mod tests {
         // share a PTS, while Media Foundation still needs an unambiguous
         // token to identify each output after B-frame reordering.
         let mut slots = TimestampSlots::default();
-        let first = slots.insert(7).unwrap();
-        let second = slots.insert(8).unwrap();
+        let first = slots.insert(40_000, 7).unwrap();
+        let second = slots.insert(40_000, 8).unwrap();
 
         assert_ne!(first, second);
         assert_eq!(slots.take(second), Some(8));
@@ -455,7 +455,7 @@ mod tests {
     #[test]
     fn unknown_output_timestamp_does_not_consume_pending_slots() {
         let mut slots = TimestampSlots::default();
-        let known = slots.insert(11).unwrap();
+        let known = slots.insert(60_000, 11).unwrap();
 
         assert_eq!(slots.take(99_000), None);
         assert_eq!(slots.len(), 1);
@@ -468,9 +468,9 @@ mod tests {
             by_timestamp: BTreeMap::new(),
             next_timestamp: i64::MAX,
         };
-        assert_eq!(slots.insert(12), None);
+        assert_eq!(slots.insert(70_000, 12), None);
         slots.clear();
-        assert_eq!(slots.insert(13), Some(0));
+        assert_eq!(slots.insert(80_000, 13), Some(0));
     }
 
     #[test]
