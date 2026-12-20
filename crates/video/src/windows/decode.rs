@@ -10,8 +10,9 @@ use crate::{
     Gpu,
     pic::{Codec, St, OUT as MIN_OUT},
 };
+use super::worker::DecoderWorker;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Deref,
     sync::{
         Arc, Condvar, Mutex,
@@ -246,6 +247,10 @@ pub struct Decoder {
     pub took: Duration,
     codec: Codec,
     st: St,
+    worker: DecoderWorker,
+    timestamps: TimestampSlots,
+    pending_outputs: VecDeque<(u64, Vec<u8>)>,
+    pending_frame: Option<u64>,
 }
 
 impl Deref for Decoder {
@@ -327,6 +332,9 @@ impl Decoder {
             ]
         }).collect();
 
+        let worker = DecoderWorker::new(gpu.adapter.get_info(), codec, w, h, deep)
+            .map_err(|e| Error::Gpu(format!("Media Foundation decoder startup: {e}")))?;
+
         Ok(Decoder {
             ring: Arc::new(Ring {
                 tex, deep, done: AtomicU64::new(0),
@@ -335,6 +343,7 @@ impl Decoder {
                 free: Mutex::new(0), freed: Condvar::new(),
             }),
             w, h, view, frame: 0, failed: 0, took: Duration::ZERO, codec, st,
+            worker, timestamps: TimestampSlots::default(), pending_outputs: VecDeque::new(), pending_frame: None,
         })
     }
 
@@ -371,10 +380,38 @@ impl Decoder {
         if duration_100ns <= 0 {
             return Err(Error::Bad("video sample duration is below Media Foundation clock resolution"));
         }
-        let codec = match self.codec { Codec::H264 => "H.264", Codec::H265 => "H.265" };
-        Err(Error::Gpu(format!(
-            "Windows {codec} MFT worker is not connected yet ({} Annex-B bytes, sample PTS {timestamp_100ns}, duration {duration_100ns} in 100-ns units); no frame was fabricated", annex_b.len()
-        )))
+        if let Some(frame) = self.pending_frame {
+            self.flush_pending_outputs(gpu)?;
+            self.pending_frame = None;
+            self.frame = self.frame.checked_add(1).ok_or(Error::Bad("decoded frame index overflow"))?;
+            return Ok(frame);
+        }
+        let frame = self.frame;
+        let token = self.timestamps.insert(timestamp_100ns, frame)
+            .ok_or(Error::Bad("Media Foundation frame timestamp token space exhausted"))?;
+        let outputs = match self.worker.submit(annex_b, token, duration_100ns) {
+            Ok(outputs) => outputs,
+            Err(error) => { self.timestamps.take(token); self.failed = self.failed.saturating_add(1); return Err(Error::Gpu(format!("Media Foundation decode: {error}"))); }
+        };
+        for output in outputs {
+            let output_frame = self.timestamps.take(output.timestamp_100ns)
+                .ok_or_else(|| Error::Gpu(format!("Media Foundation returned an unknown frame timestamp {}", output.timestamp_100ns)))?;
+            self.pending_outputs.push_back((output_frame, output.data));
+        }
+        if let Err(error) = self.flush_pending_outputs(gpu) {
+            if matches!(error, Error::Full) { self.pending_frame = Some(frame); }
+            return Err(error);
+        }
+        self.frame = self.frame.checked_add(1).ok_or(Error::Bad("decoded frame index overflow"))?;
+        Ok(frame)
+    }
+
+    fn flush_pending_outputs(&mut self, gpu: &Gpu) -> Result<()> {
+        while let Some((frame, data)) = self.pending_outputs.front() {
+            self.ring.upload_output(gpu, *frame, data)?;
+            self.pending_outputs.pop_front();
+        }
+        Ok(())
     }
 
     pub fn decode(&mut self, gpu: &Gpu, access_unit: &[&[u8]]) -> Result<u64> {

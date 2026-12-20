@@ -1,0 +1,53 @@
+//! Dedicated Media Foundation decoder worker. COM/MFT objects never cross threads.
+use super::mf::{self, AdapterMftSession, MfOutputSample, MfOutputStatus};
+use crate::pic::Codec;
+use std::{sync::mpsc::{self, Sender, SyncSender}, thread::{self, JoinHandle}};
+pub(crate) struct DecoderWorker { tx: Sender<Command>, thread: Option<JoinHandle<()>> }
+enum Command { Submit { data: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<MfOutputSample>, String>> }, Stop }
+impl DecoderWorker {
+    pub(crate) fn new(adapter: wgpu::AdapterInfo, codec: Codec, width: u32, height: u32, deep: bool) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel(); let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new().name("X6Desk Media Foundation decoder".into()).spawn(move || {
+            let initialized = mf::activate_video_decoder_for_adapter(&adapter, codec, width, height, deep);
+            let (session, mut output_info, output_subtype) = match initialized {
+                Ok(value) => { if ready_tx.send(Ok(())).is_err() { return; } value }
+                Err(error) => { let _ = ready_tx.send(Err(error)); return; }
+            };
+            worker_loop(session, &mut output_info, output_subtype, width, height, deep, rx);
+        }).map_err(|e| format!("could not start Media Foundation decoder worker: {e}"))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self { tx, thread: Some(thread) }),
+            Ok(Err(error)) => { let _ = thread.join(); Err(error) }
+            Err(error) => { let _ = thread.join(); Err(format!("Media Foundation decoder worker exited during startup: {error}")) }
+        }
+    }
+    pub(crate) fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<MfOutputSample>, String> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.tx.send(Command::Submit { data, timestamp, duration, reply: reply_tx }).map_err(|e| format!("Media Foundation decoder worker is unavailable: {e}"))?;
+        reply_rx.recv().map_err(|e| format!("Media Foundation decoder worker dropped its response: {e}"))?
+    }
+}
+impl Drop for DecoderWorker {
+    fn drop(&mut self) { let _ = self.tx.send(Command::Stop); if let Some(thread) = self.thread.take() { let _ = thread.join(); } }
+}
+fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Media::MediaFoundation::MFT_OUTPUT_STREAM_INFO,
+    output_subtype: windows::core::GUID, width: u32, height: u32, deep: bool, rx: mpsc::Receiver<Command>) {
+    while let Ok(command) = rx.recv() {
+        match command {
+            Command::Submit { data, timestamp, duration, reply } => {
+                let result = (|| {
+                    session.submit_access_unit(0, &data, timestamp, duration)?;
+                    let mut samples = Vec::new();
+                    loop { match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
+                        MfOutputStatus::Sample(sample) => samples.push(sample),
+                        MfOutputStatus::NeedMoreInput => break,
+                        MfOutputStatus::StreamChange => *output_info = session.renegotiate_video_decoder_output(0, output_subtype, width, height)?,
+                    }}
+                    Ok(samples)
+                })(); let _ = reply.send(result);
+            }
+            Command::Stop => break,
+        }
+    }
+    let _ = session.end_streaming();
+}

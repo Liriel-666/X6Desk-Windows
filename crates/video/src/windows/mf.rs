@@ -777,6 +777,22 @@ pub(crate) fn activate_hardware_transform_for_adapter(
     })
 }
 
+/// Activate and negotiate a hardware decoder for the requested compressed format.
+/// This must be called from the decoder's dedicated COM MTA worker thread.
+pub(crate) fn activate_video_decoder_for_adapter(
+    info: &wgpu::AdapterInfo, codec: crate::pic::Codec, width: u32, height: u32, deep: bool,
+) -> Result<(AdapterMftSession, MFT_OUTPUT_STREAM_INFO, windows::core::GUID), String> {
+    let input_subtype = match codec { crate::pic::Codec::H264 => MFVideoFormat_H264, crate::pic::Codec::H265 => MFVideoFormat_HEVC };
+    if deep && codec != crate::pic::Codec::H265 { return Err("10-bit Media Foundation decode is supported only for HEVC".into()); }
+    let output_subtype = if deep { MFVideoFormat_P010 } else { MFVideoFormat_NV12 };
+    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: input_subtype };
+    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: output_subtype };
+    let session = activate_hardware_transform_for_adapter(info, MFT_CATEGORY_VIDEO_DECODER, input, Some(output))?;
+    let output_info = session.configure_video_decoder(input_subtype, output_subtype, width, height, 30, 1)?;
+    session.begin_streaming()?;
+    Ok((session, output_info, output_subtype))
+}
+
 /// Activate the first registered hardware transform matching the requested
 /// compressed/uncompressed types. The returned object retains both the MF
 /// runtime lease and the COM apartment; do not move it to another thread.

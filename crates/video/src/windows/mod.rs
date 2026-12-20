@@ -3,3 +3,4 @@ pub mod gpu;
 pub mod decode;
 pub mod encode;
 pub(crate) mod mf;
+pub(crate) mod worker;
