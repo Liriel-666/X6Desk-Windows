@@ -32,6 +32,10 @@ jobs:
         run: cargo test --locked -p video --lib
       - name: Test Windows camera link
         run: cargo test --locked -p link --lib
+      - name: Test X6 trailer metadata
+        run: cargo test --locked -p media --lib insv::tests::guard_state
+      - name: Test camera volume auto-open
+        run: cargo test --locked -p cam --lib disk::tests::auto_show
       - name: Test X6 calibration parser
         run: cargo test --locked -p stitch --lib calib::tests
       - name: Check Windows video crate
