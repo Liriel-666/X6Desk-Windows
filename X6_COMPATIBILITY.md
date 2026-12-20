@@ -56,3 +56,8 @@ The Windows CI runs the synthetic calibration parser tests, including the X6 bar
 
 No X6 footage has been validated by this branch yet. X6 playback, stitching and
 stabilization must remain marked as unverified until the tests above pass.
+
+
+## Lens guard metadata
+
+The INSV trailer parser now exposes metadata field 68 as `guard_code: Option<u64>`. Observed X6 values are `0` without Premium Lens Guards and `5` with them; absence remains distinct from zero. The value is not yet used to select lens calibration or blend corrections. Those corrections still need validation against additional X6 bodies and scenes.

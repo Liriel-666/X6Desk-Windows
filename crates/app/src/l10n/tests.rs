@@ -90,7 +90,7 @@ fn gb() {
                 match f.is_dir() {
                     true => dirs.push(f),
                     false if f.extension().is_some_and(|x| x == "rs") => {
-                        let s = std::fs::read_to_string(&f).unwrap();
+                        let s = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
                         // the inline test module, last
                         let m = ["mod tests {", "pub(crate) mod tests {"]
                             .map(|m| format!("\n#[cfg(test)]\n{m}"));

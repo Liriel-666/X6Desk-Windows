@@ -29,7 +29,7 @@ The Windows target and the camera-format port are separate tasks. The current st
 - The Windows decoder currently reports an explicit not-yet-connected error instead of returning fake frames; the encoder does not yet emit H.264/H.265 packets.
 - Insta360 X6 `.insv` playback, gyro stabilization, stitching, export,
   and GPU interoperability still require implementation and tests on actual X6 recordings.
-- No camera control or live USB preview is part of this Windows target.
+- The read-only `x5desk.exe --x6-status [--watch]` command can query an X6 in USB Android App mode for model, firmware, battery, storage and capture state. It does not change settings or start capture. Full camera control and live USB preview are not part of this Windows target yet.
 
 The CI ZIP, if produced, is a development artifact, not a claim that all editing features work. The Windows app still needs compile verification. Even if it builds, the codec session and packet pipelines are incomplete, so the ZIP is not yet a usable X6 video editor.
 
