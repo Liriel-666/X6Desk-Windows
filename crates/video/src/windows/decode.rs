@@ -11,7 +11,7 @@ use crate::{
     pic::{Codec, St, OUT as MIN_OUT},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     ops::Deref,
     sync::{
         Arc, Condvar, Mutex,
