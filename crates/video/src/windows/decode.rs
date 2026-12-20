@@ -1,10 +1,7 @@
 //! Windows decoder API compatible with the shared player pipeline.
 //!
-//! The ring and GPU plane contract are implemented here. Media Foundation's
-//! MFT decoder is deliberately isolated from the ring: the remaining work is
-//! to feed access units with their sample timestamps and drain reordered MFT
-//! outputs into the matching ring slots. Returning a fabricated frame here
-//! would corrupt B-frame presentation order, so decode() fails explicitly.
+//! Media Foundation runs on a dedicated COM MTA worker. Decoded output samples
+//! are mapped back to presentation slots and uploaded into the shared GPU ring.
 use crate::{
     Error, Result,
     Gpu,
@@ -245,8 +242,9 @@ pub struct Decoder {
     pub frame: u64,
     pub failed: u64,
     pub took: Duration,
-    codec: Codec,
     st: St,
+    parameter_sets: Vec<Vec<u8>>,
+    parameter_sets_pending: bool,
     worker: DecoderWorker,
     timestamps: TimestampSlots,
     pending_outputs: VecDeque<(u64, Vec<u8>)>,
@@ -275,9 +273,8 @@ impl Decoder {
             Codec::H264 => St::H264(Default::default()),
             Codec::H265 => St::H265(Default::default()),
         };
-        for param in params.iter().map(AsRef::as_ref).filter(|p| p.len() > 2) {
-            st.put(param)?;
-        }
+        let parameter_sets: Vec<Vec<u8>> = params.iter().map(|p| p.as_ref().to_vec()).filter(|p| p.len() > 2).collect();
+        for param in &parameter_sets { st.put(param)?; }
         let (coded_w, coded_h, view, deep) = match &st {
             St::H264(state) => {
                 let sps = state.sps.iter().flatten().next().ok_or(Error::Bad("no H.264 SPS"))?;
@@ -342,7 +339,8 @@ impl Decoder {
                 ready_changed: Condvar::new(),
                 free: Mutex::new(0), freed: Condvar::new(),
             }),
-            w, h, view, frame: 0, failed: 0, took: Duration::ZERO, codec, st,
+            w, h, view, frame: 0, failed: 0, took: Duration::ZERO, st,
+            parameter_sets, parameter_sets_pending: true,
             worker, timestamps: TimestampSlots::default(), pending_outputs: VecDeque::new(), pending_frame: None,
         })
     }
@@ -364,7 +362,7 @@ impl Decoder {
     /// the timestamp-aware decoder API. The worker connection is still pending.
     pub fn decode_timed(
         &mut self,
-        _gpu: &Gpu,
+        gpu: &Gpu,
         access_unit: &[&[u8]],
         pts: i64,
         duration: u32,
@@ -372,11 +370,6 @@ impl Decoder {
     ) -> Result<u64> {
         let timestamp_100ns = ticks_to_100ns(pts, timescale)?;
         let duration_100ns = ticks_to_100ns(i64::from(duration), timescale)?;
-        // MP4 demuxing exposes length-prefixed NAL units; MF decoder input
-        // consumes Annex-B start-code framing. Keep this conversion at the
-        // Windows boundary so the shared clip loop remains format-agnostic.
-        let annex_b = super::mf::annex_b_access_unit(access_unit)
-            .map_err(Error::Gpu)?;
         if duration_100ns <= 0 {
             return Err(Error::Bad("video sample duration is below Media Foundation clock resolution"));
         }
@@ -386,11 +379,17 @@ impl Decoder {
             self.frame = self.frame.checked_add(1).ok_or(Error::Bad("decoded frame index overflow"))?;
             return Ok(frame);
         }
+        // Supply codec configuration NALs before the first access unit. MP4
+        // samples are not required to repeat SPS/PPS (or VPS/SPS/PPS).
+        let mut nals: Vec<&[u8]> = Vec::with_capacity(self.parameter_sets.len() + access_unit.len());
+        if self.parameter_sets_pending { nals.extend(self.parameter_sets.iter().map(Vec::as_slice)); }
+        nals.extend_from_slice(access_unit);
+        let annex_b = super::mf::annex_b_access_unit(&nals).map_err(Error::Gpu)?;
         let frame = self.frame;
         let token = self.timestamps.insert(timestamp_100ns, frame)
             .ok_or(Error::Bad("Media Foundation frame timestamp token space exhausted"))?;
         let outputs = match self.worker.submit(annex_b, token, duration_100ns) {
-            Ok(outputs) => outputs,
+            Ok(outputs) => { self.parameter_sets_pending = false; outputs },
             Err(error) => { self.timestamps.take(token); self.failed = self.failed.saturating_add(1); return Err(Error::Gpu(format!("Media Foundation decode: {error}"))); }
         };
         for output in outputs {
@@ -399,7 +398,7 @@ impl Decoder {
             self.pending_outputs.push_back((output_frame, output.data));
         }
         if let Err(error) = self.flush_pending_outputs(gpu) {
-            if matches!(error, Error::Full) { self.pending_frame = Some(frame); }
+            if matches!(&error, Error::Full) { self.pending_frame = Some(frame); }
             return Err(error);
         }
         self.frame = self.frame.checked_add(1).ok_or(Error::Bad("decoded frame index overflow"))?;
