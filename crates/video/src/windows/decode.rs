@@ -200,26 +200,35 @@ fn advance_free(free: &mut u64, frame: u64) -> bool {
 /// and MFT output may arrive in decode order rather than submission order.
 #[derive(Default)]
 struct TimestampSlots {
-    by_timestamp: BTreeMap<i64, VecDeque<u64>>,
+    /// Media Foundation timestamps are private frame tokens, not MP4 PTS values.
+    /// Tokens must be unique even when the source contains duplicate PTS values.
+    by_timestamp: BTreeMap<i64, u64>,
+    next_timestamp: i64,
 }
 
 impl TimestampSlots {
-    fn insert(&mut self, timestamp_100ns: i64, frame: u64) {
-        self.by_timestamp.entry(timestamp_100ns).or_default().push_back(frame);
+    /// Allocate a unique timestamp token for one submitted frame.
+    /// The caller writes this token to IMFSample::SetSampleTime and later
+    /// uses the returned output timestamp to recover the presentation slot.
+    fn insert(&mut self, frame: u64) -> Option<i64> {
+        let timestamp = self.next_timestamp;
+        self.next_timestamp = timestamp.checked_add(1)?;
+        self.by_timestamp.insert(timestamp, frame);
+        Some(timestamp)
     }
 
     fn take(&mut self, timestamp_100ns: i64) -> Option<u64> {
-        let frames = self.by_timestamp.get_mut(&timestamp_100ns)?;
-        let frame = frames.pop_front();
-        if frames.is_empty() {
-            self.by_timestamp.remove(&timestamp_100ns);
-        }
-        frame
+        self.by_timestamp.remove(&timestamp_100ns)
+    }
+
+    fn clear(&mut self) {
+        self.by_timestamp.clear();
+        self.next_timestamp = 0;
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.by_timestamp.values().map(VecDeque::len).sum()
+        self.by_timestamp.len()
     }
 }
 
@@ -414,41 +423,54 @@ mod tests {
     }
 
     #[test]
-    fn timestamp_slots_restore_frames_when_mft_outputs_are_reordered() {
+    fn timestamp_tokens_restore_frames_when_mft_outputs_are_reordered() {
         let mut slots = TimestampSlots::default();
-        slots.insert(10_000, 0);
-        slots.insert(20_000, 1);
-        slots.insert(30_000, 2);
+        let first = slots.insert(0).unwrap();
+        let second = slots.insert(1).unwrap();
+        let third = slots.insert(2).unwrap();
 
-        assert_eq!(slots.take(30_000), Some(2));
-        assert_eq!(slots.take(10_000), Some(0));
-        assert_eq!(slots.take(20_000), Some(1));
-        assert_eq!(slots.take(20_000), None);
+        assert_eq!((first, second, third), (0, 1, 2));
+        assert_eq!(slots.take(third), Some(2));
+        assert_eq!(slots.take(first), Some(0));
+        assert_eq!(slots.take(second), Some(1));
+        assert_eq!(slots.take(second), None);
         assert_eq!(slots.len(), 0);
     }
 
     #[test]
-    fn timestamp_slots_keep_duplicate_pts_in_submission_order() {
+    fn timestamp_tokens_are_unique_even_for_duplicate_source_pts() {
+        // MP4 PTS values are deliberately not keys: two source frames may
+        // share a PTS, while Media Foundation still needs an unambiguous
+        // token to identify each output after B-frame reordering.
         let mut slots = TimestampSlots::default();
-        slots.insert(40_000, 7);
-        slots.insert(40_000, 8);
-        slots.insert(50_000, 9);
+        let first = slots.insert(7).unwrap();
+        let second = slots.insert(8).unwrap();
 
-        assert_eq!(slots.take(40_000), Some(7));
-        assert_eq!(slots.take(40_000), Some(8));
-        assert_eq!(slots.take(40_000), None);
-        assert_eq!(slots.take(50_000), Some(9));
+        assert_ne!(first, second);
+        assert_eq!(slots.take(second), Some(8));
+        assert_eq!(slots.take(first), Some(7));
         assert_eq!(slots.len(), 0);
     }
 
     #[test]
     fn unknown_output_timestamp_does_not_consume_pending_slots() {
         let mut slots = TimestampSlots::default();
-        slots.insert(60_000, 11);
+        let known = slots.insert(11).unwrap();
 
         assert_eq!(slots.take(99_000), None);
         assert_eq!(slots.len(), 1);
-        assert_eq!(slots.take(60_000), Some(11));
+        assert_eq!(slots.take(known), Some(11));
+    }
+
+    #[test]
+    fn timestamp_token_overflow_is_reported_and_flush_resets_epoch() {
+        let mut slots = TimestampSlots {
+            by_timestamp: BTreeMap::new(),
+            next_timestamp: i64::MAX,
+        };
+        assert_eq!(slots.insert(12), None);
+        slots.clear();
+        assert_eq!(slots.insert(13), Some(0));
     }
 
     #[test]
