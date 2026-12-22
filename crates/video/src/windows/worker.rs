@@ -21,7 +21,12 @@ impl DecoderWorker {
             Err(error) => { let _ = thread.join(); Err(format!("Media Foundation decoder worker exited during startup: {error}")) }
         }
     }
-    pub(crate) fn flush(&self) -> Result<(), String> {\n        let (reply_tx, reply_rx) = mpsc::sync_channel(1);\n        self.tx.send(Command::Flush { reply: reply_tx }).map_err(|e| format!(\"Media Foundation decoder worker is unavailable: {e}\"))?;\n        reply_rx.recv().map_err(|e| format!(\"Media Foundation decoder worker dropped its flush response: {e}\"))?\n    }\n    pub(crate) fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<MfOutputSample>, String> {
+    pub(crate) fn flush(&self) -> Result<(), String> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.tx.send(Command::Flush { reply: reply_tx }).map_err(|e| format!("Media Foundation decoder worker is unavailable: {e}"))?;
+        reply_rx.recv().map_err(|e| format!("Media Foundation decoder worker dropped its flush response: {e}"))?
+    }
+    pub(crate) fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<MfOutputSample>, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx.send(Command::Submit { data, timestamp, duration, reply: reply_tx }).map_err(|e| format!("Media Foundation decoder worker is unavailable: {e}"))?;
         reply_rx.recv().map_err(|e| format!("Media Foundation decoder worker dropped its response: {e}"))?
@@ -46,7 +51,8 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                     Ok(samples)
                 })(); let _ = reply.send(result);
             }
-            Command::Flush { reply } => { let _ = reply.send(session.flush_stream()); }\n            Command::Stop => break,
+            Command::Flush { reply } => { let _ = reply.send(session.flush_stream()); }
+            Command::Stop => break,
         }
     }
     let _ = session.end_streaming();
