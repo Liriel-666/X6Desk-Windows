@@ -999,7 +999,10 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   the app; spctl "source=Notarized Developer ID" for the app (`-a -vv`), the image and a quarantined copy (`-a -vv -t
   open --context context:primary-signature`), and the app inside it; `syspolicy_check distribution` passes the stapled
   app. Each new package needs the same steps, from a clean, pushed commit (the GPL source offer must name a commit that
-  exists; the script allows a dirty tree, Q6).
+  exists; the script allows a dirty tree, Q6). Under the name X5Desk (2026-12-25, 57f6f14): packaged and signed, not
+  notarised; `tests/syphon.rs` passes on the bundle and the e2e 4 of 4 on its app and plugin. `syphon.sh`'s stamp
+  hashes the script with its comments, so the rename makes it build a `target/syphon` from before again, which needs
+  the Metal Toolchain.
   Left:
   - The app inside the disk image has no ticket stapled to it (`syspolicy_check`: "Notary Ticket Missing"); spctl
     accepts it, and a copy taken out of the image, by its code hash (online lookup or this Mac's ticket store), which
@@ -2202,7 +2205,9 @@ format the SD card.
   search: done`). The cases that need the app active (`quitmin`, `quithand`, `unsavedbar`, `menushutterbar`,
   `menuplaces` with full screen, `menutext`, `menuedit`, `menumin`, `menumodal`) and `menuextras` passed on an unlocked
   screen (2026-12-20), `quithand`'s activation by the handler alone not reached, as macOS refuses the test's own quit
-  (the Dock's real Quit is checked by hand, stage 3). Fixed on the way: `live::tests::both` compared Syphon's last frame
+  (the Dock's real Quit is checked by hand, stage 3). Seen once, in a full run on 2026-12-25: after `quithand`'s first
+  quit the handler had restored the window, but no UI pass followed and its question was not drawn within 30 s; in 7
+  runs of the case alone it came. Fixed on the way: `live::tests::both` compared Syphon's last frame
   with the plugin's before the plugin's last few had arrived (failed 6 of 25 runs, then 0 of 20).
 - [x] **Plain keys under the camera's questions** (found by reading in the review of 2026-12-20; older than the menus;
   fixed 2026-12-20). With the Album's Delete question up, a recording opened from Finder or dropped on the window shows
