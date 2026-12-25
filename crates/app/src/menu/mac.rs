@@ -1,11 +1,11 @@
 //! The macOS menu bar, built from the table (`BAR`) in the app creator in place of winit's one-menu bar ([`install`]):
-//! x5desk, File, Edit, View, Playback, Clip, Camera, Stream, Window (`NSApp.windowsMenu`), Help (`NSApp.helpMenu`,
-//! which gets AppKit's search field); the app menu's Services (`NSApp.servicesMenu`). Our items target one `X5deskMenu`
+//! X5Desk, File, Edit, View, Playback, Clip, Camera, Stream, Window (`NSApp.windowsMenu`), Help (`NSApp.helpMenu`,
+//! which gets AppKit's search field); the app menu's Services (`NSApp.servicesMenu`). Our items target one `XodeskMenu`
 //! (`run:`, the tag the item's place among the table's items, [`real`]), which asks for the command through the
 //! window's inbox (`inbox::Ask::Menu`; a command that shows something brings a minimised or hidden window back first,
 //! `finder::front`, and says so: `fronted`); its `validateMenuItem:` reads the state the last UI pass published
 //! (`menu::state`), a command on the window's content only while the egui window is key. Undo, Redo, Cut, Copy, Paste
-//! and Select All are nil-target (`undo:` …): a native panel keeps its own, and our `X5deskEdit` responder takes them
+//! and Select All are nil-target (`undo:` …): a native panel keeps its own, and our `XodeskEdit` responder takes them
 //! for egui, between winit's view and the window (NSWindow answers `undo:` from its own undo manager, so after the
 //! window it would never get it; the slot re-asserted each pass, [`rechain`]). The second keys (Cmd-Y, Cmd-=) are
 //! hidden items AppKit still matches. Plain keys (Space, S, K, ⌫, the arrows) show only while their menu is open
@@ -109,7 +109,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Target implements no Drop
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "X5deskMenu"]
+    #[name = "XodeskMenu"]
     struct Target;
 
     impl Target {
@@ -207,7 +207,7 @@ define_class!(
     // SAFETY: NSResponder has no subclassing requirements, and Edit implements no Drop
     #[unsafe(super(NSResponder))]
     #[thread_kind = MainThreadOnly]
-    #[name = "X5deskEdit"]
+    #[name = "XodeskEdit"]
     struct Edit;
 
     impl Edit {
@@ -407,7 +407,7 @@ fn plain(menu: &NSMenu, on: bool) {
 }
 
 /// Before AppKit starts (main): the Edit menu's system extras off, in the registration domain only (never stored, seen
-/// by x5desk alone): Emoji & Symbols and Start Dictation… (their picks reach no egui field: winit's `insertText:` takes
+/// by X5Desk alone): Emoji & Symbols and Start Dictation… (their picks reach no egui field: winit's `insertText:` takes
 /// text only while composing), AutoFill (undocumented, as found in AppKit) and Writing Tools; automatic window tabbing
 /// off (no tab items in View and Window).
 pub fn prepare() {
@@ -482,7 +482,7 @@ pub fn install(cc: &eframe::CreationContext) {
             msg_send![Edit::alloc(mtm), init],
         )
     };
-    let bar = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("x5desk"));
+    let bar = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("X5Desk"));
     // AppKit keeps the Services menu it was given first (winit's: `setServicesMenu:` changes nothing after it, macOS
     // 27), and fills only that one: ours takes it over
     let services = app.servicesMenu().unwrap_or_else(|| NSMenu::new(mtm));
@@ -708,7 +708,7 @@ pub fn unsaved(on: bool) {
 /// Help's keys `keys` of item `id` as the bar holds them (main thread, the bar up): AppKit localises key equivalents
 /// by the keyboard layout (a French one shows Cmd-& for Cmd-1, Cmd-À for Cmd-0; an Austrian one makes the hidden
 /// Cmd-= Cmd-*, a Swedish one Cmd-`), so each key is the installed item's where only its characters differ from the
-/// table's ([`super::relabel_keys`]); else as given: no bar, a key AppKit blanked (x5desk Help's on a US layout).
+/// table's ([`super::relabel_keys`]); else as given: no bar, a key AppKit blanked (X5Desk Help's on a US layout).
 pub fn relabel(id: &str, keys: &str) -> Option<String> {
     let item = super::find(id)?;
     // Help's keys in order (`help_rows`: none plain), each with its place among the item's (0: its own, n: `also`'s)
@@ -873,7 +873,7 @@ fn needs_update(menu: &NSMenu) {
 /// slot), each menu validated, then the table's lines with what AppKit holds (`… | want <…> | got "<title>" <action>
 /// "<key>" <mask> <on|off|appkit-on|appkit-off> <✓|-> <shown|hidden|hidden when-hidden>`: AppKit's own items as AppKit
 /// validated them, not counted; a hidden item whose key AppKit still matches; AppKit's own rewrite said, not counted:
-/// x5desk Help's key blanked; the plain keys wanted shown while their menu is open), Open Recent's items in order as
+/// X5Desk Help's key blanked; the plain keys wanted shown while their menu is open), Open Recent's items in order as
 /// AppKit holds them (`… dump: file.recent items: <ids, separator>`, ` | want <…> MISMATCH`, counted, where it holds
 /// anything else), `x5desk: menu: dump: <n> mismatches`, Fn-F on AppKit's hidden full-screen item ([`fn_f`], `… dump:
 /// fn-f on|off`), AppKit's additions to Edit, View and Window (`… dump: <menu id> extras: <titles>|none`, Window's list
@@ -1091,7 +1091,7 @@ fn dump_lines(b: &Bar, key: bool, mtm: MainThreadMarker) -> Vec<String> {
         // Quit rerouted (`finder::reroute`): the handler's `quit:`
         let sub = |m: &NSMenu| ns.submenu().is_some_and(|x| std::ptr::eq(&*x, m));
         let act_ok = match item.map(|i| i.run) {
-            Some(Do::Quit) => act == "quit:" && target.as_deref() == Some("X5deskAppleEvents"),
+            Some(Do::Quit) => act == "quit:" && target.as_deref() == Some("XodeskAppleEvents"),
             Some(Do::Services) => sub(&b.services),
             Some(Do::Recent) => sub(&b.recent),
             // ours, at our target (Open Recent's items too); AppKit's nil-target

@@ -45,7 +45,7 @@ pub enum Src {
 }
 
 const SRCS: [(Src, &str, &str); 6] = [
-    (Src::Folder, "folder", "x5desk folder"),
+    (Src::Folder, "folder", "X5Desk folder"),
     (Src::Exports, "exports", "Exports"),
     (Src::Recent, "recent", "Recent"),
     (Src::Album, "album", "Album"),
@@ -1912,7 +1912,7 @@ impl Library {
             },
             _ if filtered && any => "Nothing here matches the filter.",
             Src::Folder => {
-                "Nothing in the x5desk folder yet: download from the camera, import a card, or open a file with \
+                "Nothing in the X5Desk folder yet: download from the camera, import a card, or open a file with \
                  Open file…"
             }
             Src::Exports => "No exports in the export folder yet.",
@@ -2591,7 +2591,7 @@ impl Library {
             };
             let q = away.iter().any(|it| cam.queued(it));
             if btn(ui, Some(DOWN), &s, true, false, Some(w), !q)
-                .on_hover_text(t("Copy into the x5desk folder"))
+                .on_hover_text(t("Copy into the X5Desk folder"))
                 .clicked()
             {
                 cam.download(away)

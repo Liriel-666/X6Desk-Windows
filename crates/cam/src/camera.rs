@@ -59,7 +59,7 @@ pub struct Tap {
     pub frames: Option<mpsc::SyncSender<link::Frame>>,
     pub lost: Arc<AtomicU64>,
     pub notes: Option<NoteFn>,
-    /// x5desk's window waits for its agents' host to take the endpoint over (`mcp::window`): a camera plugged in for
+    /// X5Desk's window waits for its agents' host to take the endpoint over (`mcp::window`): a camera plugged in for
     /// the app is not connected on its own meanwhile; once this is cleared the worker connects it as the plug would
     /// have (its clock set), if still wanted
     pub defer: bool,
@@ -129,7 +129,7 @@ pub enum Cmd {
     Connect {
         clock: bool,
     },
-    /// x5desk's window's look at the camera's USB claim (`mcp::window`): a [`Cmd::Connect`] with the clock that says
+    /// X5Desk's window's look at the camera's USB claim (`mcp::window`): a [`Cmd::Connect`] with the clock that says
     /// nothing until it got past the claim ([`SHY`]: no Connecting before), nor notes a refusal because another
     /// process holds the camera ([`Info::held`]; the window says why); any other outcome is a connect's.
     Claim,
@@ -798,7 +798,7 @@ impl W {
                 self.connect(self.sync)
             }
         }
-        // the connect the plug would have made, once x5desk's window's takeover no longer defers it
+        // the connect the plug would have made, once X5Desk's window's takeover no longer defers it
         if self.deferred && !self.tap.lock().unwrap().defer {
             self.deferred = false;
             if self.info.plug == Some(Plug::App) && self.auto.load(Relaxed) {
@@ -873,7 +873,7 @@ impl W {
                 self.info();
                 if p == Plug::App && self.cam.is_none() && self.auto.load(Relaxed) {
                     if self.tap.lock().unwrap().defer {
-                        // x5desk's window's agents' host takes the endpoint over first: the camera may be held by
+                        // X5Desk's window's agents' host takes the endpoint over first: the camera may be held by
                         // the host it takes over from, which lets go of it then (a refused claim is not retried);
                         // a connect opening stands for this one, as the plug's would not start beside it
                         self.deferred |= self.opening.is_none()
@@ -1405,7 +1405,7 @@ impl W {
             };
             if !busy.is_empty() {
                 let s = format!(
-                    "delete: x5desk's window is downloading {busy:?} (its user's downloads): delete them once they \
+                    "delete: X5Desk's window is downloading {busy:?} (its user's downloads): delete them once they \
                      are done there; nothing deleted"
                 );
                 return no(self, s);

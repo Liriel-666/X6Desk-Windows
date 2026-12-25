@@ -3,7 +3,7 @@
 //! - `X5_CAMERA=<scratch dir>` (the variable of the app's camera tests): connects, lists the album and downloads its
 //!   smallest item; a second host of this process is refused the camera the first one holds; the first releases it.
 //!   The camera keeps its files and settings.
-//! - `X5_CAMERA_AGENT=<scratch dir>`: an agent's writes, in the modes and settings x5desk ran on an X5 (the camera
+//! - `X5_CAMERA_AGENT=<scratch dir>`: an agent's writes, in the modes and settings X5Desk ran on an X5 (the camera
 //!   must start in one of them, 360): white balance changed and set back, a photo, a timed clip, a clip left
 //!   recording that the host's end stops (a second host finds it stopped and listed), a highlight mark; then the
 //!   test's own items deleted. Mode, white balance and file list end as they began, also when a check fails.

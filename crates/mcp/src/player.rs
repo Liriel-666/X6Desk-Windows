@@ -1,5 +1,5 @@
-//! The seam to x5desk's window's player (M4b): what the player tools (`open_file`, `seek`, `play`, `pause`, `set_view`,
-//! `view_frame`; the `player` tier) ask of the Viewer, as plain data. Only a host of x5desk's window has one
+//! The seam to X5Desk's window's player (M4b): what the player tools (`open_file`, `seek`, `play`, `pause`, `set_view`,
+//! `view_frame`; the `player` tier) ask of the Viewer, as plain data. Only a host of X5Desk's window has one
 //! ([`crate::host::Attach::player`]); the app implements [`Player`] over its Library's player, an X5 recording's (a
 //! photo or a plain video is no recording here: [`St::open`] none). mcp decides every refusal from [`Player::state`] (a
 //! live output streaming the Viewer, a run of the Viewer's that an open would end, nothing open; the window not on
@@ -27,7 +27,7 @@ use std::{
 pub const OPEN: Duration = Duration::from_secs(20);
 
 /// What a change answers once another open replaced the file it was asked for ([`Player::seek`]).
-pub const ANOTHER: &str = "x5desk's Viewer shows another file now (the user or another agent opened it meanwhile): \
+pub const ANOTHER: &str = "X5Desk's Viewer shows another file now (the user or another agent opened it meanwhile): \
                            nothing changed; call again";
 
 /// The Viewer's lens presets (the app's `player::Lens`).
@@ -155,7 +155,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Error::Nothing => {
-                f.write_str("x5desk's Viewer shows no X5 recording: open_file opens one")
+                f.write_str("X5Desk's Viewer shows no X5 recording: open_file opens one")
             }
             Error::Busy(w) | Error::Late(w) | Error::Failed(w) => f.write_str(w),
             Error::Closing => f.write_str(crate::host::CLOSING),
@@ -163,7 +163,7 @@ impl fmt::Display for Error {
     }
 }
 
-/// x5desk's window's player as the player tools drive it (module doc: who calls, on which threads).
+/// X5Desk's window's player as the player tools drive it (module doc: who calls, on which threads).
 pub trait Player: Send + Sync + 'static {
     /// What the Viewer shows and what keeps agents off now; quick (the player's lock only).
     fn state(&self) -> St;

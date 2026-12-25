@@ -69,7 +69,7 @@ pub struct Track {
 }
 
 /// Google's spatial audio box (`SA3D` in `stsd/mp4a`, the spatial-media RFC), as stored: [`crate::foa::Layout::of`]
-/// says what x5desk takes of it.
+/// says what X5Desk takes of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sa3d {
     /// 0; a box of another version keeps the other fields zero (their layout is not known).

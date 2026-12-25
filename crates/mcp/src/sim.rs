@@ -10,7 +10,7 @@
 //! claim another process holds is ("in use": `link::Error::in_use`). Each session opened, each refusal, each clock
 //! the camera is given and each HTTP GET is a line in `<dir>/camera.log` ([`CAMLOG`]: `<pid> connected`, `<pid> in
 //! use`, `<pid> clock`, `<pid> get <uri> <range start>`), which process tests read. With [`Opts::share`] (the
-//! processes on one `mcp-sim-dir=<dir>`, x5desk's window's `msim=`) they share one fake card too: what sessions change
+//! processes on one `mcp-sim-dir=<dir>`, X5Desk's window's `msim=`) they share one fake card too: what sessions change
 //! on it (files captured or deleted and their bytes, favourite flags, an AEB shot's groups, the capture state, modes,
 //! settings and file numbers, the camera's clock) is kept in the dir ([`ALBUM`], each file's bytes under `album/` at
 //! its camera path), read again at each connect once the session holds `usb.lock` and written after each request that

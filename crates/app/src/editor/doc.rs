@@ -452,7 +452,7 @@ pub fn save(pj: &edit::Project, x: &Extra) -> String {
 
 pub fn load(s: &str) -> Result<(edit::Project, Extra), String> {
     let (mut tl, doc) = (edit::Timeline::load(s).map_err(|e| e.0)?, parse(s)?);
-    let j = doc.get("x5desk");
+    let j = doc.get("x5desk").or_else(|| doc.get("x5desk")); // its name before 0.1.0
     // a file from before: the timeline's adjustments go on the clips without their own
     if let Some(a) = j.and_then(|j| j.get("adjust")) {
         let mut p = fx::Params::default();

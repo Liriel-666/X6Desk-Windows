@@ -146,7 +146,7 @@ fn clockless(h: &Host) {
     }
 }
 
-/// The capture state, the modes and settings with what x5desk ran on an X5; a tested setting written and read back,
+/// The capture state, the modes and settings with what X5Desk ran on an X5; a tested setting written and read back,
 /// untested, unknown and disallowed ones refused before anything goes out; a photo answered with its key and
 /// downloadable; modes by name or label, live and untested modes refused; a setting fixed by another, a read-only
 /// one; a recording that keeps the camera's mode and settings and the camera itself, a highlight, its stop with the

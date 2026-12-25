@@ -824,9 +824,9 @@ struct Window<'a> {
     viewer: Arc<library::agent::Viewer>,
 }
 
-/// x5desk's window hosts agents at endpoint `ep` (`mcp::window::Hosting`: the takeover on its runtime, then a host
+/// X5Desk's window hosts agents at endpoint `ep` (`mcp::window::Hosting`: the takeover on its runtime, then a host
 /// over the window's own camera and capture workers): with `dir` (under the hook) the agent folder, log and kept files
-/// there, the tiers from `tiers` (else the environment's, as a hook's `x5desk mcp`); without it the user's, as `x5desk
+/// there, the tiers from `tiers` (else the environment's, as a hook's `x5desk mcp`); without it the user's, as `X5Desk
 /// mcp` keeps them. Tiers come from the agents' own config only, never from the window's settings. Renders run in its
 /// worker process (`x5desk mcp render-worker`, on `gpu` when the window has its own pick: `mcp::remote::Remote`, the
 /// catalog from the tables, no engine here), never on the window's GPU. The host reads, off the UI thread, whether the
@@ -1212,7 +1212,7 @@ fn spot(ui: &mut egui::Ui, (name, d, _): Place, on: bool, full: bool, n: usize) 
     }
 }
 
-/// x5desk's logo at the rail's top, 32 tall in a window too low for the places' names (`full` false); `menu`: the
+/// X5Desk's logo at the rail's top, 32 tall in a window too low for the places' names (`full` false); `menu`: the
 /// menus' button (Linux, Windows; `menu::popup`), its popup open or not, else a picture with the app's name as tooltip.
 fn logo(ui: &mut egui::Ui, full: bool, menu: Option<bool>) -> egui::Response {
     use theme::*;
@@ -1229,7 +1229,7 @@ fn logo(ui: &mut egui::Ui, full: bool, menu: Option<bool>) -> egui::Response {
     p.circle_stroke(r.center(), 22.0 / 24.0 * 8.0, (22.0 / 24.0 * 2.0, AMBER));
     p.circle_filled(r.center(), 22.0 / 24.0 * 3.0, AMBER);
     if menu.is_none() {
-        return res.on_hover_text("x5desk");
+        return res.on_hover_text("X5Desk");
     }
     res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Menu")));
     res.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1378,7 +1378,7 @@ struct Shot {
 }
 
 struct App {
-    /// x5desk's window hosting agents (unix): dropped first, as it ends over the camera and capture workers
+    /// X5Desk's window hosting agents (unix): dropped first, as it ends over the camera and capture workers
     #[cfg(unix)]
     hosting: Option<mcp::window::Hosting>,
     /// why it hosts none (its endpoint, its runtime), as Settings' AI agents says
@@ -1705,7 +1705,7 @@ impl App {
             t.lib = t.lib.or(Some(library::Src::Card))
         }
         let replayed = sim.is_some();
-        // x5desk's window hosts agents at the endpoint (unix; under the hook `X5DESK_MCP_ENDPOINT` alone): its camera
+        // X5Desk's window hosts agents at the endpoint (unix; under the hook `X5DESK_MCP_ENDPOINT` alone): its camera
         // worker connects nothing on its own until the takeover's outcome (`mcp::window`)
         #[cfg(unix)]
         let (hep, unhosted) = match mcp::endpoint::path(test.is_some()) {
@@ -3515,10 +3515,10 @@ fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../icon/x5desk.png")).expect("x5desk.png")
 }
 
-/// The lost GPU alert's "Try the lost one again": x5desk starts again once the window closed ([`again`]).
+/// The lost GPU alert's "Try the lost one again": X5Desk starts again once the window closed ([`again`]).
 static AGAIN: AtomicBool = AtomicBool::new(false);
 
-/// The arguments x5desk starts again with: this start's (no `--gpu`: the alert shows only without it), so the file
+/// The arguments X5Desk starts again with: this start's (no `--gpu`: the alert shows only without it), so the file
 /// opened at the start opens again, less an old macOS's process serial number. Without the marker the start takes
 /// the GPU it would have taken, the lost one: Automatic's or the Settings pick, Automatic after it when its device
 /// doesn't open (`--gpu` would end the start instead).
@@ -3699,7 +3699,7 @@ fn main() -> eframe::Result {
         },
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1600.0, 900.0])
-            .with_title("x5desk")
+            .with_title("X5Desk")
             .with_app_id("x5desk")
             .with_icon(icon())
             .with_drag_and_drop(true),
@@ -3775,7 +3775,7 @@ fn watch(more: Duration) {
     });
 }
 
-/// Starts x5desk again if the lost GPU alert asked for it ([`AGAIN`]): `exec` replaces this process (the test hook's
+/// Starts X5Desk again if the lost GPU alert asked for it ([`AGAIN`]): `exec` replaces this process (the test hook's
 /// run says what it would start instead).
 fn restart() {
     let Some((args, hook)) = RUN.get().filter(|_| AGAIN.load(Relaxed)) else {
@@ -3830,7 +3830,7 @@ mod tests {
             line(hosted(Some(Ok(st.clone())), None)),
             Some(settings::hosts(&st))
         );
-        let start = "x5desk's window's agents' host: Resource temporarily unavailable";
+        let start = "X5Desk's window's agents' host: Resource temporarily unavailable";
         assert_eq!(
             line(hosted(Some(Err(start.into())), None)).map(|h| (h.text, h.bad)),
             Some((format!("This window hosts no agents: {start}"), true))
@@ -4018,7 +4018,7 @@ mod tests {
         assert_eq!(w(Some("lib=card")), None);
     }
 
-    /// "Try the lost one again" starts x5desk with this start's arguments, the file opened at the start among them,
+    /// "Try the lost one again" starts X5Desk with this start's arguments, the file opened at the start among them,
     /// less an old macOS's process serial number: no `--gpu` (the alert shows only without it).
     #[test]
     fn restart_args() {

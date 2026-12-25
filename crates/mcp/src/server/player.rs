@@ -1,4 +1,4 @@
-//! The player tools (the `player` tier, M4b): x5desk's window's Viewer driven through its [`Player`], which only a host
+//! The player tools (the `player` tier, M4b): X5Desk's window's Viewer driven through its [`Player`], which only a host
 //! of the window has (`Attach::player`); `call_tool` refuses them on any other host first ([`NO_WINDOW`], and
 //! [`NO_PLAYER`] for a window that gives none). What keeps them off is decided here from the player's state (M4's R3):
 //! every tool but `view_frame` while a running live output streams the Viewer ([`STREAMING`]), `open_file` while the
@@ -31,20 +31,20 @@ use std::io::Write;
 
 /// What the player tools answer on a host with no window's player: every headless host.
 pub(crate) const NO_WINDOW: &str =
-    "needs x5desk's window: these drive its player; the user opens x5desk, then call again";
+    "needs X5Desk's window: these drive its player; the user opens X5Desk, then call again";
 
-/// What they answer on a host of x5desk's window that gives agents no player.
+/// What they answer on a host of X5Desk's window that gives agents no player.
 pub(crate) const NO_PLAYER: &str =
-    "x5desk's window hosts, but gives agents no player (a window without the player tools)";
+    "X5Desk's window hosts, but gives agents no player (a window without the player tools)";
 
 /// What every player-changing tool answers while a running live output shows the Viewer.
 pub(crate) const STREAMING: &str =
-    "x5desk's window is streaming this player; stop the output first";
+    "X5Desk's window is streaming this player; stop the output first";
 
 /// What `play` answers while the window is not shown (`Attach::shown`): AppKit and winit say so of a window that is
 /// minimised, hidden, covered by others or on another Space (X11: obscured; Wayland: none of these), not of one on
 /// screen.
-pub(crate) const HIDDEN: &str = "x5desk's window is not on screen (minimised, hidden, covered or on another \
+pub(crate) const HIDDEN: &str = "X5Desk's window is not on screen (minimised, hidden, covered or on another \
      Space): playing would only play sound; view_frame shows any frame";
 
 /// What `view_frame` answers when the frame did not settle within [`STITCH`].
@@ -153,17 +153,17 @@ fn secs(d: Duration) -> String {
 /// What a player call past [`QUICK`] answers.
 fn busy() -> String {
     format!(
-        "x5desk's window's player is busy (no answer within {}); call again",
+        "X5Desk's window's player is busy (no answer within {}); call again",
         secs(QUICK)
     )
 }
 
 /// What a player call answers that [`CALLS`] calls still under way kept from being made within its bound.
 fn crowded() -> String {
-    format!("x5desk's window's player is busy ({CALLS} calls to it still unanswered); call again")
+    format!("X5Desk's window's player is busy ({CALLS} calls to it still unanswered); call again")
 }
 
-/// x5desk's window's player as its host holds it ([`crate::host::Attach::player`]): its calls under way counted.
+/// X5Desk's window's player as its host holds it ([`crate::host::Attach::player`]): its calls under way counted.
 #[derive(Clone)]
 pub(crate) struct Seat {
     p: Arc<dyn Player>,
@@ -225,7 +225,7 @@ async fn within<T: Send + 'static>(
         Err(_) => Err(No::Late),
         Ok(Ok(r)) => Ok(r.map_err(|e| e.to_string())),
         Ok(Err(e)) => Ok(Err(match e.try_into_panic() {
-            Ok(x) => format!("x5desk's window's player panicked: {}", panicked(&*x)),
+            Ok(x) => format!("X5Desk's window's player panicked: {}", panicked(&*x)),
             Err(e) => e.to_string(),
         })),
     }
@@ -326,7 +326,7 @@ fn opened(
                 _ => e,
             };
             return Err(format!(
-                "opened it, but x5desk's window's player has not answered since ({why}): status or view_frame \
+                "opened it, but X5Desk's window's player has not answered since ({why}): status or view_frame \
                  shows what the Viewer shows"
             ));
         }
@@ -359,7 +359,7 @@ fn openable(s: &str, roots: &[PathBuf]) -> Result<Work, String> {
         }
         "mp4" => {
             return Err(format!(
-                "{s}: an .mp4 has no Insta360 trailer (x5desk's own exports neither): give the camera's .insv"
+                "{s}: an .mp4 has no Insta360 trailer (X5Desk's own exports neither): give the camera's .insv"
             ));
         }
         _ => {}
@@ -467,7 +467,7 @@ impl Conn {
         self.sh().player().ok_or_else(|| self.no_player().into())
     }
 
-    /// Whether x5desk's window is shown.
+    /// Whether X5Desk's window is shown.
     fn shown(&self) -> bool {
         (self.sh().win.as_ref()).is_some_and(|w| w.shown.load(Relaxed))
     }
@@ -576,7 +576,7 @@ impl Conn {
         }
         if let Some(r) = &st.running {
             return Err(format!(
-                "x5desk's Viewer runs {r} on the file it shows, which opening another would end; call again once it \
+                "X5Desk's Viewer runs {r} on the file it shows, which opening another would end; call again once it \
                  is done"
             ));
         }
@@ -588,7 +588,7 @@ impl Conn {
         r.await.unwrap_or_else(|n| {
             Err(n.or(|| {
                 format!(
-                    "x5desk's window did not open it within {}; it may still open: status or view_frame shows what \
+                    "X5Desk's window did not open it within {}; it may still open: status or view_frame shows what \
                      the Viewer shows",
                     secs(OPENING)
                 )
@@ -675,14 +675,14 @@ impl Conn {
         let f = f.unwrap_or_else(|n| {
             Err(n.or(|| {
                 format!(
-                    "x5desk's window did not draw the frame within {}; call again",
+                    "X5Desk's window did not draw the frame within {}; call again",
                     secs(DRAW)
                 )
             }))
         })?;
         if f.rgba.len() as u64 != f.w as u64 * f.h as u64 * 4 || f.w == 0 || f.h == 0 {
             return Err(format!(
-                "x5desk's window drew a frame of {} x {} in {} bytes",
+                "X5Desk's window drew a frame of {} x {} in {} bytes",
                 f.w,
                 f.h,
                 f.rgba.len()

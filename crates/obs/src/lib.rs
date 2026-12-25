@@ -1,7 +1,7 @@
 //! Copyright 2026 Andreas Monitzer. Licensed under the GNU General Public License, version 2 or (at your option) any
 //! later version (`LICENSE` beside `Cargo.toml`), unlike the rest of x5desk: it runs inside OBS and links libobs.
 //!
-//! OBS source plugin (PLAN.md §3.1): "X5 Camera (x5desk)" shows one source of the running app (360, reframed,
+//! OBS source plugin (PLAN.md §3.1): "X5 Camera (X5Desk)" shows one source of the running app (360, reframed,
 //! lens, …), imported without a copy from the buffers the app exports, plus its audio. The protocol is crate live's
 //! `obs.rs` with its transport (`obs_unix.rs` on Linux, `obs_mach.rs` on macOS), compiled into this library.
 //!
@@ -179,7 +179,7 @@ fn log(level: c_int, m: &str) {
     #[cfg(test)]
     LOG.lock().unwrap().push((level, m.into()));
     #[cfg(not(test))]
-    if let Ok(m) = CString::new(format!("[x5desk] {m}")) {
+    if let Ok(m) = CString::new(format!("[X5Desk] {m}")) {
         unsafe { blog(level, c"%s".as_ptr(), m.as_ptr()) };
     }
 }
@@ -457,7 +457,7 @@ fn run(sh: &Sh) {
                 Err(e) => {
                     let e = format!("{}: {e}", path.display());
                     if st.err != e {
-                        log(LOG_INFO, &format!("waiting for x5desk at {e}"));
+                        log(LOG_INFO, &format!("waiting for X5Desk at {e}"));
                         st.err = e;
                     }
                     retry = Instant::now() + Duration::from_millis(500);
@@ -643,7 +643,7 @@ fn run(sh: &Sh) {
             }
         }
         if lost {
-            log(LOG_INFO, "x5desk closed the connection");
+            log(LOG_INFO, "X5Desk closed the connection");
             (cl, id, retry) = (None, 0, Instant::now() + Duration::from_millis(500));
             done.clear();
             let mut st = sh.st.lock().unwrap();
@@ -850,7 +850,7 @@ impl Gfx {
 }
 
 unsafe extern "C" fn get_name(_: *mut c_void) -> *const c_char {
-    c"X5 Camera (x5desk)".as_ptr()
+    c"X5 Camera (X5Desk)".as_ptr()
 }
 
 unsafe extern "C" fn get_defaults(d: *mut obs_data_t) {
@@ -891,7 +891,7 @@ unsafe extern "C" fn get_properties(d: *mut c_void) -> *mut obs_properties_t {
         let l = obs_properties_add_list(
             p,
             c"source".as_ptr(),
-            c"x5desk source".as_ptr(),
+            c"X5Desk source".as_ptr(),
             OBS_COMBO_TYPE_LIST,
             OBS_COMBO_FORMAT_STRING,
         );
@@ -1329,15 +1329,15 @@ pub extern "C" fn obs_module_ver() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn obs_module_name() -> *const c_char {
-    c"x5desk".as_ptr()
+    c"X5Desk".as_ptr()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn obs_module_description() -> *const c_char {
     #[cfg(target_os = "linux")]
-    let d = c"Insta360 X5 sources from the x5desk app, zero-copy over DMA-BUF";
+    let d = c"Insta360 X5 sources from the X5Desk app, zero-copy over DMA-BUF";
     #[cfg(target_os = "macos")]
-    let d = c"Insta360 X5 sources from the x5desk app, zero-copy over IOSurface";
+    let d = c"Insta360 X5 sources from the X5Desk app, zero-copy over IOSurface";
     d.as_ptr()
 }
 

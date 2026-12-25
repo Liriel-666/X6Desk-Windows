@@ -1,7 +1,7 @@
-//! Every child process x5desk starts gets its stdio only ([`stdio_only`]), and what the process inherited at its
+//! Every child process X5Desk starts gets its stdio only ([`stdio_only`]), and what the process inherited at its
 //! start ([`inherit`]): no other descriptor of the process stays the child's past its exec, also not one another
 //! thread made just then. macOS makes std's sockets, socket pairs and pipes close-on-exec only after it made them
-//! (`FIOCLEX`), so a child spawned on another thread at that moment kept such one for its life: x5desk's window's
+//! (`FIOCLEX`), so a child spawned on another thread at that moment kept such one for its life: X5Desk's window's
 //! endpoint listener, which then stayed connectable after the window closed it, or one end of a pair, whose peer then
 //! never saw its end. Linux makes them so at once (`SOCK_CLOEXEC`, `O_CLOEXEC`); the same cleanup runs there, and
 //! is what a test can show there (`tests::other_thread`). Elsewhere (Windows: std makes every handle uninheritable at
@@ -20,7 +20,7 @@ static INHERITED: std::sync::OnceLock<Vec<Fd>> = std::sync::OnceLock::new();
 /// above stdio, each with its file: [`inherited`]): [`stdio_only`]'s children keep those while each is still the same
 /// file, such as an AppImage runtime's keepalive pipe and mount dir (its FUSE daemon unmounts at the pipe's last
 /// close: a child running from the mount, a render worker that outlives a crashed window, keeps it), as `x5desk mcp`'s
-/// start again does. x5desk's window calls it first in its main, `x5desk mcp` at its serve's start (after the hand-over
+/// start again does. X5Desk's window calls it first in its main, `x5desk mcp` at its serve's start (after the hand-over
 /// of a start again, whose descriptors are its own) and the render worker at its own (for its gpu-check child); the
 /// first call counts.
 pub fn inherit() {
@@ -77,7 +77,7 @@ pub fn ident(n: i32) -> Option<(u64, u64)> {
 }
 
 /// The descriptors above stdio open now without FD_CLOEXEC, each with its file: as a process finds them before it
-/// opens anything, what it inherited (std, tokio and x5desk open with CLOEXEC), such as an AppImage runtime's
+/// opens anything, what it inherited (std, tokio and X5Desk open with CLOEXEC), such as an AppImage runtime's
 /// keepalive pipe (its FUSE daemon ends at the read end's close, the mount with it) and mount dir.
 #[cfg(unix)]
 pub fn inherited() -> Vec<Fd> {

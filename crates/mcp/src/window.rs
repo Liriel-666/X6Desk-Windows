@@ -1,4 +1,4 @@
-//! x5desk's window hosts agents ([`Hosting`], unix): on a tokio runtime of its own it takes the endpoint over
+//! X5Desk's window hosts agents ([`Hosting`], unix): on a tokio runtime of its own it takes the endpoint over
 //! ([`endpoint::take`]: nobody hosts, or a headless `x5desk mcp` host yields; one that is busy finishes its jobs first,
 //! asked again with the same token so its wait lasts, and may lend the camera meanwhile), then runs a host over the
 //! window's own workers ([`Host::attach`]) and serves the endpoint's connections on it; the window's own connection
@@ -215,7 +215,7 @@ impl Me {
             {
                 // the log first: once the line is printed, the agents' log has it too
                 self.log
-                    .line(&format!("x5desk's window does not host: {why}"));
+                    .line(&format!("X5Desk's window does not host: {why}"));
                 eprintln!("x5desk: agents: {why}");
                 *s = Some(why)
             }
@@ -234,7 +234,7 @@ impl Me {
     }
 }
 
-/// x5desk's window's hosting (module doc).
+/// X5Desk's window's hosting (module doc).
 pub struct Hosting {
     rt: Option<Runtime>,
     me: Arc<Me>,
@@ -250,7 +250,7 @@ impl Hosting {
             .thread_name("x5-mcp-window")
             .enable_all()
             .build()
-            .map_err(|e| format!("x5desk's window's agents' host: {e}"))?;
+            .map_err(|e| format!("X5Desk's window's agents' host: {e}"))?;
         let me = Arc::new(Me::new(Log::new(
             (o.dir.as_ref().map(|d| d.join("mcp.log"))).or_else(crate::log::file),
             Secrets::default(),

@@ -360,7 +360,7 @@ fn session(q: &Arc<Q>, u: &Url, cfg: &Cfg) -> io::Result<()> {
     for (k, v) in [
         ("app", &*u.app),
         ("type", "nonprivate"),
-        ("flashVer", "FMLE/3.0 (compatible; x5desk)"),
+        ("flashVer", "FMLE/3.0 (compatible; X5Desk)"),
         ("tcUrl", &*u.tc),
     ] {
         amf::key(&mut b, k);

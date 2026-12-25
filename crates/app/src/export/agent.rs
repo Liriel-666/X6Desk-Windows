@@ -5,7 +5,7 @@
 //! first init, or decodes wrongly, takes the child down instead of the host and its camera session; without `--gpu` an
 //! adapter that fails the check is passed over for the next: with an error inside the child (`video::Gpu::first`), one
 //! the child crashed or hung on by the host, which skips it in the next child ([`Agent::kid`]); the host opens the one
-//! the child passed (`passed_over` in its info and log says why). x5desk's window runs the same check at every start,
+//! the child passed (`passed_over` in its info and log says why). X5Desk's window runs the same check at every start,
 //! before its device opens ([`Check`]). Two lanes, each an `export::Queue` on the one device: stills, and exports, so
 //! a still never waits behind an export. A job is the one the Export sheet would queue (`set_of` sets what its
 //! controls would, `span` and `clip_job` build it), written into the `.part` mcp reserved and strict: a picture that

@@ -139,7 +139,7 @@ fn down(e: &Error) -> String {
         Error::Off => t("Bluetooth is off.").into(),
         // btleplug reports an adapter that is resetting or has no LE as one that may not be used
         Error::Denied => t(
-            "Bluetooth is not available: allow x5desk (or the terminal that started it) in System \
+            "Bluetooth is not available: allow X5Desk (or the terminal that started it) in System \
                             Settings > Privacy & Security > Bluetooth.",
         )
         .into(),
@@ -755,13 +755,13 @@ impl Bt {
         }
         quiet(
             ui,
-            "Joining the camera's network takes this computer off its current one; x5desk does not switch networks \
+            "Joining the camera's network takes this computer off its current one; X5Desk does not switch networks \
              for you. Station mode below keeps both on your network.",
         );
         head(ui, "Wi-Fi: station mode");
         quiet(
             ui,
-            "The camera joins your Wi-Fi network, and x5desk connects to it there. The network's name and password go \
+            "The camera joins your Wi-Fi network, and X5Desk connects to it there. The network's name and password go \
              to the camera over Bluetooth: connect and pair first. This changes the camera's Wi-Fi setting.",
         );
         let field = |ui: &mut egui::Ui, v: &mut String, hint: &str, pw: bool| {

@@ -3,7 +3,7 @@ name = "child"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "x5desk's child processes start with their stdio and what the process inherited only"
+description = "X5Desk's child processes start with their stdio and what the process inherited only"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

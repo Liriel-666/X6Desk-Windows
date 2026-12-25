@@ -904,7 +904,7 @@ fn head_lines() {
         assert_eq!(
             l(Client { why: why.into() }),
             ok(
-                "Another x5desk window hosts agents; this one takes over once it closes",
+                "Another X5Desk window hosts agents; this one takes over once it closes",
                 None
             )
         );

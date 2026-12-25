@@ -79,7 +79,7 @@ impl Work {
                 match *kind {
                     "still" => tr!("An agent's still {name}: {pct} %", name, pct),
                     _ if self.stuck(h) => tr!(
-                        "An agent's export {name}: waits for your RTMP stream, which ends with x5desk",
+                        "An agent's export {name}: waits for your RTMP stream, which ends with X5Desk",
                         name
                     ),
                     _ if a.held.contains(h) => {
@@ -113,7 +113,7 @@ impl Work {
             v.push(t("Live outputs: they stop").into());
         }
         if a.downloads > 0 && !v.is_empty() {
-            v.push(t("Downloads continue when an agent next uses x5desk").into());
+            v.push(t("Downloads continue when an agent next uses X5Desk").into());
         }
         v
     }
@@ -226,15 +226,15 @@ pub fn show(ctx: &egui::Context, w: &Work, q: &Ask) -> Option<Answer> {
         .show(ctx, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 6.0;
-            let h = RichText::new(t("Quit x5desk?"))
+            let h = RichText::new(t("Quit X5Desk?"))
                 .font(semibold(16.0))
                 .color(TEXT);
             ui.add(Label::new(h).wrap());
             let s = match waiting {
                 true => {
-                    t("x5desk quits once this ends; agents' new requests are refused meanwhile:")
+                    t("X5Desk quits once this ends; agents' new requests are refused meanwhile:")
                 }
-                false => t("This ends if x5desk quits now:"),
+                false => t("This ends if X5Desk quits now:"),
             };
             ui.add(Label::new(RichText::new(s).size(13.0).color(SECOND)).wrap());
             let lines = w.lines();
@@ -322,7 +322,7 @@ mod tests {
                 "An agent's still still.jpg: 0 %",
                 "A recording an agent started: 2:14",
                 "Your export: 1 running",
-                "Downloads continue when an agent next uses x5desk",
+                "Downloads continue when an agent next uses X5Desk",
             ]
         );
         assert!(!w.is_empty() && !w.done(None));
@@ -387,7 +387,7 @@ mod tests {
         w.stream = true;
         assert_eq!(
             w.lines(),
-            ["An agent's export clip.mp4: waits for your RTMP stream, which ends with x5desk"]
+            ["An agent's export clip.mp4: waits for your RTMP stream, which ends with X5Desk"]
         );
         assert!(
             !w.is_empty() && w.done(None),
@@ -421,7 +421,7 @@ mod tests {
             ..Default::default()
         };
         assert!(w.waits() && !w.done(None), "the user's export");
-        let note = "Downloads continue when an agent next uses x5desk";
+        let note = "Downloads continue when an agent next uses X5Desk";
         let lines = ["Your export: 1 running", "Live outputs: they stop", note];
         assert_eq!(w.lines(), lines);
         w.exports = 0;

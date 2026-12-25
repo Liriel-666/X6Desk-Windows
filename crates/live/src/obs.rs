@@ -2,7 +2,7 @@
 //! plugin (client). Self-contained, std, libc and (macOS) mach2 only, so the plugin can share this file.
 //!
 //! Copyright 2026 Andreas Monitzer. This file alone is available under the PolyForm Noncommercial License 1.0.0
-//! (as all of x5desk) or, at your option, the GNU General Public License, version 2 or any later version: the GPL'd
+//! (as all of X5Desk) or, at your option, the GNU General Public License, version 2 or any later version: the GPL'd
 //! OBS plugin (`crates/obs`) compiles it in. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR GPL-2.0-or-later
 //!
 //! The transport is per OS (`wire`): on Linux a Unix socket with file descriptors (`obs_unix.rs`), on macOS Mach
@@ -194,7 +194,7 @@ fn recv(
     let n = r.len();
     let m: Hdr = read(&b[r.clone()])?;
     if m.magic != MAGIC || m.ver != VERSION {
-        return Err(bad("not x5desk OBS protocol version 1"));
+        return Err(bad("not X5Desk OBS protocol version 1"));
     }
     // the transport may pad the payload (Mach: to 4 bytes)
     if m.len as usize > n - HDR || n - HDR >= m.len as usize + wire::PAD || m.fds as usize != k {

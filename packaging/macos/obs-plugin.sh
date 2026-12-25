@@ -1,6 +1,6 @@
 #!/bin/bash
 # Copyright 2026 Andreas Monitzer. This file alone is available under the PolyForm Noncommercial License 1.0.0 (as all
-# of x5desk) or, at your option, the GNU General Public License, version 2 or any later version: it builds the GPL'd
+# of X5Desk) or, at your option, the GNU General Public License, version 2 or any later version: it builds the GPL'd
 # OBS plugin (`crates/obs`). SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR GPL-2.0-or-later
 #
 # obs-plugin.sh [--sign <identity>|-] [--out <dir>] [--install]
@@ -9,7 +9,7 @@
 # <dir>/x5desk-obs.plugin (default target/obs-plugin) with its Info.plist (obs-plugin.plist), its licence, the commit it
 # was built from and the notices of the crates compiled into it; checked; signed with the hardened runtime. The identity
 # is by default crates/app/Cargo.toml's `signing-identity` (the Developer ID), which needs the login keychain, so the
-# real HOME; `--sign -` signs ad hoc. cargo-packager runs it before it packages x5desk.app, which carries the bundle and
+# real HOME; `--sign -` signs ad hoc. cargo-packager runs it before it packages X5Desk.app, which carries the bundle and
 # copies it into OBS ("Install in OBS"; crates/app/Cargo.toml). `--install` puts it into this user's OBS plugins itself
 # (with OBS closed; restart OBS).
 set -euo pipefail
@@ -72,7 +72,7 @@ build=$root/target/obs-plugin/build
 dylib=$build/release/libx5desk_obs.dylib
 version=$(cd "$root" && cargo pkgid --offline -p obs)
 version=${version##*[#@]}
-# CFBundleVersion, which x5desk's "Install in OBS" compares: a build number as cargo-packager gives x5desk.app, so a new
+# CFBundleVersion, which X5Desk's "Install in OBS" compares: a build number as cargo-packager gives X5Desk.app, so a new
 # build of the same version still differs from the copy in OBS
 build_no=$(date -u +%Y%m%d.%H%M%S)
 
@@ -225,7 +225,7 @@ if ((install)); then
   mkdir -p "$dest"
   rm -rf "$dest/x5desk-obs.plugin"
   ditto "$b" "$dest/x5desk-obs.plugin"
-  # ditto keeps a downloaded bundle's quarantine on APFS (clones keep extended attributes), as x5desk's install knows
+  # ditto keeps a downloaded bundle's quarantine on APFS (clones keep extended attributes), as X5Desk's install knows
   xattr -r -d com.apple.quarantine "$dest/x5desk-obs.plugin" 2> /dev/null || true
   # not `xattr | grep -q`: under pipefail grep's early exit (xattr's SIGPIPE) or xattr's failure would skip `fail`
   q=$(xattr -r -l "$dest/x5desk-obs.plugin" 2>&1 || true)

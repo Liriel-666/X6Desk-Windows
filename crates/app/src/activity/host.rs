@@ -263,7 +263,7 @@ fn meta() -> Value {
     json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": { "name": "x5desk window", "version": env!("CARGO_PKG_VERSION") },
+        "io.modelcontextprotocol/clientInfo": { "name": "X5Desk window", "version": env!("CARGO_PKG_VERSION") },
     })
 }
 
