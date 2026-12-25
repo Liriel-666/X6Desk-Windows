@@ -2109,10 +2109,12 @@ impl Editor {
             }
             let p = match d {
                 Dlg::Add => f.add_filter(t("X5 video"), &["insv", "mp4"]).pick_file(),
-                Dlg::Open => f.add_filter(t("x5desk project"), &["x5edit"]).pick_file(),
+                Dlg::Open => f
+                    .add_filter(t("X5Desk project"), &["xoedit", "x5edit"])
+                    .pick_file(),
                 Dlg::Save => f
-                    .add_filter(t("x5desk project"), &["x5edit"])
-                    .set_file_name("project.x5edit")
+                    .add_filter(t("X5Desk project"), &["xoedit"])
+                    .set_file_name("project.xoedit")
                     .save_file(),
                 Dlg::Music | Dlg::Beat => f.add_filter(t("Music"), &MUSIC).pick_file(),
                 Dlg::Png | Dlg::Nadir => f.add_filter(t("PNG"), &["png"]).pick_file(),
@@ -4828,7 +4830,7 @@ impl Editor {
             if tool(ui, None, "Text", true).clicked() {
                 self.x.over.push(Over {
                     pic: Pic::Text {
-                        s: "x5desk".into(),
+                        s: "X5Desk".into(),
                         px: 64.0,
                         rgba: [255; 4],
                     },

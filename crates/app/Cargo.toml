@@ -19,7 +19,7 @@ harness = false
 name = "window"
 harness = false
 
-# macOS: x5desk.app and a disk image with it in target/release, `cargo packager --release` (cargo-packager 0.11:
+# macOS: X5Desk.app and a disk image with it in target/release, `cargo packager --release` (cargo-packager 0.11:
 # `cargo install cargo-packager --locked`; ARCHITECTURE.md, macOS). `macos.signing-identity` is the maintainer's
 # Developer ID Application certificate, which keeps macOS's privacy grants across rebuilds (an ad hoc signature, "-",
 # changes with every build). It signs the embedded Syphon.framework first, then the app, both with a timestamp, the
@@ -36,7 +36,7 @@ harness = false
 # makes the dmg, which it signs but doesn't notarise (untried); the tried way is notarytool on the dmg after packaging,
 # then stapler on the dmg and the app (README.md, macOS).
 [package.metadata.packager]
-product-name = "x5desk"
+product-name = "X5Desk"
 identifier = "io.github.anlumo.x5desk"
 description = "Desktop app for the Insta360 X5: player, camera control, live output, export"
 category = "Video"

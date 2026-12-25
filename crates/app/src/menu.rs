@@ -615,13 +615,13 @@ const fn os(m: Key, o: Key) -> Keys {
     }
 }
 
-/// The bar, in order: x5desk, File, Edit, View, Playback, Clip, Camera, Stream, Window, Help.
+/// The bar, in order: X5Desk, File, Edit, View, Playback, Clip, Camera, Stream, Window, Help.
 pub static BAR: [Menu; 10] = [
     Menu {
         id: "app",
-        title: "x5desk",
+        title: "X5Desk",
         items: &[
-            item("app.about", "About x5desk", Cmd::About, Keys::None),
+            item("app.about", "About X5Desk", Cmd::About, Keys::None),
             SEP,
             item(
                 "app.settings",
@@ -639,7 +639,7 @@ pub static BAR: [Menu; 10] = [
                 mac_only: true,
             },
             SEP,
-            appkit("app.hide", "Hide x5desk", c"hide:", mac(Key::cmd(K::H))),
+            appkit("app.hide", "Hide X5Desk", c"hide:", mac(Key::cmd(K::H))),
             appkit(
                 "app.hideothers",
                 "Hide Others",
@@ -655,7 +655,7 @@ pub static BAR: [Menu; 10] = [
             SEP,
             Item {
                 id: "app.quit",
-                title: "Quit x5desk",
+                title: "Quit X5Desk",
                 run: Do::Quit,
                 keys: all(Key::cmd(K::Q)),
                 also: &[],
@@ -976,7 +976,7 @@ pub static BAR: [Menu; 10] = [
         items: &[
             item(
                 "help.help",
-                "x5desk Help",
+                "X5Desk Help",
                 Cmd::Help,
                 os(Key::cmd(K::Questionmark), Key::plain(K::F1)),
             ),
@@ -1504,16 +1504,16 @@ pub struct Row {
     pub title: &'static str,
 }
 
-/// macOS's row of x5desk Help: on a US layout the system's own Show Help menu takes Shift-Cmd-/ (Cmd-?) and opens
-/// the Help menu's search, AppKit then blanking the item's key; other layouts' Cmd-? runs x5desk Help (seen by hand).
-pub const HELP_MAC: &str = "x5desk Help; on a US layout the Help menu's search";
+/// macOS's row of X5Desk Help: on a US layout the system's own Show Help menu takes Shift-Cmd-/ (Cmd-?) and opens
+/// the Help menu's search, AppKit then blanking the item's key; other layouts' Cmd-? runs X5Desk Help (seen by hand).
+pub const HELP_MAC: &str = "X5Desk Help; on a US layout the Help menu's search";
 
 /// Help's row of F10, which opens the logo's popup and is no item's key: its id (no item's), its title.
 pub const F10: (&str, &str) = ("f10", "Open the menu");
 
 /// Help's rows of the table on `os`: each item whose key there has Cmd, Ctrl, Control or Alt, or is a function key
 /// (Shift alone does not count), with its second keys; on macOS AppKit's own items of the bar too (Hide, Minimize),
-/// and x5desk Help's row says what Cmd-? does there ([`HELP_MAC`]); elsewhere F10's, the logo's popup ([`F10`]).
+/// and X5Desk Help's row says what Cmd-? does there ([`HELP_MAC`]); elsewhere F10's, the logo's popup ([`F10`]).
 pub fn help_rows(os: Os) -> Vec<Row> {
     let f10 = (os != Os::Mac).then(|| Row {
         id: F10.0,
@@ -1577,7 +1577,7 @@ pub type Held<'a> = ((&'a str, u64), (&'a str, u64));
 /// Help's keys `keys` of an item (its first key, then its second keys, ", " between) as the bar holds them, `held`
 /// giving each key's pair in that order (none: as written): a key AppKit's where the layout's localisation changed its
 /// characters alone (a French layout's Cmd-& for Cmd-1, an Austrian one's hidden Cmd-* for Zoom In's Cmd-=), else the
-/// table's: where nothing changed, AppKit blanked the key (x5desk Help's on a US layout) or the mask differs
+/// table's: where nothing changed, AppKit blanked the key (X5Desk Help's on a US layout) or the mask differs
 /// (localisation keeps the modifiers: such a key is AppKit's own); none where every key is the table's.
 #[cfg(any(target_os = "macos", test))]
 pub fn relabel_keys(held: &[Option<Held>], keys: &str) -> Option<String> {

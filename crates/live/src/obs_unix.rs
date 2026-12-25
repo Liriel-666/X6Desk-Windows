@@ -3,7 +3,7 @@
 //! `len` bytes of payload; file descriptors travel with `SCM_RIGHTS`.
 //!
 //! Copyright 2026 Andreas Monitzer. This file alone is available under the PolyForm Noncommercial License 1.0.0
-//! (as all of x5desk) or, at your option, the GNU General Public License, version 2 or any later version: the GPL'd
+//! (as all of X5Desk) or, at your option, the GNU General Public License, version 2 or any later version: the GPL'd
 //! OBS plugin (`crates/obs`) compiles it in. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR GPL-2.0-or-later
 //!
 //! [`Hdr`]: super::Hdr

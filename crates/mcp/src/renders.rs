@@ -1,5 +1,5 @@
 //! Render records: the stills and exports of `render_still` and `export` ([`crate::render`]), kept in `mcp-renders`
-//! beside the jobs file and under its lock, one JSON object a line; an older x5desk never reads the file. Their
+//! beside the jobs file and under its lock, one JSON object a line; an older X5Desk never reads the file. Their
 //! handles come from the jobs' numbering ([`crate::job::Jobs::handle`]), so a handle names one job of either kind. A
 //! render never carries over to another host: what a host left unfinished (a crash, a kill) the next one settles by
 //! the identity of its `.part`, never by name ([`Renders::settle`]), then keeps every unfinished record and the newest
@@ -31,7 +31,7 @@ const HEAD: &str = "# x5desk mcp renders: one JSON object a line";
 pub const GONE: &str = "its host ended before it finished";
 
 /// Why a job its host stopped at its end ended cancelled.
-pub const ENDED: &str = "its host ended: x5desk stops its renders when its MCP server stops";
+pub const ENDED: &str = "its host ended: X5Desk stops its renders when its MCP server stops";
 
 /// One render job: what it reads and writes, and how it ended. Never resumed by another host.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,7 +215,7 @@ pub fn steps(s: &RunSt) -> u64 {
 pub struct Prog {
     /// `queued`, `running`, `done`, `failed`, `cancelled`, as for downloads
     pub state: &'static str,
-    /// unfinished only: `gpu_starting` (no lane yet), `window_encoding` (held back while x5desk's window encodes:
+    /// unfinished only: `gpu_starting` (no lane yet), `window_encoding` (held back while X5Desk's window encodes:
     /// [`Renders::waits`]), `waiting` (queued in its lane), `detecting` (the blur pass), `setting_up`, `compiling` (the
     /// first RAFT flow), `frames`, `finishing`
     pub phase: Option<&'static str>,
@@ -272,8 +272,8 @@ pub struct Renders {
     saved: String,
     /// the host ends: no job is reserved any more
     pub closing: bool,
-    /// this host's exports held back before their lanes while x5desk's window encodes, by handle: what it encodes
-    /// ("x5desk's window is encoding: …"); memory only
+    /// this host's exports held back before their lanes while X5Desk's window encodes, by handle: what it encodes
+    /// ("X5Desk's window is encoding: …"); memory only
     pub waits: HashMap<String, String>,
 }
 

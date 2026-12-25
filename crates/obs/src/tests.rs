@@ -596,7 +596,7 @@ fn mac_rx() {
     // the server quits: BYE(0), the connection ends
     drop(s);
     let t = Instant::now();
-    while logged(LOG_INFO, "x5desk closed the connection") == 0 || sh.st.lock().unwrap().up {
+    while logged(LOG_INFO, "X5Desk closed the connection") == 0 || sh.st.lock().unwrap().up {
         assert!(t.elapsed() < Duration::from_secs(5), "BYE(0) not handled");
         thread::sleep(Duration::from_millis(1));
     }

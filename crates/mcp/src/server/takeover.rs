@@ -1,6 +1,6 @@
-//! The takeover's host side: x5desk's window asks a host to yield the endpoint (`x5desk/yield`, on one of the host's
+//! The takeover's host side: X5Desk's window asks a host to yield the endpoint (`x5desk/yield`, on one of the host's
 //! own connections; a front answers its client's itself), or only looks what hosts (`x5desk/look`: its kind and
-//! whether it holds the camera). A window's host refuses ("x5desk's window already hosts").
+//! whether it holds the camera). A window's host refuses ("X5Desk's window already hosts").
 //! An idle host, or one asked with `force`, yields: every call refused from then on, the answer first, then a camera
 //! write in flight waited for ([`ACT`]), with `force` its renders cancelled ([`TOOK`]) and its recording stopped, and
 //! its serving ended (its front shuts it down and elects again, which makes it the window's proxy). A busy one (renders
@@ -47,7 +47,7 @@ enum Said {
 }
 
 impl Conn {
-    /// Answers x5desk's window's look (`x5desk/look`, [`crate::endpoint::LOOK`]) without yielding anything: whose host
+    /// Answers X5Desk's window's look (`x5desk/look`, [`crate::endpoint::LOOK`]) without yielding anything: whose host
     /// this is (`kind`: `window`, `headless`) and whether it holds the camera (`camera`: a session, or one opening).
     pub(super) fn look(&self) -> Value {
         let sh = &self.host.sh;
@@ -59,7 +59,7 @@ impl Conn {
         json!({ "kind": kind, "camera": camera })
     }
 
-    /// Answers x5desk's window's yield ([`YieldArgs`]): `refused`, `busy` or `yielding` (module doc).
+    /// Answers X5Desk's window's yield ([`YieldArgs`]): `refused`, `busy` or `yielding` (module doc).
     pub(super) async fn give(&self, a: YieldArgs) -> Value {
         let sh = &self.host.sh;
         // a wait that lapsed ends first (the timer's every 250 ms may not have come yet)
@@ -103,7 +103,7 @@ impl Conn {
                         w.push("a timed recording's start".into())
                     }
                     sh.log.line(&format!(
-                        "x5desk's window waits to take over once this host's jobs end ({}): new renders and \
+                        "X5Desk's window waits to take over once this host's jobs end ({}): new renders and \
                          recordings refused meanwhile",
                         w.join(", ")
                     ))
@@ -205,8 +205,8 @@ impl Conn {
             h.sh.sweep();
         }
         h.sh.log.line(match force {
-            true => "yields to x5desk's window, which took over: renders cancelled, its recording stopped",
-            false => "yields to x5desk's window",
+            true => "yields to X5Desk's window, which took over: renders cancelled, its recording stopped",
+            false => "yields to X5Desk's window",
         });
         tokio::spawn(async move {
             // the answer first
@@ -221,7 +221,7 @@ impl Conn {
         });
     }
 
-    /// Lends x5desk's window the camera, waiting up to [`ACT`] for a camera write in flight (none: lent at a later
+    /// Lends X5Desk's window the camera, waiting up to [`ACT`] for a camera write in flight (none: lent at a later
     /// ask): still the window's wait (`token`), and still no recording, timed start or delete of this host's, the
     /// camera's session closed (up to 5 s; a running download stopped back into the queue, its `.part` kept) and camera
     /// calls refused ([`LENT`]) until the host yields or the wait lapses.
@@ -248,7 +248,7 @@ impl Conn {
         };
         if lent {
             sh.log
-                .line("lent the camera to x5desk's window until it takes over");
+                .line("lent the camera to X5Desk's window until it takes over");
             // also when it reads Off: a connect a lapse just sent is cancelled so (Off and none: nothing happens)
             sh.cmd(Cmd::Disconnect);
             let off = sh.until(5.0, |s| (s.info.conn == Link::Off).then_some(()));
@@ -261,7 +261,7 @@ impl Conn {
         drop(g)
     }
 
-    /// Why tool `d` (arguments `a`) waits while x5desk's window waits to take over: new renders and recordings
+    /// Why tool `d` (arguments `a`) waits while X5Desk's window waits to take over: new renders and recordings
     /// ([`LEASED`]), and every camera call once the camera was lent ([`LENT`]).
     pub(super) fn held(&self, d: &Def, a: &JsonObject) -> Option<String> {
         let l = self.sh().leased()?;

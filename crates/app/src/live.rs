@@ -18,13 +18,13 @@
 //!   `live::dmabuf::Ring` in the modifiers its clients import; audio decoded to f32 on two channels. On macOS the
 //!   server is a Mach service and the ring `live::iosurf`'s BGRA IOSurfaces: the source draws into an RGBA scratch per
 //!   size, which a pass converts into the slot; the frame goes out once its GPU work is done (`iosurf::Done`, whose
-//!   completed handler wakes the thread). The OBS card also installs the plugin x5desk.app carries into OBS
+//!   completed handler wakes the thread). The OBS card also installs the plugin X5Desk.app carries into OBS
 //!   ([`plugin`]).
 //! - Syphon (macOS): `live::syphon` servers `360` and `view` (OBS's Syphon Client source, other Syphon apps), off by
 //!   default; each published while live and a Syphon client is connected, from the same scratch as the plugin's (one
 //!   draw per size for both), on wgpu's queue after the draws; kept across Stop while the card is on (Stop clears
 //!   their pictures), retired once it is switched off or at the end; those without a client made again 7 s after the
-//!   start and 7 s after that (`REMAKE`: OBS on the servers of an x5desk that died); no audio (the OBS source carries
+//!   start and 7 s after that (`REMAKE`: OBS on the servers of an X5Desk that died); no audio (the OBS source carries
 //!   the sound).
 //! - PipeWire: `live::pw::Cam` at the clock's rate in the mode the consumer picked (flat 1920 × 1080 or the
 //!   3840 × 1920 equirect), NV12 / BGRx through a conversion pass.
@@ -234,10 +234,10 @@ const RES: [(&str, u32, u32, bool); 3] = [
 ];
 const FPS: [u32; 3] = [25, 30, 60];
 /// OBS sources (and the Syphon servers, macOS): id, name, size, 360. Never translated: OBS finds a source again by
-/// its name (a Syphon one, listed as `[x5desk] <name>`, by app and name).
+/// its name (a Syphon one, listed as `[X5Desk] <name>`, by app and name).
 const OBS: [(u32, &str, u32, u32, bool); 2] =
     [(1, "360", 3840, 1920, true), (2, "view", 1920, 1080, false)];
-const CAM: &str = "X5 Camera (x5desk)";
+const CAM: &str = "X5 Camera (X5Desk)";
 /// The PipeWire camera runs here: Linux only (elsewhere `live`'s stub refuses it); its card then says why.
 const LINUX: bool = cfg!(target_os = "linux");
 const ONLY: &str = "Linux only (PipeWire)";
@@ -271,7 +271,7 @@ const SYW: [&str; 4] = [
 ];
 /// Syphon (macOS): this long (ns) after its servers start, then after that mark, each without a client is made again
 /// (a new UUID), and at the first every Syphon server is asked to announce itself. An OBS source still on a server of
-/// an x5desk that died takes an announce only once its directory retired that one, at the end of a ping round begun
+/// an X5Desk that died takes an announce only once its directory retired that one, at the end of a ping round begun
 /// after the death (6 s), and only of a server it didn't know. The framework's load asks for a round, which one
 /// already running swallows; the first mark's request begins the next, which the second mark follows even when the
 /// first came late (a busy start).
@@ -854,8 +854,8 @@ fn named(name: &str, sfx: Option<&str>) -> String {
     sfx.map_or(name.into(), |x| format!("{name} {x}"))
 }
 
-/// The lock on the Syphon names (macOS): `syphon[-<suffix>].lock` in [`sydir`]. One x5desk of the user's publishes
-/// them: OBS would take either of two `[x5desk] view`.
+/// The lock on the Syphon names (macOS): `syphon[-<suffix>].lock` in [`sydir`]. One X5Desk of the user's publishes
+/// them: OBS would take either of two `[X5Desk] view`.
 #[cfg(target_os = "macos")]
 fn sylock(suffix: Option<&str>) -> Result<Lock, String> {
     use std::fs::TryLockError;
@@ -875,7 +875,7 @@ fn sylock(suffix: Option<&str>) -> Result<Lock, String> {
             rm: suffix.map(|_| p),
         }),
         Err(TryLockError::WouldBlock) => {
-            Err(t("another x5desk publishes the Syphon sources").into())
+            Err(t("another X5Desk publishes the Syphon sources").into())
         }
         Err(TryLockError::Error(e)) => Err(tr!("Syphon: {path}: {e}", path = p.display(), e)),
     }
@@ -1366,7 +1366,7 @@ pub struct Live {
     /// the OBS socket (Linux) or service name (macOS); why OBS doesn't run here, on or off: not Linux nor macOS
     sock: Option<PathBuf>,
     no: Option<&'static str>,
-    /// macOS: why Syphon doesn't run here (no Syphon.framework); the plugin x5desk carries and OBS's copy of it
+    /// macOS: why Syphon doesn't run here (no Syphon.framework); the plugin X5Desk carries and OBS's copy of it
     #[cfg(target_os = "macos")]
     syno: Option<&'static str>,
     #[cfg(target_os = "macos")]
@@ -1400,7 +1400,7 @@ pub struct Live {
 /// Where the OBS output serves: the hook's socket or service name, else `live::obs::path` (Linux: the runtime folder's
 /// socket, as a hook run's too; the Linux e2e's app relies on it). On macOS a hook run without one serves a name of
 /// its own, `io.github.anlumo.x5desk.test.hook.<pid>`: Mach names are per user session, not per HOME, so a test never
-/// takes the user's x5desk's name nor reaches the user's OBS.
+/// takes the user's X5Desk's name nor reaches the user's OBS.
 fn obs_sock(hook: Option<&Hook>) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     if let Some(h) = hook {
@@ -1987,7 +1987,7 @@ impl Live {
                 self.set.obs = !self.set.obs;
             }
             state(ui, &ons[1]);
-            // macOS: whether OBS has the plugin x5desk carries, and its install
+            // macOS: whether OBS has the plugin X5Desk carries, and its install
             #[cfg(target_os = "macos")]
             self.plug.ui(ui);
             // the background behind the followed person, on the view source (macOS: and Syphon's view)
@@ -2085,7 +2085,7 @@ impl Live {
     /// with the transparent background, its view taking the OBS card's background, no sound), its errors and counts.
     #[cfg(target_os = "macos")]
     fn sycard(&mut self, ui: &mut egui::Ui, st: &Stat, on: &On) {
-        let sub = "For OBS's Syphon Client and other Syphon apps: [x5desk] view or [x5desk] 360; frames stay on \
+        let sub = "For OBS's Syphon Client and other Syphon apps: [X5Desk] view or [X5Desk] 360; frames stay on \
                    the GPU";
         let tip = match self.syno {
             // where the framework was looked for
@@ -3473,10 +3473,10 @@ impl Outs {
             }
             #[cfg(not(target_os = "macos"))]
             Err(e) => self.st.err[1] = Some(tr!("OBS socket: {e}", e)),
-            // the name is checked in by another x5desk, or by this one (a second Live)
+            // the name is checked in by another X5Desk, or by this one (a second Live)
             #[cfg(target_os = "macos")]
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                self.st.err[1] = Some(t("OBS: another x5desk serves OBS").into())
+                self.st.err[1] = Some(t("OBS: another X5Desk serves OBS").into())
             }
             #[cfg(target_os = "macos")]
             Err(e) => self.st.err[1] = Some(tr!("OBS: {e}", e)),
@@ -6526,8 +6526,8 @@ mod tests {
         assert!(slot(&mut r, none, &VecDeque::new()).is_some());
     }
 
-    /// macOS: a second x5desk on the service name one serves (here a second Live in this process) fails to serve OBS,
-    /// its card saying another x5desk does (§9); the first keeps serving: a client still connects to it.
+    /// macOS: a second X5Desk on the service name one serves (here a second Live in this process) fails to serve OBS,
+    /// its card saying another X5Desk does (§9); the first keeps serving: a client still connects to it.
     #[cfg(target_os = "macos")]
     #[test]
     fn obs_taken() {
@@ -6544,7 +6544,7 @@ mod tests {
         assert!(s.err[1].is_none() && s.obs.is_some(), "{:?}", s.err);
         let l2 = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
         let s2 = last(&l2);
-        let e = "OBS: another x5desk serves OBS";
+        let e = "OBS: another X5Desk serves OBS";
         assert!(
             s2.obs.is_none() && s2.err[1].as_deref() == Some(e),
             "{:?}",
@@ -6714,7 +6714,7 @@ mod tests {
     /// macOS: the Syphon servers through the hook, a client of the framework in this process standing in for OBS's
     /// Syphon Client: named `360 <sfx>` and `view <sfx>`; nothing rendered or published without a client; the view's
     /// frames in order (the pattern's flat colours, the same at the top left and the centre, opaque), one new-frame
-    /// call per frame published, at the clock's rate; nothing rendered once the client left; a second x5desk with
+    /// call per frame published, at the clock's rate; nothing rendered once the client left; a second X5Desk with
     /// the same names fails to start them; Stop clears the surface a client kept and keeps the servers, which Go live
     /// publishes on again; the card switched off retires them (live or stopped), the lock's file removed.
     #[cfg(target_os = "macos")]
@@ -6804,10 +6804,10 @@ mod tests {
         assert_eq!(p.lock().unwrap().n, n, "rendered without a client");
         assert!(!last(&l).sy.unwrap()[1].on);
 
-        // another x5desk with the same names
+        // another X5Desk with the same names
         let l2 = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
         let s2 = last(&l2);
-        let e = "another x5desk publishes the Syphon sources";
+        let e = "another X5Desk publishes the Syphon sources";
         assert!(
             s2.sy.is_none() && s2.err[3].as_deref() == Some(e),
             "{:?}",
@@ -7094,7 +7094,7 @@ mod tests {
         for s in [
             "Syphon",
             "OBS source",
-            "For OBS's Syphon Client and other Syphon apps: [x5desk] view or [x5desk] 360",
+            "For OBS's Syphon Client and other Syphon apps: [X5Desk] view or [X5Desk] 360",
             ready,
             "In OBS, check Allow Transparency on the Syphon Client source",
             "Its view takes the OBS card's Background behind the person.",
@@ -7129,7 +7129,7 @@ mod tests {
         assert_eq!(WATCH[2], "OBS shows the view");
     }
 
-    /// The OBS card: what it is (add "X5 Camera (x5desk)" in OBS), never "Linux only" on macOS, its switch flips the
+    /// The OBS card: what it is (add "X5 Camera (X5Desk)" in OBS), never "Linux only" on macOS, its switch flips the
     /// setting, Ready while on and not live; its switch's tip names the plugin and where it is served (macOS: the
     /// .plugin and the service name, never "Linux and macOS only"; Linux: the .so and the socket). macOS: the plugin's
     /// line (one of its states) on the card.
@@ -7185,7 +7185,7 @@ mod tests {
         let x = texts(&u);
         let has = |s: &str| x.iter().any(|v| v.starts_with(s));
         assert!(
-            has("OBS source") && has("Add \"X5 Camera (x5desk)\" in OBS; frames stay on the GPU"),
+            has("OBS source") && has("Add \"X5 Camera (X5Desk)\" in OBS; frames stay on the GPU"),
             "{x:#?}"
         );
         assert_eq!(
@@ -7220,7 +7220,7 @@ mod tests {
         let (sub, tip) = obs_texts(l.sock.as_deref());
         assert_eq!(
             sub,
-            "Add \"X5 Camera (x5desk)\" in OBS; frames stay on the GPU"
+            "Add \"X5 Camera (X5Desk)\" in OBS; frames stay on the GPU"
         );
         let at = l.sock.clone().unwrap();
         assert!(tip.contains(&at.display().to_string()), "{tip}");
@@ -7421,7 +7421,7 @@ mod tests {
         let sfx = Sfx::new("sylock");
         let a = sylock(Some(&sfx.0)).unwrap();
         assert!(sfx.lock().is_file());
-        let e = "another x5desk publishes the Syphon sources";
+        let e = "another X5Desk publishes the Syphon sources";
         assert_eq!(sylock(Some(&sfx.0)).err().as_deref(), Some(e));
         drop(a);
         assert!(!sfx.lock().exists());
@@ -7865,7 +7865,7 @@ mod tests {
         let failed = Stat {
             err: [
                 None,
-                Some("OBS: another x5desk serves OBS".into()),
+                Some("OBS: another X5Desk serves OBS".into()),
                 None,
                 None,
             ],
@@ -7909,7 +7909,7 @@ mod tests {
                     None,
                     None,
                     None,
-                    Some("another x5desk publishes the Syphon sources".into()),
+                    Some("another X5Desk publishes the Syphon sources".into()),
                 ],
                 ..st(true, None, None)
             };

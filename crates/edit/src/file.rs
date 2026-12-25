@@ -1,4 +1,4 @@
-//! Project files: a JSON document, written and read by hand (no serde: one flat schema). `"x5edit"` holds the
+//! Project files: a JSON document, written and read by hand (no serde: one flat schema). `"xoedit"` holds the
 //! format version; unknown fields are ignored, so later versions may add some. Reading never panics: malformed text,
 //! wrong types, out-of-range values and broken invariants are errors ([`Timeline::check`]).
 
@@ -88,7 +88,7 @@ impl Timeline {
         let Rate { num, den } = self.out.fps;
         _ = write!(
             o,
-            "{{\"x5edit\": {VERSION},\n \"fps\": [{num}, {den}],\n \"files\": ["
+            "{{\"xoedit\": {VERSION},\n \"fps\": [{num}, {den}],\n \"files\": ["
         );
         for (i, f) in self.files.iter().enumerate() {
             o.push_str(if i > 0 {
@@ -154,7 +154,9 @@ impl Timeline {
         if p.i < p.s.len() {
             return p.err("data after the project");
         }
-        let ver: u32 = num(get(&v, "x5edit").map_err(|_| Error("not an x5desk project".into()))?)?;
+        let ver: u32 = num(get(&v, "xoedit")
+            .or_else(|_| get(&v, "x5edit")) // the app's name before 0.1.0 was x5desk
+            .map_err(|_| Error("not an X5Desk project".into()))?)?;
         if ver != VERSION {
             return bad(format!("project format {ver}; this build reads {VERSION}"));
         }

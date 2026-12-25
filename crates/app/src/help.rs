@@ -2,12 +2,12 @@
 //! table, `menu::help_rows`), a page per place ([`guide`]: headed
 //! paragraphs, the place's keys beside them) and About: versions, the licences of every bundled model and table with
 //! what is known about their training data (texts from `crates/*/models/`), of the fonts (`fonts/`) and, on macOS, of
-//! what x5desk.app carries besides (Syphon.framework, our OBS plugin). The texts here are source text, looked up where
+//! what X5Desk.app carries besides (Syphon.framework, our OBS plugin). The texts here are source text, looked up where
 //! they show (`l10n`); a text's `{cmd}` is the shortcuts' modifier.
 
 use crate::{l10n::t, theme::*};
 use eframe::egui::{
-    self, Align, FontId, Label, Layout, Margin, Rect, RichText, Sense, TextFormat, Ui,
+    self, Align, FontId, Label, Layout, Margin, Rect, RichText, Sense, TextFormat, Ui, pos2,
     text::LayoutJob, vec2,
 };
 
@@ -256,7 +256,7 @@ fn guide(p: Page) -> Guide {
             &[
                 (
                     "Browse",
-                    "The Library shows the recordings and photos of the x5desk folder, the export folder and the \
+                    "The Library shows the recordings and photos of the X5Desk folder, the export folder and the \
                      recent list, and those on the camera (all, or those not downloaded) and on a mounted card, by \
                      day. Pick one for its details and actions on the right ({cmd}+click and Shift+click pick \
                      several); a file's menu (right click) exports it or adds it to the editor.",
@@ -406,7 +406,7 @@ fn guide(p: Page) -> Guide {
                      or the mix as it is encoded: the filtered audio's, and 360° audio's, which is mixed to stereo) \
                      and the length (none at constant quality; how much of it is audio), shows the disk's free space \
                      (in red when the file would not fit), and gives a time once an export like it has run since \
-                     x5desk started. Export queues the job in Activity and closes the sheet, so you can keep \
+                     X5Desk started. Export queues the job in Activity and closes the sheet, so you can keep \
                      working; Cancel, the close button and Escape close it and put back what you changed in it.",
                 ),
                 (
@@ -430,7 +430,7 @@ fn guide(p: Page) -> Guide {
                      file). Trim clips at their edges, split them at the playhead (S), reorder them by dragging, \
                      delete the selected one (Delete); a clip's menu (right click) moves, splits, duplicates or \
                      deletes it. Click the project's name for New, Open, Save and Save as. With changes not saved, \
-                     New, Open and closing x5desk ask first: Save, Don't Save or Cancel.",
+                     New, Open and closing X5Desk ask first: Save, Don't Save or Cancel.",
                 ),
                 (
                     "Clip and Reframe",
@@ -544,7 +544,7 @@ fn guide(p: Page) -> Guide {
                     "Bluetooth and Wi-Fi",
                     "Bluetooth and Wi-Fi, behind the circled i and at the side while no camera is connected: \
                      Bluetooth (scan, connect, pair, wake from standby, read the access point) and Wi-Fi station mode \
-                     (the camera joins your network, then x5desk connects to it there). The X5 ignores Bluetooth \
+                     (the camera joins your network, then X5Desk connects to it there). The X5 ignores Bluetooth \
                      while it is connected by USB: use USB then.",
                 ),
                 (
@@ -557,7 +557,7 @@ fn guide(p: Page) -> Guide {
                     "While agents work through this window they share its camera. Disconnect while a recording an \
                      agent started runs asks first: Stop it and disconnect pauses agents until Resume in Activity, \
                      stops that recording, then disconnects; Cancel leaves it all as it was. If the recording ends \
-                     while it asks, x5desk disconnects as asked. Unplugging the camera cannot ask: the recording runs \
+                     while it asks, X5Desk disconnects as asked. Unplugging the camera cannot ask: the recording runs \
                      on in the camera. While an agent takes a photo, its self-timer too, the shutter says so; while \
                      an agent deletes files on the camera, the bar with its battery and card says how many. While an \
                      agent's own x5desk mcp still has the camera, finishing a job, the screen says so; this window \
@@ -579,7 +579,7 @@ fn guide(p: Page) -> Guide {
                 (
                     "Outputs",
                     "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate), the \
-                     OBS source (add \"X5 Camera (x5desk)\" in OBS, plugin x5desk-obs.so; frames arrive without \
+                     OBS source (add \"X5 Camera (X5Desk)\" in OBS, plugin x5desk-obs.so; frames arrive without \
                      copies) and the PipeWire camera (other apps see it as a camera). Stop ends them all. The \
                      PipeWire camera is Linux only. On the OBS card, Background behind the person makes the view \
                      source transparent around the person the view follows, or blurs the rest; put your own \
@@ -591,10 +591,10 @@ fn guide(p: Page) -> Guide {
                 (
                     "Outputs",
                     "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate), the \
-                     OBS source (add \"X5 Camera (x5desk)\" in OBS, our plugin x5desk-obs.plugin, which Install in \
+                     OBS source (add \"X5 Camera (X5Desk)\" in OBS, our plugin x5desk-obs.plugin, which Install in \
                      OBS on its card puts into OBS; restart OBS then. Frames arrive without copies, with the \
                      Player's sound in sync, on OBS's OpenGL or Metal renderer), Syphon (for OBS's Syphon Client and \
-                     other Syphon apps: pick [x5desk] view or [x5desk] 360; no sound; keep OBS on its OpenGL renderer \
+                     other Syphon apps: pick [X5Desk] view or [X5Desk] 360; no sound; keep OBS on its OpenGL renderer \
                      for it) and the PipeWire camera, which is Linux only. Stop ends them all. On the OBS card, \
                      Background behind the person makes the view transparent around the person the view follows, or \
                      blurs the rest, on the OBS source and on Syphon alike (on a Syphon Client source turn on Allow \
@@ -661,11 +661,11 @@ fn guide(p: Page) -> Guide {
                 ),
                 (
                     "Quitting",
-                    "Closing x5desk while your exports, a live output, or an agent's render or recording still run \
-                     asks first and lists them: Quit when done (agents get no new requests meanwhile, and x5desk quits \
+                    "Closing X5Desk while your exports, a live output, or an agent's render or recording still run \
+                     asks first and lists them: Quit when done (agents get no new requests meanwhile, and X5Desk quits \
                      once they end; the live outputs stop then), Quit now (they end, your exports and the live \
                      outputs too) or Cancel; with only live outputs running, Quit now or Cancel. Agents' downloads go \
-                     on when an agent next uses x5desk. A project with changes not saved is asked about first: Save, \
+                     on when an agent next uses X5Desk. A project with changes not saved is asked about first: Save, \
                      Don't Save or Cancel.",
                 ),
                 (
@@ -677,7 +677,7 @@ fn guide(p: Page) -> Guide {
             ],
         ),
         Page::Settings => (
-            "What x5desk keeps between starts: the language, folders, audio, thumbnails, the camera link, graphics \
+            "What X5Desk keeps between starts: the language, folders, audio, thumbnails, the camera link, graphics \
              and AI agents.",
             "",
             &[
@@ -713,14 +713,14 @@ fn guide(p: Page) -> Guide {
                 ),
                 (
                     "GPU to use",
-                    "With two GPUs x5desk runs on the faster one, or on the other when the faster one doesn't come \
+                    "With two GPUs X5Desk runs on the faster one, or on the other when the faster one doesn't come \
                      up (Graphics then says why). GPU to use picks one instead, from the next start; when it doesn't \
-                     come up, x5desk starts on the fastest that does and Graphics says why. Started as x5desk --gpu \
+                     come up, X5Desk starts on the fastest that does and Graphics says why. Started as x5desk --gpu \
                      <name or number> it runs on that one for that start, or stops if it doesn't come up (x5desk --gpu \
-                     list lists them with what they decode and encode). x5desk mcp takes --gpu too. If the GPU x5desk \
-                     runs on stops answering (a driver reset, a timeout, a card that went away), x5desk has to close; \
+                     list lists them with what they decode and encode). x5desk mcp takes --gpu too. If the GPU X5Desk \
+                     runs on stops answering (a driver reset, a timeout, a card that went away), X5Desk has to close; \
                      at the next start it comes up on the other GPU and asks: keep using that one for now, always use \
-                     it, or try the lost one again (x5desk restarts on it). With only one GPU it starts on it again \
+                     it, or try the lost one again (X5Desk restarts on it). With only one GPU it starts on it again \
                      and Graphics says it was lost last time. Started with --gpu it asks nothing.",
                 ),
                 (
@@ -729,10 +729,10 @@ fn guide(p: Page) -> Guide {
                      player), as x5desk mcp enable sets it; a server running picks a change up within 2 s. Player lets \
                      agents open files in the Viewer, play, seek, turn the view and see its picture, only while this \
                      window is open (Help › Viewer › Agents); an older x5desk mcp does not know it (the card says so \
-                     while it is on). A tier a later x5desk wrote that this one does not know is named and left as it \
+                     while it is on). A tier a later X5Desk wrote that this one does not know is named and left as it \
                      is. While this window is open agents work through it; the line under the text says who hosts \
                      them, with Take over now while an agent's x5desk mcp finishes a job first and Retry after this \
-                     window could not host. Copy gives the command that adds x5desk to Claude Code.",
+                     window could not host. Copy gives the command that adds X5Desk to Claude Code.",
                 ),
                 #[cfg(not(target_os = "macos"))]
                 (
@@ -913,7 +913,7 @@ const FONTS: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 
-/// What x5desk.app carries besides (macOS): name, what it serves, licence, version, source and copyright; licence
+/// What X5Desk.app carries besides (macOS): name, what it serves, licence, version, source and copyright; licence
 /// text (packaging/macos/syphon.sh checks Syphon's against the source's; the plugin's is crate obs's own).
 #[cfg(target_os = "macos")]
 const LIBS: [(&str, &str, &str, &str, &str); 2] = [
@@ -928,10 +928,10 @@ const LIBS: [(&str, &str, &str, &str, &str); 2] = [
     ),
     (
         "x5desk-obs.plugin",
-        "the OBS source plugin, inside x5desk.app: Install in OBS copies it into OBS (obs)",
+        "the OBS source plugin, inside X5Desk.app: Install in OBS copies it into OBS (obs)",
         "GPL-2.0-or-later",
-        "built from this x5desk's source, crate crates/obs (with crate live's obs.rs, obs_mach.rs and obs_unix.rs), \
-         public at github.com/anlumo/x5desk; Copyright 2026 Andreas Monitzer",
+        "built from this X5Desk's source, crate crates/obs (with crate live's obs.rs, obs_mach.rs and obs_unix.rs), \
+         public at github.com/anlumo/X5Desk; Copyright 2026 Andreas Monitzer",
         include_str!("../../obs/LICENSE"),
     ),
 ];
@@ -964,6 +964,40 @@ pub struct Help {
     text: bool,
     /// test hook: About scrolled to the row opened
     go: bool,
+}
+
+/// The app's name as its logo (docs/logo/logo.py, the same measures) at text size `px`: the o is a small sphere, its
+/// equator solid, a meridian in three dashes a side.
+fn wordmark(ui: &mut Ui, px: f32) {
+    let f = semibold(px);
+    let [x, d] = ["X", "Desk"].map(|s| ui.painter().layout_no_wrap(s.into(), f.clone(), TEXT));
+    // the o's height in Inter and a bit over it, its side bearing, its overshoot under the baseline
+    let (r, side, under) = (0.334 * px, 0.045 * px, 0.011 * px);
+    let w = x.size().x + 2.0 * (r + side) + d.size().x;
+    let (rect, res) = ui.allocate_exact_size(vec2(w, x.size().y), Sense::hover());
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "X5Desk"));
+    let base = rect.top() + x.rows[0].pos.y + x.rows[0].glyphs[0].pos.y;
+    let c = pos2(rect.left() + x.size().x + side + r, base + under - r);
+    let p = ui.painter();
+    p.galley(rect.min, x, TEXT);
+    p.galley(pos2(c.x + r + side, rect.top()), d, TEXT);
+    let (outer, inner) = (0.2 * r, 0.1 * r);
+    let r = r - outer / 2.0;
+    p.circle_stroke(c, r, (outer, TEXT));
+    p.add(egui::epaint::EllipseShape::stroke(
+        c,
+        vec2(r, 0.38 * r),
+        (inner, TEXT),
+    ));
+    for half in [-90.0f32, 90.0] {
+        for (a, b) in [(35.0, 58.0), (81.0, 99.0), (122.0, 145.0)] {
+            let l = (0..=8).map(|i| {
+                let t = (half + a + (b - a) * i as f32 / 8.0).to_radians();
+                c + vec2(0.42 * r * t.cos(), r * t.sin())
+            });
+            p.add(egui::Shape::line(l.collect(), (inner, TEXT)));
+        }
+    }
 }
 
 impl Help {
@@ -1157,13 +1191,15 @@ impl Help {
         ui.spacing_mut().item_spacing.y = 12.0;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
+            wordmark(ui, 34.0);
+            ui.add_space(8.0);
             ui.label(RichText::new(t("About")).font(semibold(20.0)).color(TEXT));
             let s = guide(Page::About).0;
             ui.add(Label::new(RichText::new(t(s)).color(SECOND)).wrap());
         });
         let facts = [
             (
-                "x5desk",
+                "X5Desk",
                 tr!(
                     "{version}, license {id}",
                     version = env!("CARGO_PKG_VERSION"),
@@ -1657,7 +1693,7 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         assert_eq!(LIBS[0].2, "BSD-3-Clause AND BSD-2-Clause");
-        // the OBS plugin x5desk.app carries: built from crate obs (the column names the crate), the GPL, its full
+        // the OBS plugin X5Desk.app carries: built from crate obs (the column names the crate), the GPL, its full
         // text, where its source is
         #[cfg(target_os = "macos")]
         {
@@ -1665,7 +1701,7 @@ mod tests {
             assert_eq!((p.0, p.2), ("x5desk-obs.plugin", "GPL-2.0-or-later"));
             assert!(p.1.ends_with(" (obs)"), "{}", p.1);
             assert!(
-                p.3.contains("github.com/anlumo/x5desk") && p.3.contains("crates/obs"),
+                p.3.contains("github.com/anlumo/X5Desk") && p.3.contains("crates/obs"),
                 "{}",
                 p.3
             );
@@ -1681,13 +1717,13 @@ mod tests {
             .iter()
             .map(|p| p.1)
             .collect::<String>();
-        assert!(stream.contains("X5 Camera (x5desk)"));
+        assert!(stream.contains("X5 Camera (X5Desk)"));
         let mac = [
             "x5desk-obs.plugin",
             "Install in OBS",
             "on OBS's OpenGL or Metal renderer",
             "Syphon Client",
-            "[x5desk] view",
+            "[X5Desk] view",
             "Allow Transparency",
             "the PipeWire camera, which is Linux only",
         ];
@@ -1752,7 +1788,7 @@ mod tests {
 
     /// The menus' commands on Help's cards (`menu::help_rows`), for each OS: exactly the table's items whose key there
     /// has Cmd, Ctrl, Control or Alt, or is a function key, with its second keys (Shift alone, as Shift+←, is none of
-    /// them), on macOS AppKit's own items of the bar too (Hide, Hide Others, Minimize) and x5desk Help's row saying
+    /// them), on macOS AppKit's own items of the bar too (Hide, Hide Others, Minimize) and X5Desk Help's row saying
     /// what Cmd-? does there, elsewhere F10's row, which opens the logo's menu; no key of theirs on a card twice, nor
     /// on a card beside a row of its own (`KEYS`); Undo and Redo on the Edit card, the rest on the Keys page's Menu
     /// commands card.
@@ -1810,7 +1846,7 @@ mod tests {
                 ("F11", "F1")
             };
             assert_eq!(row("Enter Full Screen").keys, full);
-            assert_eq!(row(if mac { HELP_MAC } else { "x5desk Help" }).keys, help);
+            assert_eq!(row(if mac { HELP_MAC } else { "X5Desk Help" }).keys, help);
             let refresh = if mac { "Cmd+R" } else { "Ctrl+R, F5" };
             assert_eq!(row("Refresh").keys, refresh);
             // Find… on the Menu commands card
@@ -1831,7 +1867,7 @@ mod tests {
             // AppKit's rows on macOS alone (the bar's Hide, Hide Others, Minimize); no plain key (Delete, Space, ←,
             // Shift+←)
             let appkit = [
-                ("Hide x5desk", "Cmd+H"),
+                ("Hide X5Desk", "Cmd+H"),
                 ("Hide Others", "Option+Cmd+H"),
                 ("Minimize", "Cmd+M"),
             ];

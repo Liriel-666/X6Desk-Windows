@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  x5desk.app's Info.plist keys beyond the ones cargo-packager writes (identifier, name, versions, minimum macOS,
+  X5Desk.app's Info.plist keys beyond the ones cargo-packager writes (identifier, name, versions, minimum macOS,
   category: [package.metadata.packager] in ../Cargo.toml). It merges these over its own.
 
   The usage strings are what macOS shows when it asks for each permission. Run from a terminal, the app has the
@@ -13,7 +13,7 @@
   The documents are what the Library opens (finder.rs takes Finder's requests), by extension: Insta360's own formats
   have no type identifier on macOS, and the system's types for MP4 and JPEG take in more (public.mpeg-4 .m4v,
   public.jpeg .jpe) than the Library knows. Insta360's at the default rank, so the user picks which app opens them (Get
-  Info, Open with); MP4 and JPEG at Alternate: x5desk is offered for them, never made their default.
+  Info, Open with); MP4 and JPEG at Alternate: X5Desk is offered for them, never made their default.
 -->
 <plist version="1.0">
 <dict>
@@ -75,16 +75,16 @@
 		</dict>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>x5desk finds your Insta360 camera over Bluetooth, wakes it, pairs with it and sets up its Wi-Fi.</string>
+	<string>X5Desk finds your Insta360 camera over Bluetooth, wakes it, pairs with it and sets up its Wi-Fi.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>x5desk talks to your Insta360 camera over its Wi-Fi network and streams to RTMP servers on your local network.</string>
+	<string>X5Desk talks to your Insta360 camera over its Wi-Fi network and streams to RTMP servers on your local network.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>x5desk lists and imports the recordings on your camera's card when it is connected as a disk.</string>
+	<string>X5Desk lists and imports the recordings on your camera's card when it is connected as a disk.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>x5desk opens recordings, projects and music you keep in your Documents folder.</string>
+	<string>X5Desk opens recordings, projects and music you keep in your Documents folder.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>x5desk opens recordings you keep in your Downloads folder, and downloads from the camera there if you choose it.</string>
+	<string>X5Desk opens recordings you keep in your Downloads folder, and downloads from the camera there if you choose it.</string>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>x5desk opens recordings, projects and music you keep on your Desktop.</string>
+	<string>X5Desk opens recordings, projects and music you keep on your Desktop.</string>
 </dict>
 </plist>

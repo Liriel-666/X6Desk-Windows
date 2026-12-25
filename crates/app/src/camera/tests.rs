@@ -1142,7 +1142,7 @@ fn ui_sim() {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
-            .with_title("x5desk camera test"),
+            .with_title("X5Desk camera test"),
         // no vsync: with the display off, presenting waits on a vblank that comes about once a second
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             surface: eframe::egui_wgpu::SurfaceConfig {
@@ -1168,7 +1168,7 @@ fn ui_sim() {
         busy: false,
     };
     eframe::run_native(
-        "x5desk camera test",
+        "X5Desk camera test",
         opts,
         Box::new(move |_| Ok(Box::new(ui))),
     )

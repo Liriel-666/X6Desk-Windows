@@ -5,11 +5,11 @@
 //! client never sees, then tells the client `notifications/tools/list_changed` (when that host says it tells of
 //! changes: another host's tools may differ); 2026-07-28 clients send none. When the host goes, each request it had not
 //! answered gets an error (-32603, [`ENDED`]) and the front elects again: it binds the endpoint and hosts, or connects
-//! to whoever did; the switch goes to stderr. A host of its own that yielded to x5desk's window is shut down first, the
+//! to whoever did; the switch goes to stderr. A host of its own that yielded to X5Desk's window is shut down first, the
 //! GPU's idle memory freed once it elected again (on a thread of its own, not waited for); with a GPU device its
 //! backend keeps in the process ([`crate::render::Render::held`]) the front ends instead, for its process to start
 //! again ([`Elect::restarts`], `cli`), the client's handshake handed over ([`Front::handshake`], [`Front::resumed`]).
-//! x5desk's own methods (`x5desk/yield`) from its client it answers itself (-32601), so no agent asks a host to yield
+//! X5Desk's own methods (`x5desk/yield`) from its client it answers itself (-32601), so no agent asks a host to yield
 //! through it. At stdin's end the front sends nothing more (a host of this process stops its renders then, so a call
 //! waiting for one answers at once) and passes on what the host still answers, until every open request (not one the
 //! client cancelled: rmcp drops an answer not sent yet) has its answer, the link ends or [`DRAIN`] passes. A host also
@@ -167,7 +167,7 @@ pub(crate) trait Attach {
     /// The client's stdin ended: a host of this process stops its renders before the drain ([`Host::closing`]).
     fn closing(&self) {}
     /// The link to the host ended: whether the process starts itself again instead of electing (a host of its own
-    /// yielded to x5desk's window, shut down here, and its backend holds a GPU device only the process's end lets go
+    /// yielded to X5Desk's window, shut down here, and its backend holds a GPU device only the process's end lets go
     /// of: [`crate::render::Render::held`]).
     async fn again(&mut self) -> bool {
         false
@@ -393,7 +393,7 @@ impl<A: Attach> Front<A> {
         let v = serde_json::from_slice::<Value>(&l).ok();
         match v {
             Some(v) if v.is_object() => match msg(&v) {
-                // x5desk's own methods (the window's yield) are for a host's own connections, never a client's
+                // X5Desk's own methods (the window's yield) are for a host's own connections, never a client's
                 Msg::Request { id, method } if method.starts_with("x5desk/") => {
                     let e = json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": method } });
                     return out.send(line(&e)).map_err(|_| End::Client);
@@ -454,7 +454,7 @@ impl<A: Attach> Front<A> {
                 if let Some(e) = v.get("error") {
                     eprintln!("x5desk mcp: the new host refused the client's initialize: {e}");
                 }
-                // another host's tools may differ (its tiers, x5desk's window's): the client lists them again, if
+                // another host's tools may differ (its tiers, X5Desk's window's): the client lists them again, if
                 // the host says it tells of changes
                 if v.pointer("/result/capabilities/tools/listChanged") == Some(&json!(true)) {
                     let n =
@@ -488,7 +488,7 @@ pub(crate) struct Elect {
     opts: Opts,
     ep: Option<PathBuf>,
     hosting: Option<Hosting>,
-    /// its host yielded to x5desk's window: the GPU's idle memory to free after the election
+    /// its host yielded to X5Desk's window: the GPU's idle memory to free after the election
     gave: bool,
     /// a host of its own that yielded is shut down and not said yet ([`Elect::end`] says it)
     took: bool,
@@ -538,7 +538,7 @@ impl Elect {
         }
     }
 
-    /// Once a host of this process yielded to x5desk's window while its backend holds a GPU device, the front ends for
+    /// Once a host of this process yielded to X5Desk's window while its backend holds a GPU device, the front ends for
     /// the process to start itself again (`x5desk mcp`'s, which then proxies to the window) rather than elect: only
     /// the process's end lets go of that device (R1: hundreds of MB the window's GPU shares, for the agent's whole
     /// session). Without it the device stays and its idle memory is freed ([`Elect::trim`]).
@@ -556,7 +556,7 @@ impl Elect {
     }
 
     /// Stops accepting (the socket goes first, so a proxy's election finds it stale), then shuts the host down; one
-    /// that yielded to x5desk's window is kept to be said ([`Elect::end`]).
+    /// that yielded to X5Desk's window is kept to be said ([`Elect::end`]).
     async fn shut(&mut self) {
         if let Some(h) = self.hosting.take() {
             h.stop.cancel();
@@ -688,12 +688,12 @@ impl Attach for Elect {
         held
     }
 
-    /// [`Elect::shut`], then a yield to x5desk's window said: the GPU's idle memory freed once the election that
+    /// [`Elect::shut`], then a yield to X5Desk's window said: the GPU's idle memory freed once the election that
     /// follows is done ([`Elect::trim`]; this process proxies to the window then).
     async fn end(&mut self) {
         self.shut().await;
         if std::mem::take(&mut self.took) {
-            eprintln!("x5desk mcp: x5desk's window took over");
+            eprintln!("x5desk mcp: X5Desk's window took over");
             self.gave = true
         }
     }
@@ -1154,7 +1154,7 @@ mod tests {
         assert!(orx.try_recv().is_err(), "nothing more");
     }
 
-    /// x5desk's own methods from its client never reach the host: a request answered here (-32601), a notification
+    /// X5Desk's own methods from its client never reach the host: a request answered here (-32601), a notification
     /// dropped.
     #[tokio::test(flavor = "multi_thread")]
     async fn own_methods() {

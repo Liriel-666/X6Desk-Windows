@@ -898,7 +898,7 @@ impl Cam {
                     c
                 );
                 let tip = t(
-                    "x5desk sets the camera's clock and time zone to this computer's on every connect (Sync \
+                    "X5Desk sets the camera's clock and time zone to this computer's on every connect (Sync \
                              time, in the camera's details, sets it again); the X5 doesn't report its clock back (fw \
                              v1.13.21)",
                 );
@@ -1193,7 +1193,7 @@ impl Cam {
                             (
                                 "USB",
                                 "Plug the X5 in and choose Android App on its USB menu: settings, capture and the live \
-                                 preview. With Auto-connect on, x5desk connects by itself.",
+                                 preview. With Auto-connect on, X5Desk connects by itself.",
                             ),
                             (
                                 "Wi-Fi",

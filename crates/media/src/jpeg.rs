@@ -314,7 +314,7 @@ pub fn gpano(w: u32, h: u32) -> String {
 <GPano:FullPanoHeightPixels>{h}</GPano:FullPanoHeightPixels>\
 <GPano:CroppedAreaLeftPixels>0</GPano:CroppedAreaLeftPixels>\
 <GPano:CroppedAreaTopPixels>0</GPano:CroppedAreaTopPixels>\
-<GPano:StitchingSoftware>x5desk</GPano:StitchingSoftware>\
+<GPano:StitchingSoftware>X5Desk</GPano:StitchingSoftware>\
 </rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
     )
 }

@@ -425,9 +425,9 @@ fn content() {
                 "Camera",
                 "Stream",
                 "Help",
-                "About x5desk",
+                "About X5Desk",
                 "Settings…",
-                "Quit x5desk",
+                "Quit X5Desk",
             ];
             assert_eq!(heads, want, "{os:?}");
             for m in BAR.iter().filter(|m| m.id != "window") {
@@ -448,7 +448,7 @@ fn content() {
                     r.names(&["logo"]);
                     r.idle(0.1);
                 } else {
-                    let foot = ["About x5desk", "Settings…", "Quit x5desk"];
+                    let foot = ["About X5Desk", "Settings…", "Quit X5Desk"];
                     entries.extend(foot.map(|f| r.node(f).clone()));
                 }
                 let got: Vec<_> = (entries.iter())
@@ -1206,7 +1206,7 @@ fn away() {
         assert!(r.open(), "{on}");
         seen.push(on)
     }
-    assert!(seen.len() > 9 && seen.last().unwrap() == "Quit x5desk");
+    assert!(seen.len() > 9 && seen.last().unwrap() == "Quit X5Desk");
     assert_eq!(
         (r.open(), r.focused()),
         (false, Some(Id::unique("place"))),
@@ -1217,7 +1217,7 @@ fn away() {
     let mut r = Rig::new(Os::Linux, on(Tab::Editor));
     r.plain(K::F10);
     r.plain(K::ArrowUp);
-    assert_eq!(r.on(), Some("Quit x5desk"));
+    assert_eq!(r.on(), Some("Quit X5Desk"));
     r.pass(vec![down(K::Tab, Modifiers::NONE)]);
     assert_eq!(
         (r.open(), r.focused()),

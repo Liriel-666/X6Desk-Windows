@@ -1,4 +1,4 @@
-//! x5desk's window hosting agents end to end (unix): the real binary's window under the test hook with
+//! X5Desk's window hosting agents end to end (unix): the real binary's window under the test hook with
 //! `X5DESK_MCP_ENDPOINT` on a socket in a temp dir, its camera mcp's simulated X5 (`msim=<dir>`, one camera with the
 //! `x5desk mcp --sim` processes given `X5DESK_TEST=mcp-sim-dir=<dir>`: its `usb.lock`, its `camera.log`), its agents'
 //! files and tiers file in `agents=<dir>`, closed by the hook's `close=<file>`. Home, config, cache, data, runtime and
@@ -102,7 +102,7 @@
 //!   without asking and by no handler that shows the window (no handler's line; `on_exit`'s hand-back).
 //! - `quitmin` (macOS, S9's check by hand): the window minimised as by its yellow button (the hook's `minfile=`, which
 //!   egui does not hear of) while an agent's export runs; the Dock's Quit (`aequit=`) with another app in front
-//!   (`away`) and Cmd-Q (`askquit=`) with x5desk in front have their handler restore it and activate the app before
+//!   (`away`) and Cmd-Q (`askquit=`) with X5Desk in front have their handler restore it and activate the app before
 //!   it asks (`x5desk: finder: quit: …`), and a close the handler never saw (`askclose=`) is restored by the pass;
 //!   each question drawn and answered by its buttons (`press=`: `quit-cancel` twice, then `quit-now`).
 //! - `minidle` (macOS): minimised by `min=` (egui's own minimise) and restored as from the Dock (`minfile=`'s
@@ -111,7 +111,7 @@
 //! - `quithand` (macOS): the pass's own restore left out (the hook's `norestore`), the user's own export running and
 //!   no agent's job: the Dock's Quit on the window minimised with another app in front has its handler restore it
 //!   (`status` shown again) and activate the app (not reached where macOS's cooperative activation refuses the app's
-//!   own quit event on an unlocked screen: by hand the Dock's real Quit activated x5desk), and on the app hidden
+//!   own quit event on an unlocked screen: by hand the Dock's real Quit activated X5Desk), and on the app hidden
 //!   (Cmd-H) unhide it (the pass says the app shown; its activation alone unhides it too), each before the question,
 //!   which lists the user's export (`finder::ASKS`, the pass's word, which counts it).
 //! - `unsaved` (the menus' stage 1): a recording on the timeline (`clip=`) leaves the project with changes not saved: a
@@ -248,7 +248,7 @@
 //! - `player`: an agent's `open_file` keeps the window's place (on Settings: no `tab:` line), the Viewer says "Opened
 //!   by an agent" once shown (the rail's Library pressed, `press=rail-library`); `seek` and `view_frame` (JPEGs that
 //!   differ between two times and two `set_view`s, on synth300 patterned), `play`, `pause`; the user's own open
-//!   (`uopen=`) clears the label; the recents hold no agent's open; closed, a headless host answers "needs x5desk's
+//!   (`uopen=`) clears the label; the recents hold no agent's open; closed, a headless host answers "needs X5Desk's
 //!   window".
 //! - `playermin`: minimised (`min=`), `open_file` and `view_frame` work (the picture, turned by `set_view`) and the
 //!   window stays minimised; `play` refused.
@@ -1423,7 +1423,7 @@ mod unix {
         // the window's own connect, with the clock, before it served
         let c = a.ok("camera_status", json!({}));
         assert_eq!(c["connection"], "on", "{c}");
-        assert_eq!(c["session"], "x5desk's window's", "{c}");
+        assert_eq!(c["session"], "X5Desk's window's", "{c}");
         let wp = w.pid();
         assert!(
             until(5.0, || camlog(&d, wp, "clock") == 1),
@@ -1533,7 +1533,7 @@ mod unix {
         let v = a.ok("job_status", json!({ "job": j }));
         assert_eq!(
             (&v["state"], &v["note"]),
-            (&json!("cancelled"), &json!("x5desk's window closed")),
+            (&json!("cancelled"), &json!("X5Desk's window closed")),
             "{v}"
         );
         let part = PathBuf::from(format!("{}.part", v["path"].as_str().unwrap()));
@@ -1578,7 +1578,7 @@ mod unix {
         let e = a.stderr();
         let (went, took) = (
             e.find("; electing again"),
-            e.find("x5desk's window took over"),
+            e.find("X5Desk's window took over"),
         );
         assert!(went.is_some() && took.is_some() && went < took, "{e}");
         let wp = w.pid();
@@ -1603,7 +1603,7 @@ mod unix {
         let c = a.ok("camera_status", json!({}));
         assert_eq!(
             (&c["connection"], &c["session"]),
-            (&json!("on"), &json!("x5desk's window's")),
+            (&json!("on"), &json!("X5Desk's window's")),
             "{c}"
         );
         assert!(w.close().success(), "{}", w.out());
@@ -1701,7 +1701,7 @@ mod unix {
         assert!(until(10.0, || !e1.exists()), "no socket of the window's");
         let l = std::fs::read_to_string(wd.join("mcp.log")).unwrap();
         assert!(
-            l.contains("x5desk's window does not host: the camera is in use"),
+            l.contains("X5Desk's window does not host: the camera is in use"),
             "{l}"
         );
         assert!(camlog(&d, w.pid(), "in use") >= 1, "its connect refused");
@@ -1769,7 +1769,7 @@ mod unix {
             "{l}"
         );
         assert!(
-            l.contains("x5desk's window does not host: the camera is in use"),
+            l.contains("X5Desk's window does not host: the camera is in use"),
             "{l}"
         );
         assert!(w.alive());
@@ -1934,7 +1934,7 @@ mod unix {
             !l[at..].contains(" job_list {"),
             "a job_list after the switch: {l}"
         );
-        let started = l.matches(" started in x5desk's window").count();
+        let started = l.matches(" started in X5Desk's window").count();
         assert!(w.alive() && started == 1, "{started} starts: {}", w.out());
         assert!(w.close().success(), "{}", w.out());
         a.kind("headless", 20.0);
@@ -1992,7 +1992,7 @@ mod unix {
         let mut w2 = t.window_with("card2", &ep, &d2, &d2, ",settings=agents");
         line(
             &w2,
-            "Another x5desk window hosts agents; this one takes over once it closes",
+            "Another X5Desk window hosts agents; this one takes over once it closes",
         );
         assert!(w2.close().success(), "{}", w2.out());
         assert!(w.close().success(), "{}", w.out());
@@ -2036,13 +2036,13 @@ mod unix {
         let id = a.kind("window", 30.0)["host"]["id"].clone();
         let d2 = t.dir("d2");
         let mut w2 = t.window("second2", &ep, &d2, &d2);
-        let o = w2.said("x5desk: agents: x5desk's window already hosts", 60.0);
+        let o = w2.said("x5desk: agents: X5Desk's window already hosts", 60.0);
         let p2 = w2.pid();
         assert!(until(10.0, || camlog(&d2, p2, "clock") == 1), "{o}");
         assert_eq!(camlog(&d2, p2, "connected"), 1);
         let l = std::fs::read_to_string(d2.join("mcp.log")).unwrap_or_default();
         assert!(
-            l.contains("x5desk's window does not host: x5desk's window already hosts"),
+            l.contains("X5Desk's window does not host: X5Desk's window already hosts"),
             "{l}"
         );
         std::thread::sleep(Duration::from_secs(1));
@@ -2101,7 +2101,7 @@ mod unix {
             let r = a.ok("camera_release", json!({}));
             assert_eq!(r["connection"], "on", "{name}: {r}\n{}", w.out());
             assert_eq!(
-                r["note"], "x5desk's window still uses the camera; it stays connected",
+                r["note"], "X5Desk's window still uses the camera; it stays connected",
                 "{name}: {r}"
             );
             assert_eq!(a.ok("camera_status", json!({}))["connection"], "on");
@@ -2172,7 +2172,7 @@ mod unix {
         let held = v["waiting_for"].as_str().unwrap_or_default().to_string();
         println!("  held: {held}");
         assert!(
-            held.starts_with("x5desk's window is encoding: its user's export "),
+            held.starts_with("X5Desk's window is encoding: its user's export "),
             "{v}"
         );
         let mut n = 0;
@@ -2212,7 +2212,7 @@ mod unix {
         let mut a = t.mcp(&ep, &d, false);
         assert_eq!(tools(&mut a), Vec::<String>::new());
         let l = std::fs::read_to_string(d.join("mcp.log")).unwrap_or_default();
-        assert!(l.contains("started in x5desk's window"), "{l}");
+        assert!(l.contains("started in X5Desk's window"), "{l}");
         std::fs::write(d.join("mcp"), "tiers = read\n").unwrap();
         let mut v = vec![];
         assert!(
@@ -2249,8 +2249,8 @@ mod unix {
         let src = long(&d);
         let ep = t.sock("e1");
         let prefs = t.t.join("prefs");
-        std::fs::write(&prefs, "gpu=x5desk test GPU\n").unwrap();
-        let mark = "name=x5desk test GPU\nvendor=0\ndevice=0\ndriver=test\nat=0\nwhy=a test's\n";
+        std::fs::write(&prefs, "gpu=X5Desk test GPU\n").unwrap();
+        let mark = "name=X5Desk test GPU\nvendor=0\ndevice=0\ndriver=test\nat=0\nwhy=a test's\n";
         std::fs::write(t.t.join("gpu-lost"), mark).unwrap();
         // the alert is a modal state of the menus' until answered
         let more = format!(
@@ -2317,7 +2317,7 @@ mod unix {
         let v = a.ok("job_status", json!({ "job": j }));
         assert_eq!(
             (&v["state"], &v["note"]),
-            (&json!("cancelled"), &json!("x5desk's window closed")),
+            (&json!("cancelled"), &json!("X5Desk's window closed")),
             "{v}"
         );
         assert!(until(5.0, || gone(wk)), "the render worker went with it");
@@ -2360,7 +2360,7 @@ mod unix {
         let v = a.ok("job_status", json!({ "job": j }));
         assert_eq!(
             (&v["state"], &v["note"]),
-            (&json!("cancelled"), &json!("x5desk's window closed")),
+            (&json!("cancelled"), &json!("X5Desk's window closed")),
             "its hosting ended by the window's drop, not left: {v}"
         );
         assert!(until(5.0, || gone(wk)), "no render worker left");
@@ -2440,7 +2440,7 @@ mod unix {
         let t0 = Instant::now();
         a.kind("window", 60.0);
         let e = a.stderr();
-        assert!(e.contains("x5desk's window took over"), "{e}");
+        assert!(e.contains("X5Desk's window took over"), "{e}");
         assert!(
             e.contains("x5desk mcp: started again")
                 && e.contains(&format!("--allow-dir {}", more.display())),
@@ -2620,8 +2620,8 @@ mod unix {
     }
 
     /// What A's log says when the window waits for a busy host, and when that host lent it the camera.
-    const WAITS: &str = "x5desk's window waits to take over once this host's jobs end";
-    const LENDS: &str = "lent the camera to x5desk's window until it takes over";
+    const WAITS: &str = "X5Desk's window waits to take over once this host's jobs end";
+    const LENDS: &str = "lent the camera to X5Desk's window until it takes over";
 
     /// The design's switch test (§8, steps 1-3 and 5): headless A on the dir hosts a 2025-11-25 client, B proxies to
     /// it with a 2026-07-28 one; B's export runs on A's GPU and A downloads at a crawl (`mcp-sim-rate`) when the window
@@ -2748,7 +2748,7 @@ mod unix {
         whole(&r, &d.join("agent"));
         let l = log(&d);
         let at = l
-            .find(" started in x5desk's window")
+            .find(" started in X5Desk's window")
             .expect("the window's host");
         assert!(
             l[at..].contains(&format!("downloaded {}", d.join("agent").join(n).display())),
@@ -2758,7 +2758,7 @@ mod unix {
         // yield), the window's own connection after (not logged), the rows across the switch
         let (lent, gave) = (
             l.find(LENDS).unwrap(),
-            l.find("yields to x5desk's window").unwrap(),
+            l.find("yields to X5Desk's window").unwrap(),
         );
         let read: Vec<&str> = l[lent..gave]
             .lines()
@@ -2931,7 +2931,7 @@ mod unix {
         );
         let l = log(&d);
         assert!(
-            l.lines().any(|x| x.ends_with("yields to x5desk's window")),
+            l.lines().any(|x| x.ends_with("yields to X5Desk's window")),
             "{l}"
         );
         assert!(!l.contains(", which took over"), "not forced: {l}");
@@ -2973,7 +2973,7 @@ mod unix {
         a.kind("window", 30.0);
         println!("  taken over {} after the press", secs(t0));
         let gave =
-            "yields to x5desk's window, which took over: renders cancelled, its recording stopped";
+            "yields to X5Desk's window, which took over: renders cancelled, its recording stopped";
         assert!(log(&d).contains(gave), "{}", log(&d));
         let v = a.ok("job_status", json!({ "job": j }));
         assert_eq!(
@@ -3121,7 +3121,7 @@ mod unix {
         assert_eq!(unsafe { libc::kill(wp as i32, libc::SIGKILL) }, 0);
         w.wait(Duration::from_secs(5));
         let t0 = Instant::now();
-        let back = "x5desk's window no longer waits to take over: the camera is this host's again";
+        let back = "X5Desk's window no longer waits to take over: the camera is this host's again";
         assert!(until(30.0, || log(&d).contains(back)), "{}", log(&d));
         let took = t0.elapsed();
         println!("  the wait lapsed {} after the kill", secs(t0));
@@ -3186,7 +3186,7 @@ mod unix {
         a.kind("window", 30.0);
         let l = log(&d);
         assert!(l.contains(
-            "yields to x5desk's window, which took over: renders cancelled, its recording stopped"
+            "yields to X5Desk's window, which took over: renders cancelled, its recording stopped"
         ));
         let stop = "stopped the recording this host started: ";
         let clip = l
@@ -3368,7 +3368,7 @@ mod unix {
             match jd {
                 Some(_) => assert_eq!(
                     body[1..],
-                    ["Downloads continue when an agent next uses x5desk"],
+                    ["Downloads continue when an agent next uses X5Desk"],
                     "{o}"
                 ),
                 None => assert_eq!(body.len(), 1, "{o}"),
@@ -3397,7 +3397,7 @@ mod unix {
                     assert_eq!(asked(&w.out()).len(), 1, "{}", w.out());
                     a.kind("headless", 20.0);
                     let v = a.ok("job_status", json!({ "job": j }));
-                    assert_eq!(v["note"], "x5desk's window closed", "{v}");
+                    assert_eq!(v["note"], "X5Desk's window closed", "{v}");
                 }
                 "now" | "when-done+now" => {
                     let x = w.wait(END);
@@ -3413,7 +3413,7 @@ mod unix {
                     let v = a.ok("job_status", json!({ "job": j }));
                     assert_eq!(
                         (&v["state"], &v["note"]),
-                        (&json!("cancelled"), &json!("x5desk's window closed")),
+                        (&json!("cancelled"), &json!("X5Desk's window closed")),
                         "{v}"
                     );
                     let part = PathBuf::from(format!("{}.part", v["path"].as_str().unwrap()));
@@ -3449,7 +3449,7 @@ mod unix {
                     a.kind("headless", 20.0);
                     let v = a.ok("job_status", json!({ "job": j }));
                     assert_eq!(v["state"], "cancelled", "{v}");
-                    assert_ne!(v["note"], "x5desk's window closed", "{v}");
+                    assert_ne!(v["note"], "X5Desk's window closed", "{v}");
                 }
             }
             assert!(!w.out().contains("x5desk export:"), "{}", w.out());
@@ -3777,7 +3777,7 @@ mod unix {
 
     /// The window streams to RTMP (the hook's `rtmp=` on the file it shows, to a port nothing listens on here: its
     /// publisher keeps trying, so the stream runs) and holds an agent's export back meanwhile: the question says the
-    /// export waits for the stream, which ends with x5desk, and Quit when done waits for neither (the question is
+    /// export waits for the stream, which ends with X5Desk, and Quit when done waits for neither (the question is
     /// modal: nobody could stop the stream): the window closes by itself at once, the export settled as its close. The
     /// close waits for the Library to be idle (the user's `export=` gated by an `exportfile=` that never comes says
     /// so, and asks nothing): a close during the player's first RAFT stitch, burn tuning its kernels, would wait for
@@ -3818,7 +3818,7 @@ mod unix {
             a.ok("job_cancel", json!({ "job": j }));
             std::thread::sleep(Duration::from_millis(300));
         };
-        let held = "x5desk's window is encoding: its live stream (RTMP)";
+        let held = "X5Desk's window is encoding: its live stream (RTMP)";
         assert_eq!(v["waiting_for"], held, "{v}");
         let t0 = Instant::now();
         ask(&t);
@@ -3828,7 +3828,7 @@ mod unix {
         println!("  closed {} after the ask", secs(t0));
         // Go live is on: the outputs' line after the export's
         let line = format!(
-            "An agent's export {file}_pano57.mp4: waits for your RTMP stream, which ends with x5desk; Live outputs: \
+            "An agent's export {file}_pano57.mp4: waits for your RTMP stream, which ends with X5Desk; Live outputs: \
              they stop"
         );
         assert_eq!(asked(&o), [line], "{o}");
@@ -3845,7 +3845,7 @@ mod unix {
         let v = a.ok("job_status", json!({ "job": j }));
         assert_eq!(
             (&v["state"], &v["note"]),
-            (&json!("cancelled"), &json!("x5desk's window closed")),
+            (&json!("cancelled"), &json!("X5Desk's window closed")),
             "{v}"
         );
         assert!(a.close().success(), "{}", a.stderr());
@@ -3937,7 +3937,7 @@ mod unix {
         assert!(w.close().success(), "{}", w.out());
         a.kind("headless", 20.0);
         let v = a.ok("job_status", json!({ "job": j }));
-        assert_eq!(v["note"], "x5desk's window closed", "{v}");
+        assert_eq!(v["note"], "X5Desk's window closed", "{v}");
         assert!(a.close().success(), "{}", a.stderr());
     }
 
@@ -3992,7 +3992,7 @@ mod unix {
         a.kind("headless", 20.0);
         let v = a.ok("job_status", json!({ "job": j }));
         assert_eq!(v["state"], "cancelled", "{v}");
-        assert_ne!(v["note"], "x5desk's window closed", "{v}");
+        assert_ne!(v["note"], "X5Desk's window closed", "{v}");
         assert!(a.close().success(), "{}", a.stderr());
     }
 
@@ -4146,7 +4146,7 @@ mod unix {
             "no handler at the logout: {o}"
         );
         assert!(
-            o.contains("x5desk: quit: the session ends (rlgo): x5desk quits without asking"),
+            o.contains("x5desk: quit: the session ends (rlgo): X5Desk quits without asking"),
             "{o}"
         );
         assert_eq!(asked(&o).len(), asks, "no question at the logout: {o}");
@@ -4157,7 +4157,7 @@ mod unix {
         assert!(x.success(), "{x:?}:\n{o}");
         a.kind("headless", 20.0);
         let v = a.ok("job_status", json!({ "job": j }));
-        assert_eq!(v["note"], "x5desk's window closed", "{v}");
+        assert_eq!(v["note"], "X5Desk's window closed", "{v}");
         assert!(a.close().success(), "{}", a.stderr());
     }
 
@@ -4171,7 +4171,7 @@ mod unix {
     /// its own buttons (`press=`). The pass's half is checked on its own (`askclose=`); the handler's here by its
     /// line, by its effects in `quithand`. The Dock's Quit (a plain kAEQuitApplication, the window's own by
     /// `aequit=`) with another app in front (`away`, seen by the pass first)
-    /// and the app menu's Quit (Cmd-Q, `askquit=`) with x5desk in front have their handler restore the window and
+    /// and the app menu's Quit (Cmd-Q, `askquit=`) with X5Desk in front have their handler restore the window and
     /// activate the app at once, work being unfinished (`x5desk: finder: quit: unhidden false, restored 1, …`, before
     /// the question's lines); a close the handler never saw (`askclose=`, the inbox's close alone) is restored by the
     /// pass, which asks AppKit whether the window is minimised (the window focused once it shows, which only that
@@ -4179,7 +4179,7 @@ mod unix {
     /// the Dock's Quit the app is active again; then Quit now: the window closes, the export settled as its close, the
     /// endpoint handed back. Before, the pass held the close up but never restored the window (S9's check by hand:
     /// nothing happened until the user did). A locked screen or a sleeping display keeps the app from becoming active
-    /// (x5desk in front for Cmd-Q, active again after the Dock's Quit): those two are then "not reached" ([`reached`]),
+    /// (X5Desk in front for Cmd-Q, active again after the Dock's Quit): those two are then "not reached" ([`reached`]),
     /// the rest still checked.
     #[cfg(target_os = "macos")]
     fn quit_min() {
@@ -4245,8 +4245,8 @@ mod unix {
                         w.out()
                     );
                 }
-                // x5desk in front as Cmd-Q comes: not so on a screen that shows nothing (not reached, the round runs)
-                "menu" => reached(front, &format!("{quit}: x5desk in front: {l:?}"), &w),
+                // X5Desk in front as Cmd-Q comes: not so on a screen that shows nothing (not reached, the round runs)
+                "menu" => reached(front, &format!("{quit}: X5Desk in front: {l:?}"), &w),
                 _ => {}
             }
             assert!(
@@ -4321,7 +4321,7 @@ mod unix {
         );
         a.kind("headless", 20.0);
         let v = a.ok("job_status", json!({ "job": j }));
-        assert_eq!(v["note"], "x5desk's window closed", "{v}");
+        assert_eq!(v["note"], "X5Desk's window closed", "{v}");
         assert!(a.close().success(), "{}", a.stderr());
     }
 
@@ -4420,7 +4420,7 @@ mod unix {
     /// question listing the export, `status` shown again (the handler's `deminiaturize:` alone), the app active again
     /// (its activation alone; not reached on a screen that shows nothing, [`reached`], nor where macOS's cooperative
     /// activation refuses the app's own quit event on an unlocked screen, [`reached_or`]: by hand on 2026-12-14 the
-    /// Dock's real Quit activated x5desk); Cancel. Then the Dock's Quit on the app hidden as by Cmd-H (`hide=`):
+    /// Dock's real Quit activated X5Desk); Cancel. Then the Dock's Quit on the app hidden as by Cmd-H (`hide=`):
     /// `unhidden true, restored 0, …`, the question, the pass saying the app shown (the handler's unhide, or its
     /// activation, which unhides a hidden app too, also on a locked screen where it stays inactive); Quit now: the
     /// window closes, the export cancelled (nothing in its folder), the endpoint handed back.
@@ -4491,7 +4491,7 @@ mod unix {
         );
         // the hook's Quit is the app's own Apple event (`aequit=`), and macOS's cooperative activation refuses an app
         // that activates itself while another is in front on an unlocked screen; the Dock's real Quit (unsaved project,
-        // window minimised, another app in front) restored the window, activated x5desk and asked, by hand on
+        // window minimised, another app in front) restored the window, activated X5Desk and asked, by hand on
         // 2026-12-14: not reached then, with why
         let ok = until(10.0, || w.out()[at..].contains(app[1]));
         let why = "activation refused (the quit event is the app's own, `aequit=`: macOS's cooperative activation)";
@@ -4722,7 +4722,7 @@ mod unix {
 
         // Save on a titled project (saved with the clip, opened with a second one) from another place: the Edit place
         // shown again, the file written, the close going on, nothing running
-        let p = t.t.join("p.x5edit");
+        let p = t.t.join("p.xoedit");
         let clips = |p: &Path| {
             (std::fs::read_to_string(p).unwrap())
                 .matches("{\"file\": ")
@@ -4809,7 +4809,7 @@ mod unix {
         assert!(w.close().success(), "{}", w.out());
         a.kind("headless", 20.0);
         let v = a.ok("job_status", json!({ "job": j }));
-        assert_eq!(v["note"], "x5desk's window closed", "{v}");
+        assert_eq!(v["note"], "X5Desk's window closed", "{v}");
         assert!(a.close().success(), "{}", a.stderr());
         println!("  the quit question after Don't Save");
 
@@ -4841,7 +4841,7 @@ mod unix {
         drop(w);
         a.kind("headless", 20.0);
         let v = a.ok("job_status", json!({ "job": j }));
-        assert_eq!(v["note"], "x5desk's window closed", "{v}");
+        assert_eq!(v["note"], "X5Desk's window closed", "{v}");
         assert!(a.close().success(), "{}", a.stderr());
         println!("  a change under the quit question, then Quit now");
 
@@ -5078,7 +5078,7 @@ mod unix {
         assert!(!o.contains("x5desk: unsaved: asked"), "no question: {o}");
         assert!(!o.contains("x5desk: finder: quit: "), "no handler: {o}");
         assert!(
-            o.contains("x5desk: quit: the session ends (rlgo): x5desk quits without asking"),
+            o.contains("x5desk: quit: the session ends (rlgo): X5Desk quits without asking"),
             "{o}"
         );
         println!("  macOS: the handler for the project alone; the session's end");
@@ -5094,7 +5094,7 @@ mod unix {
         let more = format!(
             ",norestore,clip={},esave={},min=3,pedit={},minfile={},aequit={}{}",
             rec.display(),
-            t.t.join("unsaved-p.x5edit").display(),
+            t.t.join("unsaved-p.xoedit").display(),
             pedit.display(),
             min.display(),
             ev.display(),
@@ -5164,7 +5164,7 @@ mod unix {
         let more = format!(
             ",clip={},esave={},askclose={},pedit={}{}",
             rec.display(),
-            t.t.join(format!("{name}.x5edit")).display(),
+            t.t.join(format!("{name}.xoedit")).display(),
             t.t.join("ask").display(),
             t.t.join("pedit").display(),
             presses(t)
@@ -5947,7 +5947,7 @@ mod unix {
     /// (the dump's `open <menu>`): those keys shown with their masks, no mismatch, and closed (`close <menu>`): keyless
     /// again; the Edit responder in its slot (winit's view's next responder, the window its own), and taken out (the
     /// dump's `unchain`) back after the next pass (`rechain`); the logo the picture it is on macOS, no button
-    /// (`press=logo` finds none) and no popup of the menus under it; and no defaults file of x5desk's in the home's
+    /// (`press=logo` finds none) and no popup of the menus under it; and no defaults file of X5Desk's in the home's
     /// Preferences afterwards (the registration domain only).
     #[cfg(target_os = "macos")]
     fn menu_bar() {
@@ -6003,8 +6003,8 @@ mod unix {
         let quit = app.last().copied().unwrap_or_default();
         assert!(
             quit.starts_with(
-                "x5desk: menu: app.quit | want \"Quit x5desk\" terminate: \"q\" 0x100000"
-            ) && got(quit).starts_with("\"Quit x5desk\" quit: \"q\" 0x100000 on "),
+                "x5desk: menu: app.quit | want \"Quit X5Desk\" terminate: \"q\" 0x100000"
+            ) && got(quit).starts_with("\"Quit X5Desk\" quit: \"q\" 0x100000 on "),
             "{quit}"
         );
         let quits = (lines.iter()).filter(|l| {
@@ -6127,7 +6127,7 @@ mod unix {
         unpressed(&t, &w, "logo");
         unpressed(&t, &w, "menu-file");
         assert!(w.close().success(), "{}", w.out());
-        // nothing of x5desk's in the defaults: the extras' keys are registered, never written
+        // nothing of X5Desk's in the defaults: the extras' keys are registered, never written
         let prefs = t.t.join("home").join("Library").join("Preferences");
         let mine: Vec<_> = (std::fs::read_dir(&prefs).into_iter().flatten().flatten())
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -6143,7 +6143,7 @@ mod unix {
 
     /// macOS's bar, the places and sizes (`keys=` as real presses, `menu=` as clicks): from Settings, Cmd-1 to Cmd-5
     /// and Cmd-, each run their item once and show their place (they show something: no key window needed); then the
-    /// same items, and x5desk Help, by `menu=`; About's item shows Help's About page, Keyboard Shortcuts its Keys page.
+    /// same items, and X5Desk Help, by `menu=`; About's item shows Help's About page, Keyboard Shortcuts its Keys page.
     /// (Cmd-? is a by-hand check: on a US layout the system's Show Help menu takes it.) The window key (else not
     /// reached): Cmd-+, the hidden Cmd-=, Cmd-− and Cmd-0 size the interface, 1.1, 1.2, 1.1, 1.0, each once (egui's own
     /// zoom keys off); a US layout's Shift-Cmd-0 matches no item and runs nothing (egui's then; German and Swedish
@@ -6459,7 +6459,7 @@ mod unix {
         let d = t.d.clone();
         let rec = short(&d);
         let ep = t.sock("e1");
-        let p = t.t.join("p.x5edit");
+        let p = t.t.join("p.xoedit");
         let more = format!(
             ",clip={},at=1,sel=0,esave={},keys={},menu={},menudump={}",
             rec.display(),
@@ -8028,7 +8028,7 @@ mod unix {
     /// `set_view` its picture shifted a quarter of its width (an equirect, not a flat view stretched); `play` and
     /// `pause` play and stop it (its time on); the user's own open of synth72 (the hook's `uopen=`) replaces it, the
     /// label gone (`library: agent: none`), `status` shows that file, not an agent's; at the end the recents hold the
-    /// user's open only. Closed, a headless host answers the player tools "needs x5desk's window".
+    /// user's open only. Closed, a headless host answers the player tools "needs X5Desk's window".
     fn player() {
         let t = Tmp::new("player");
         let d = t.d.clone();
@@ -8152,9 +8152,9 @@ mod unix {
         // a headless host: the player tools need the window
         a.kind("headless", 20.0);
         let e = error(&a.call("open_file", json!({ "path": src })));
-        assert!(e.contains("needs x5desk's window"), "{e}");
+        assert!(e.contains("needs X5Desk's window"), "{e}");
         let e = error(&a.call("view_frame", json!({})));
-        assert!(e.contains("needs x5desk's window"), "{e}");
+        assert!(e.contains("needs X5Desk's window"), "{e}");
         assert!(a.close().success(), "{}", a.stderr());
     }
 
@@ -8195,7 +8195,7 @@ mod unix {
         println!("  turned while minimised: {d1:.1} apart");
         assert!(d1 > 10.0, "another view, another picture: {d1}");
         let e = error(&a.call("play", json!({})));
-        assert!(e.starts_with("x5desk's window is not on screen"), "{e}");
+        assert!(e.starts_with("X5Desk's window is not on screen"), "{e}");
         assert_eq!(a.ok("status", json!({}))["player"]["window_shown"], false);
         let o = w.out();
         assert!(
@@ -8256,7 +8256,7 @@ mod unix {
             st["player"]["shows"].is_null()
         });
         assert!(none, "the photo: {st}");
-        let nothing = "x5desk's Viewer shows no X5 recording: open_file opens one";
+        let nothing = "X5Desk's Viewer shows no X5 recording: open_file opens one";
         assert_eq!(error(&a.call("seek", json!({ "time_s": 1 }))), nothing);
         assert_eq!(
             error(&a.call("set_view", json!({ "yaw_deg": 10 }))),
@@ -8302,11 +8302,11 @@ mod unix {
         let e = error(&a.call("open_file", json!({ "path": other })));
         assert_eq!(
             e,
-            "x5desk's window is streaming this player; stop the output first (RTMP)"
+            "X5Desk's window is streaming this player; stop the output first (RTMP)"
         );
         let e = error(&a.call("seek", json!({ "time_s": 1 })));
         assert!(
-            e.starts_with("x5desk's window is streaming this player"),
+            e.starts_with("X5Desk's window is streaming this player"),
             "{e}"
         );
         let (v, _, _) = frame(&mut a);

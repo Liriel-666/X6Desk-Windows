@@ -1,6 +1,6 @@
 //! The capture tools (the camera tier) and the camera's file writes (favourites; deletes, the delete tier). Each
 //! checks what it can before anything goes to the camera, against the capture worker's state of the camera's session:
-//! the mode and setting `/CONF` lists, the values it allows now, whether the camera captures, and whether x5desk ran
+//! the mode and setting `/CONF` lists, the values it allows now, whether the camera captures, and whether X5Desk ran
 //! it on an X5 (`cam::conf`'s lists, 360, a sub-mode the protocol knows; else only with the `untested` tier). The
 //! camera-writing tools take turns ([`Shared::act`]); a capture command goes as asked (numbered, with the camera as
 //! it was checked: mode, lens, sub-mode, which the worker holds it to) and its own outcome comes back. Deletes and
@@ -103,7 +103,7 @@ pub(super) struct FavArgs {
 pub(super) struct DeleteArgs {
     /// item keys from album_list
     keys: Vec<String>,
-    /// delete only the items whose every file x5desk downloaded here and still has at its size; the others are kept
+    /// delete only the items whose every file X5Desk downloaded here and still has at its size; the others are kept
     /// and named (default false)
     downloaded_only: Option<bool>,
 }
@@ -170,7 +170,7 @@ fn trusted(st: &St) -> bool {
     st.both && conf::known(&st.o) && st.mode.as_ref().is_some_and(listed)
 }
 
-/// The current mode's settings x5desk can show: key, slot and label of those in `conf::KEYS` the mode has.
+/// The current mode's settings X5Desk can show: key, slot and label of those in `conf::KEYS` the mode has.
 fn keys(md: &conf::Mode) -> impl Iterator<Item = (&conf::Key, conf::Slot, &'static str)> {
     md.keys.iter().filter_map(|k| {
         let (_, sl, l) = conf::KEYS.iter().find(|x| x.0 == k.name)?;
@@ -219,7 +219,7 @@ impl Conn {
         if self.sh().ending() {
             return Err(SHUTTING.into());
         }
-        // lent to x5desk's window meanwhile (a call that waited for its turn)
+        // lent to X5Desk's window meanwhile (a call that waited for its turn)
         if self.sh().leased().is_some_and(|l| l.lent) {
             return Err(LENT.into());
         }
@@ -244,11 +244,11 @@ impl Conn {
         let all = self.host.tiers();
         match all.has(Tier::Untested) {
             true => format!(
-                "{what} has not been run on an X5 by x5desk's tests: it needs the untested tier, which this client's \
+                "{what} has not been run on an X5 by X5Desk's tests: it needs the untested tier, which this client's \
                  --tiers leaves out"
             ),
             false => format!(
-                "{what} has not been run on an X5 by x5desk's tests, so agents may not use it. The user allows \
+                "{what} has not been run on an X5 by X5Desk's tests, so agents may not use it. The user allows \
                  untested modes and settings with `x5desk mcp enable --tiers {all},untested`"
             ),
         }
@@ -498,7 +498,7 @@ impl Conn {
         }
         if conf::shot(&m) == Shot::None {
             return Err(format!(
-                "{m} is a live mode: x5desk's Live screen streams it; agents cannot use it yet"
+                "{m} is a live mode: X5Desk's Live screen streams it; agents cannot use it yet"
             ));
         }
         {
@@ -517,7 +517,7 @@ impl Conn {
             return Err(self.untested(format!("switching to {m} ({})", conf::label(&m))));
         }
         if conf::sub(&m).is_none() {
-            return Err(format!("{m}: x5desk does not know how to switch to it"));
+            return Err(format!("{m}: X5Desk does not know how to switch to it"));
         }
         let o = self
             .asked("capture_mode", Cap::Mode(m.clone()), Seen::of(&st), WRITE)
@@ -551,7 +551,7 @@ impl Conn {
         let Some((_, sl, l)) = keys(md).find(|x| x.0.name == k) else {
             let have: Vec<&str> = keys(md).map(|x| x.0.name.as_str()).collect();
             return Err(match md.keys.iter().any(|x| x.name == k) {
-                true => format!("{k}: x5desk does not know how to write it"),
+                true => format!("{k}: X5Desk does not know how to write it"),
                 false => format!(
                     "{m} has no setting {k:?}; its settings: {}",
                     have.join(", ")
@@ -604,9 +604,9 @@ impl Conn {
         if !(trusted(&st) && CHECKED.contains(&(m.as_str(), k))) && !self.untested_ok() {
             return Err(self.untested(format!("writing {k} ({l}) in {m}")));
         }
-        let fm = conf::func(&m).ok_or_else(|| format!("{m}: x5desk cannot write its settings"))?;
+        let fm = conf::func(&m).ok_or_else(|| format!("{m}: X5Desk cannot write its settings"))?;
         if conf::write(sl, &v, &st.po, fm, conf::photo(&m)).is_none() {
-            return Err(format!("{k} = {v}: x5desk cannot write it"));
+            return Err(format!("{k} = {v}: X5Desk cannot write it"));
         }
         let o = self
             .asked(
@@ -671,7 +671,7 @@ impl Conn {
         if !(trusted(&st) && SHOT.contains(&m.as_str())) && !self.untested_ok() {
             return Err(self.untested(format!("the shutter of {m} ({})", conf::label(&m))));
         }
-        // an agent's photo from here, its self-timer too, until its shutter's outcome (x5desk's window says so)
+        // an agent's photo from here, its self-timer too, until its shutter's outcome (X5Desk's window says so)
         let p = Photo::on(sh);
         // the X5 leaves the self-timer to the app
         let t = match a.self_timer.unwrap_or(true) {
@@ -868,7 +868,7 @@ impl Conn {
         }
         let a = sh.act.lock().await;
         self.free()?;
-        // x5desk's window waits for this host's jobs: none begins meanwhile
+        // X5Desk's window waits for this host's jobs: none begins meanwhile
         if sh.leased().is_some() {
             return Err(LEASED.into());
         }
@@ -1249,7 +1249,7 @@ impl Conn {
         };
         if !wbusy.is_empty() {
             return Err(format!(
-                "{wbusy:?}: x5desk's window is downloading these (its user's downloads): delete them once they are \
+                "{wbusy:?}: X5Desk's window is downloading these (its user's downloads): delete them once they are \
                  done there; nothing deleted"
             ));
         }

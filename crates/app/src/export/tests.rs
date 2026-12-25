@@ -1058,6 +1058,8 @@ fn estimate_audio() {
 /// without it.
 #[test]
 fn estimate_quad() {
+    // before the files: `photo` and `faces` remove the tests' folder while they hold the GPU
+    let (_l, g, cx) = gpu();
     let (quad, two) = (fixture("quad.insv"), fixture("two.insv"));
     let hz = [500.0, 700.0, 900.0, 1100.0];
     for (p, hz) in [(&quad, &hz[..]), (&two, &hz[..2])] {
@@ -1090,7 +1092,6 @@ fn estimate_quad() {
     assert_eq!(on(&[&two, &quad]), abr);
     let own = on(&[&two]).unwrap();
     assert!((own - t).abs() < 1.0 && Some(own) != abr, "{own} {t}");
-    let (_l, g, cx) = gpu();
     let mut e = Exp::new(&g, &cx, &egui::Context::default(), None, false);
     for (p, want) in [(&quad, abr), (&two, Some(t))] {
         e.open(Spec::of(p).unwrap());

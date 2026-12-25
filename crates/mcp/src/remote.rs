@@ -1,4 +1,4 @@
-//! [`Remote`] (unix): the render backend of a host of x5desk's window, every [`Render`] call handed as one request
+//! [`Remote`] (unix): the render backend of a host of X5Desk's window, every [`Render`] call handed as one request
 //! line to a helper child, `x5desk mcp render-worker` (`worker`: M3's engine in a process of its own, so a GPU fault in
 //! agents' work never touches the window's GPU or ends the window). The child starts at the first call that needs it
 //! (`check`, `start`, `submit`); `probe`, `wedge` and `trim` go only to a child that runs, `catalog` is the one the
@@ -8,7 +8,7 @@
 //! a mirror the child's state lines update; its cancel is a line. The child writes the `.part` the host reserved: it
 //! opens it again by its path and checks its identity.
 //!
-//! The child ends: a run it had that was not finished reads `Failed("x5desk's GPU worker for agents ended (<signal or
+//! The child ends: a run it had that was not finished reads `Failed("X5Desk's GPU worker for agents ended (<signal or
 //! exit code>)")` (one already cancelled `Cancelled`), a call waiting for it fails likewise, and the next call that
 //! needs a child starts another on M3's restart schedule ([`RETRY`]): at once after a child that worked (it answered a
 //! call, and the GPU's start if one was asked), else after 60 s, then every 10 min while children keep ending so. Its
@@ -77,7 +77,7 @@ const HELD: usize = 64;
 const REAP: Duration = Duration::from_secs(2);
 
 /// What a call that needs a child gets after [`Remote::end`] (until [`Remote::reopen`]).
-pub const ENDED: &str = "x5desk's GPU worker for agents ended with its host";
+pub const ENDED: &str = "X5Desk's GPU worker for agents ended with its host";
 
 // every child of the window's starts so (crate `child`), the worker too: it keeps what the process inherited (an
 // AppImage runtime's keepalive pipe and mount dir: a worker that outlives a crashed window keeps the mount), nothing
@@ -111,7 +111,7 @@ pub(crate) fn no_forks() -> std::sync::RwLockWriteGuard<'static, ()> {
 
 /// What a run of a child that ended reads, and a call waiting for it: why.
 pub fn ended(why: &str) -> String {
-    format!("x5desk's GPU worker for agents ended ({why})")
+    format!("X5Desk's GPU worker for agents ended ({why})")
 }
 
 /// What a run of a child whose device was lost reads (the host's own words for a lost device).
@@ -419,7 +419,7 @@ impl Remote {
         let mut p = match self::spawn(stdio_only(&mut c)) {
             Ok(p) => p,
             Err(e) => {
-                let why = format!("x5desk's GPU worker for agents did not start: {e}");
+                let why = format!("X5Desk's GPU worker for agents did not start: {e}");
                 step(&mut s, false, &why);
                 return Err(Fail::Said(why));
             }
@@ -465,7 +465,7 @@ impl Remote {
             let _ = p.kill();
             let _ = p.wait();
             return Err(Fail::Said(format!(
-                "x5desk's GPU worker for agents: no thread for its pipes: {e}"
+                "X5Desk's GPU worker for agents: no thread for its pipes: {e}"
             )));
         }
         let (me, k2) = (Arc::downgrade(&self.me), k.clone());
@@ -482,7 +482,7 @@ impl Remote {
         drop(s);
         let pid = k.pid;
         self.me.say(format!(
-            "x5desk's GPU worker for agents started (pid {pid})"
+            "X5Desk's GPU worker for agents started (pid {pid})"
         ));
         Ok(Some(k))
     }
@@ -656,7 +656,7 @@ fn retire(me: &Me, k: &Arc<Kid>, why: Retire) {
             l.get_or_insert_with(|| w.clone());
             fresh.then(|| {
                 format!(
-                    "x5desk's GPU worker for agents lost its device ({w}): it ends, the next GPU call starts \
+                    "X5Desk's GPU worker for agents lost its device ({w}): it ends, the next GPU call starts \
                      another"
                 )
             })
@@ -664,7 +664,7 @@ fn retire(me: &Me, k: &Arc<Kid>, why: Retire) {
         Retire::Wedged(v) => first.then(|| {
             let n: Vec<&str> = v.iter().map(|l| l.name()).collect();
             format!(
-                "x5desk's GPU worker for agents has a stuck lane ({}): it ends once its other renders did, the next \
+                "X5Desk's GPU worker for agents has a stuck lane ({}): it ends once its other renders did, the next \
                  GPU call starts another",
                 n.join(", ")
             )
@@ -727,7 +727,7 @@ fn start_args(cubecl: &Option<PathBuf>, child: bool) -> Value {
 
 /// `v` as a request's argument (a path that is not UTF-8 in it: refused, never a panic).
 fn arg(v: impl serde::Serialize) -> Result<Value, String> {
-    serde_json::to_value(v).map_err(|e| format!("x5desk's GPU worker for agents: the request: {e}"))
+    serde_json::to_value(v).map_err(|e| format!("X5Desk's GPU worker for agents: the request: {e}"))
 }
 
 /// Child stdin `i`'s writer: the lines in the order they came, so no caller waits on the pipe; closed once the
@@ -757,13 +757,13 @@ fn read(me: Weak<Me>, k: Arc<Kid>, out: Option<std::process::ChildStdout>) {
                 Ok(v @ Value::Object(_)) => v,
                 // not the protocol's (a test harness's line): said, not taken
                 _ => {
-                    me.say(format!("x5desk's GPU worker on stdout: {l:.300}"));
+                    me.say(format!("X5Desk's GPU worker on stdout: {l:.300}"));
                     continue;
                 }
             };
             if v["v"] != V {
                 let why = format!(
-                    "x5desk's GPU worker for agents speaks version {} of its protocol, this x5desk {V}",
+                    "X5Desk's GPU worker for agents speaks version {} of its protocol, this X5Desk {V}",
                     v["v"]
                 );
                 me.say(why.clone());
@@ -875,7 +875,7 @@ fn line(me: &Me, k: &Arc<Kid>, v: Value) {
                 Ok(x.clone())
             }
             (_, Some(e)) => Err(Fail::Said(e.into())),
-            _ => Err(Fail::Said(format!("x5desk's GPU worker's answer: {v}"))),
+            _ => Err(Fail::Said(format!("X5Desk's GPU worker's answer: {v}"))),
         };
         let tx = k.pending.lock().unwrap().remove(&id);
         if let Some(tx) = tx {
@@ -885,7 +885,7 @@ fn line(me: &Me, k: &Arc<Kid>, v: Value) {
     } else if let (Some(id), Some(st)) = (v["run"].as_u64(), v.get("st")) {
         let st: RunSt = match serde_json::from_value(st.clone()) {
             Ok(s) => s,
-            Err(e) => RunSt::Failed(format!("x5desk's GPU worker's run state: {e}")),
+            Err(e) => RunSt::Failed(format!("X5Desk's GPU worker's run state: {e}")),
         };
         let last = fin(&st);
         {
@@ -918,14 +918,14 @@ fn line(me: &Me, k: &Arc<Kid>, v: Value) {
                     *me.gpu.lock().unwrap() = Some((g, Instant::now()))
                 }
             }
-            Err(e) => me.say(format!("x5desk's GPU worker's GPU state: {e}")),
+            Err(e) => me.say(format!("X5Desk's GPU worker's GPU state: {e}")),
         }
     } else if let Some(l) = v["log"].as_str() {
         me.say(l.into())
     } else if v.get("bye").is_some() {
         k.idle.store(true, Relaxed)
     } else {
-        me.say(format!("x5desk's GPU worker said {v:.300}"))
+        me.say(format!("X5Desk's GPU worker said {v:.300}"))
     }
 }
 
@@ -991,13 +991,13 @@ fn over(me: Weak<Me>, k: &Arc<Kid>, why: String) {
         let more = k.err.lock().unwrap().1;
         if more > 0 {
             me.say(format!(
-                "x5desk's GPU worker for agents: {more} bytes more of its stderr left out"
+                "X5Desk's GPU worker for agents: {more} bytes more of its stderr left out"
             ))
         }
         let n = runs.iter().filter(|m| !m.cut.load(Relaxed)).count();
         match (idle, told, retired && n == 0) {
             (true, _, _) => me.say(
-                "x5desk's GPU worker for agents ended, idle (the next GPU call starts it again)"
+                "X5Desk's GPU worker for agents ended, idle (the next GPU call starts it again)"
                     .into(),
             ),
             (_, true, _) => {}
@@ -1041,7 +1041,7 @@ impl Render for Remote {
 
     fn check(&self, r: &Req) -> Result<Plan, String> {
         let v = self.call("check", json!({ "req": arg(r)? }), None)?;
-        serde_json::from_value(v).map_err(|e| format!("x5desk's GPU worker's plan: {e}"))
+        serde_json::from_value(v).map_err(|e| format!("X5Desk's GPU worker's plan: {e}"))
     }
 
     fn start(&self, s: &Start) -> Result<GpuInfo, String> {
@@ -1063,7 +1063,7 @@ impl Render for Remote {
                 Ok(v) => {
                     k.started.store(true, Relaxed);
                     return serde_json::from_value(v)
-                        .map_err(|e| format!("x5desk's GPU worker's GPU info: {e}"));
+                        .map_err(|e| format!("X5Desk's GPU worker's GPU info: {e}"));
                 }
             }
         }
@@ -1105,7 +1105,7 @@ impl Render for Remote {
     fn selftest(&self, _: &[Adapter], _: &dyn Fn(&Adapter)) -> Result<GpuInfo, (u8, String)> {
         Err((
             1,
-            "x5desk's GPU worker for agents runs its self-test in a gpu-check child of its own"
+            "X5Desk's GPU worker for agents runs its self-test in a gpu-check child of its own"
                 .into(),
         ))
     }

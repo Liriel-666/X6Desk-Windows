@@ -1,4 +1,4 @@
-# x5desk in British English (en-GB): each entry is a text of the app as it is written in US English, after "<", and
+# X5Desk in British English (en-GB): each entry is a text of the app as it is written in US English, after "<", and
 # then the same text in this language, after ">". The app shows a text with no entry as it is.
 #
 # - A long text may go on several lines: each next line starts with "<" or ">" again, and they join with one space.
@@ -330,8 +330,8 @@
 > Nothing is running any more.
 
 # app/settings
-< Modes, settings and shutters x5desk has not run on an X5, and favorites
-> Modes, settings and shutters x5desk has not run on an X5, and favourites
+< Modes, settings and shutters X5Desk has not run on an X5, and favorites
+> Modes, settings and shutters X5Desk has not run on an X5, and favourites
 
 # cam/camera
 < connection canceled

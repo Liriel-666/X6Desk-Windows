@@ -1,4 +1,4 @@
-# x5desk
+# X5Desk
 
 Desktop app for the Insta360 X5: player, camera control, live output, export. Linux (Wayland, RADV) first; macOS (Metal, VideoToolbox) as well.
 The plan with decisions, measurements and milestones (`PLAN.md`, cited by milestone and section) is not part of this
@@ -44,7 +44,7 @@ code uses them.
 - On macOS the Syphon tests (crate live's `syphon`, the app's `syphon`, `syphon_bg` and `tests/syphon.rs`) need
   `target/syphon/Syphon.framework` (`packaging/macos/syphon.sh`) and fail without it, naming the script: never a skip.
 - On macOS no test serves the OBS source's default Mach name `io.github.anlumo.x5desk.obs`: Mach names are per login
-  session (`gui/<uid>`), not per HOME, so a scratch home keeps no test from the user's x5desk or OBS. Tests serve
+  session (`gui/<uid>`), not per HOME, so a scratch home keeps no test from the user's X5Desk or OBS. Tests serve
   `io.github.anlumo.x5desk.test.<what>.<pid>`; a hook run serves `io.github.anlumo.x5desk.test.hook.<pid>` unless
   `obsaddr=` names another (`live::obs_sock`).
 - The OBS e2e (crate obs's `tests/e2e.rs`) starts OBS only with `X5_OBS`. On macOS OBS.app runs on a throwaway home in
@@ -72,7 +72,7 @@ code uses them.
 |---|---|
 | `video` | `Gpu` (one Vulkan device via wgpu-hal with decode and encode queues; macOS: the Metal device; `Gpu::trim`: an idle host's parked decoder memory freed, macOS the texture cache flushed; on the adapter `PICK` names, `--gpu`'s, matched by `pick`, else wgpu's high-performance one; `Gpu::first`: that adapter, else (no `--gpu`) the next in wgpu's rank whose device opens and passes the caller's check, `passed_over` saying why the ones before failed; `FAIL`: the test hook's failed first adapter; `gpus`: `--gpu list`'s text), H.265 / H.264 parsers, Vulkan Video (macOS: VideoToolbox, `mac/`) decode and encode, NV12 / P010 pictures for wgpu (`Ring::planes`); `Decoder::failed`, the pictures concealed (macOS) or a driver left unfinished despite redos (Linux), `Decoder::redone`, the redos, both summed over the device's decoders in `Gpu::checks` (Linux); `check`, a host's GPU self-test: an exact decode of hand-made H.264 High I_PCM pictures (`pcm`), the X5's H.265 at its size from the driver's caps without a session (`h265`), the decode and encode caps per profile, H.265 Main, Main 10, H.264 High (`caps`), one 640 × 360 picture through an encoder (`encode`), and its test streams (`sets`, `flat`, `skip`, `broken`; the bit writer gains `se`, `align`) |
 | `media` | MP4 demux and mux (`sv3d` / `st3d`; `Mux::new` writes into a file made elsewhere, emptied first, `Mux::finish_with` asks a stop before each 4 MiB chunk of the faststart shift, `Mp4::from_file` reads an open file), output files beside their name (`part`: `<p>.part` made `O_CREAT\|O_EXCL`, never through a link, read + write, 0o666 under the umask, known by its identity from then on, `Id`: dev, inode, birth time, inode and birth alone when dev differs, Windows the volume serial and file index; `publish` never replaces: Linux `renameat2(RENAME_NOREPLACE)`, macOS `renamex_np(RENAME_EXCL)`, Windows `MoveFileExW` without replacing, where the file system lacks it a hard link and an unlink, without hard links a look and a rename, said once per volume; `settle`, the one cleanup by identity: dst, then the `.part`, then dst again; `finish`, a job's end: the stop checked last, the `.part` still the open file as it is now, the publish, every error removing it only if it is that file; `free`: nothing at a name or its `.part`, a dangling link included; `avail`: free space and volume; `fat`: FAT or exFAT, whose inode numbers may change across mounts, on macOS as a file is written), an RGBA area downscaler (`scale`: an agent's still preview), `.insv` / `.insp` trailer (calibration, gyro, exposure, highlight marks, the audio mode #61: 10 for 360° audio), AAC decode (symphonia; `audio::Aac` takes AAC-LC of channel configurations 1–7, by a track (`Aac::of`) or an ASC alone (`Aac::new`: the live outputs): 1 and 2 on symphonia's decoder alone, 3–7 through `aacsplit`, which parses each access unit's elements (SCE, CPE, LFE, matched to the configuration by position and channel count, an LFE for an SCE alike; FIL and DSE skipped, a PCE or CCE refused) and decodes each on a stock decoder of one or two channels, the planes in ffmpeg's order: for configuration 4, the X5's 360° audio, CPE.L (W), CPE.R, SCE 0, SCE 1; every consumer builds its decoder with these two (the player, music import, the editor's preview and waveforms, the export's mixdown, Auto edit's loudness, the live outputs) and hears it through `Aac::stereo`; under M/S on every band, ms_mask_present 2, intensity bands keep their sign, as ISO/IEC 14496-3 has it and FAAD2 and FDK AAC decode it, where FFmpeg's decoder inverts them all: FFmpeg's encoder writes that mode with intensity bands in stereo under `-aac_ms 1`, never above three channels), what a track's channels are (`foa`: `Layout`, from the AAC channel configuration and the track's `SA3D` box, `mp4::Track::sa3d`, kept out of the codec: mono, stereo, loudspeakers, first-order ambisonics: the X5's 360° audio, configuration 4, W first, its dipoles' convention unconfirmed (`foa::X5`), or first-order AmbiX in configuration 4 by its `SA3D` box (`foa::AMBIX`), any other box W alone on more than two channels, from the channel its map gives W; a box on one or two channels, or a malformed one, ignored; `Foa` layouts compare by which static, not by value; `foa::kind` says it in a word, `foa::check` logs once per file a trailer's audio mode that the track does not bear out), any track on two channels (`Aac::stereo`: one channel on both sides, stereo as decoded, loudspeakers by ITU-R BS.775, `foa::bs775`, as music import mixes them, first-order ambisonics as W on both sides, by the static's `w`, 1.0 for the X5 until it is measured; a layout set by hand that does not fit the channels: the first two; `Aac::decode` keeps the planes) and AAC-LC encode (`aacenc`), editor mixer with ducking and limiter (`mix`), music import (`music`) and its beats (`beat`: spectral-flux onset envelope, tempo, Ellis's dynamic-programming beat tracker, no model), resampler, RNNoise denoise, wind filter (`wind`: a low cut and gust bands taken down to their floor, STFT 1920 / 480, both sides with one gain, `DELAY` 1440, subtracting what it removes), audio output and master clock (cpal; `audio::Player::open_on` plays on a picked device, `audio::device(id)` resolves the settings' device id by exact match: it lists the devices, so resolve when the choice changes, never per open; macOS: the app's settings look a gone or missing picked device up again on the opening thread), `audio::Conv` to a stream's format (`Conv::on`: macOS the device's own rate and up to 2 channels, else the source's; the clock counts source frames), MJPEG decode, baseline JPEG encode (`jpeg`), UVC capture of the X5's Webcam Mode. Feature `synth`: AAC tracks of tones for the tests of the crates above (`synth::aac`, `m4a`), 360° audio joined from the encoder's mono and stereo ones |
-| `proto` | Protobuf messages for the camera (prost, compiled with protox from `proto/`), package `cam`, only what x5desk sends or reads: `session` (authorization, phone, errors), `settings` (`Settings` by `Setting` number, `ReadSettings` / `WriteSettings`), `params` (per-mode `Params` by `Param` number under a `Profile`, `ReadParams` / `WriteParams`; enum values spell the `/CONF` strings), `capture` (`TakePhoto`, `StartRecording`, `StartLapse`, `Mark`, `StartPreview`, `CaptureState`), `files` (`ListFiles`, `ListEntries`, `Metadata`, `ReadExtra`, favourites), `notes` (notifications) |
+| `proto` | Protobuf messages for the camera (prost, compiled with protox from `proto/`), package `cam`, only what X5Desk sends or reads: `session` (authorization, phone, errors), `settings` (`Settings` by `Setting` number, `ReadSettings` / `WriteSettings`), `params` (per-mode `Params` by `Param` number under a `Profile`, `ReadParams` / `WriteParams`; enum values spell the `/CONF` strings), `capture` (`TakePhoto`, `StartRecording`, `StartLapse`, `Mark`, `StartPreview`, `CaptureState`), `files` (`ListFiles`, `ListEntries`, `Metadata`, `ReadExtra`, favourites), `notes` (notifications) |
 | `link` | Camera link: packet framing, session, requests, notifications, HTTP tunnel with several connections, downloads (each connection writes its range at its offset of `<dst>.part`; on FAT and exFAT, which hold no holes and zero-fill up to an out-of-order write, one connection writes in order; Windows marks the file sparse first); USB (nusb), Wi-Fi (TCP); BLE lives in `ble`. The I/O thread (`io`) frames packets only through `framing::Framing`, which the link picks (`Link::framing`): the X5's packets after a sync marker, a request in fragments, or UCD2 envelopes (`ucd2`: the X6 over USB; no sync marker, a CRC, one host counter for every packet that skips 0, request ids from a random start); the USB tunnel's packets (`Link::http_*`) are still the X5's alone. Connections start as `link::Opening` (dropping it cancels the sync); `Error::Silent` after 30 s without a sync answer; a session that ends on a transport error, or whose close of a connection fails, sends nothing more (no closes, no last request): a camera that stopped taking data is lost after the one packet's timeout (5 s over USB) instead of one more per open connection; `Camera::set_time` sends its two WRITE_SETTINGS at once and returns both pending answers; `scan` / `watch` report `Plug::Disk` for an Insta360 product string under vendor 070a (the X5 in U-disk mode, or the first seconds of app mode) and `Plug::X6` for an X6 in app mode (`2e1a:0002` with the product string `Insta360 X6`), which the camera worker never connects: `x6::Session` (`x5desk --x6-status`) reads its status, read-only; feature `sim`: a simulated camera (a handler status 0 leaves the request unanswered; `Sim::stall`: it answers nothing more and each packet out fails as a USB OUT transfer it does not take; `Sim::pause`: its file server sends nothing for a while) |
 | `stitch` | Dual fisheye → equirect / perspective on the shared device from NV12 / P010 textures: template seam, RAFT flow, colour matching, stabilisation rotation; burn's attachment per device (`attach`) and its cache dir (`cache`: a slot of the process's own, else memory only) |
 | `stab` | Stabilisation maths: trailer gyro / accelerometer → per-frame orientation, smoothing, horizon and direction lock, the forward view (`fwd`: the direction of travel from the feature motion the gyro leaves, its focus of expansion fitted per pair of frames; `Lock::Forward` follows it, smoothed, and keeps the horizon lock's heading, turned by the last offset, below walking pace), rolling-shutter terms |
@@ -83,9 +83,9 @@ code uses them.
 | `ble` | Camera BLE: scan, wake, pairing, Wi-Fi credentials (btleplug). The X5's wake-up brings up its radios and session, never its screen. Feature `sim`: `Ble::sim`, a simulated adapter and camera on the real session code ; macOS: `Error::Off` / `Error::Denied` and `Event::Adapter` (Bluetooth off, not allowed, back) |
 | `live` | FLV and RTMP client, OBS frame protocol (Linux: Unix socket + DMA-BUF fds; macOS: Mach ports + IOSurfaces, `iosurf`), DMA-BUF export, PipeWire camera node (the export and the node Linux only, the OBS protocol Linux and macOS: elsewhere `stub.rs` keeps their API and refuses to start); macOS: Syphon servers for OBS's Syphon Client source (`syphon`: Syphon.framework opened at run time, macOS below) |
 | `obs` | OBS source plugin (`cdylib`, Linux and macOS; macOS the bundle `x5desk-obs.plugin`, below) that imports our frames |
-| `cam` | The app's camera code without its UI, so the app and a headless host run the same session code: the camera worker (`camera`: session, clock, album and thumbnails, download queue, commands, mounted cards; at its end a running download, a card import too, goes back to the queue stopped, `dl::Queue::quit`, one whose cancel it had yet to see paused, and kept so whatever ends its transfer; the queue file leaves out an entry its lines cannot hold: a line break in a URI or path, a tab in a URI, a path that is no UTF-8) and the capture worker (`capture`: mode, settings and shutter from `/CONF`; a command sent as `Cmd::Ask` gets its outcome, `capture::Out`, in the report after it under the caller's number, kept across sessions, refused unless the camera is as the caller checked it: mode, lens block, a sub-mode the protocol knows, `capture::Seen`; a start whose capture state cannot be read first, or that the camera answers with an error, sent or began nothing, `Out::No`, a failure after it went out may have begun, `Out::Failed`; `St::vals` names the mode whose values the last load read, and a setting is written, a photo taken, only with them, read once more first when a load failed; the 10 s status poll reads the capture state too, and loads again while a load failed, at most once a minute; a `/CONF` that did not parse is not fetched again in the session; a reload the session's close cuts short notes nothing), with `album` (an AEB shot's brackets one item: listing metadata group kind 4, one identify, one directory, in bracket order, the first bracket's key, metadata and thumbnail, `Item::brackets`; `Up::Album` says when its listing began), `dl`, `disk`, `conf`, `work` (a recording's files), `dirs` (config, cache and video folders; on Windows the profile's), `awake` (App Nap's `hold`; `keep`, for an agent's renders: an activity of its own that keeps idle system sleep off too; both nothing elsewhere), `mono`. The workers guard what any host sends: no delete while the camera records or captures (`Info::busy`, and the capture status read before the delete), a setting only to a value `/CONF` allows now (`St::allowed`), no mode or setting change while the camera captures (its capture state read first), no exposure write without the camera's exposure values (a default one would reset the program and shutter), no start of a recording or timelapse at 5 % battery or less unless charging (`camera::empty`), an explicit `Start` / `Stop` (the camera's capture state read first, nothing sent when it already is so); a connect sets the camera clock only when asked to (`Cmd::Connect { clock }`, the app's own always; its retries and its reconnects after a lost link, by the 2 s timer or the camera back on the bus, the same). The camera's listing leaves out files whose names are no safe file names (`album::safe`: a separator, `:`, `..`, a control character, a trailing dot or space, a Windows device name), in a note, so no host joins them to a folder. Outside Linux and macOS: no card found (a card source given still lists, its URIs `/`-separated); Windows: the IANA zone from its calendar (WinRT, `iana-time-zone`), the offsets, so the favourite timestamp and the local time, from its zone rules (`GetTimeZoneInformation`; the date from them by `camera::stamp`); no zone found: the camera clock never set (said once). `conf` also holds what ran on an X5 (360, fw v1.13.21): the settings `CHECKED`, the mode switches `SWITCHED`, the shutters `SHOT`; `conf::known`: sub-mode values the protocol knows (one it does not reads as VIDEO_NORMAL or PHOTO_SINGLE); `conf::show`: a value as people read it. Another host on the same workers (M4: an agents' host in the window) takes copies of every report (`camera::Cmd::Tee`, the current `Info` and the last album first; `capture::Cmd::Tee`, the next report first; one whose receiver went is dropped; a report is copied only to tees there are, the camera worker keeping its last album for a later one), runs its own download queue beside the app's (`camera::Cmd::Lane`: one camera transfer at a time across both, the app's queue first: the lane's end is collected before the app's turn, so a download of the app's waiting goes before the lane's next; the holds and the worker's end cover it; its finished files go to the tees only; let go of, its running download goes back to it stopped, its end waited for up to 2 s, the queue saved, then acked), asks deletes and favourite flags by number (`camera::Cmd::Ask`: no note, the outcome in `Up::Acted`, by URI: done, failed and why, left and why it stopped; a stopped delete's files answered in its last round count as done, not looked up again; one beside a lane refused when it starts if the app's queue has one of its files queued, running or paused), sees what of the app's own runs that a Disconnect would cut off (`Info::acting`: a connect of the app's, which sets the clock, from its opening until the clock sync is answered; Sync time; the app's delete), defers its plug-in connect while x5desk's window takes the agents' endpoint over (`Tap::defer`, set before the worker hears the bus: a camera plugged in for the app meanwhile is connected once it is cleared, its clock set, as the plug would have, unless a connect of the window's was opening at the plug or began since: it stands for the plug's), says when its last connect's claim was another process's (`Info::held`, `link::Error::in_use`: nusb's busy claim, macOS `kIOReturnExclusiveAccess`, Linux `EBUSY`; a simulated camera's `ResourceBusy`; never retried), follows the session without reloading it (`capture::Cmd::Follow`, a no-op for the worker's session or an older one; `Cmd::Cam` always reloads) and reads the app's queue through `dl::Ro`. A delete runs in passes, one request each (batches of 200 URIs, an asked delete's beside a lane of 10, 150 ms apart, one by one after a refused batch; up to five rounds, each ending in a fresh listing, a pass of its own), the worker's commands, events, thumbnails and both queues handled between them (a relist the camera's notifications ask for waits for its end); camera changes sent meanwhile wait for its end; a Disconnect, the worker's end, a lost link, the camera's shutdown or a recording begun stops it after the pass running (the app's note: `delete: stopped after k of n files: why`, after the note of what stopped it, so the Camera pane shows it; a stop that ends the session refuses the camera changes still waiting, not connected, just before that note, which counts the app's, although they were sent before what stopped it); a delete's first request goes only after the commands already waiting, so a Disconnect sent while another delete ran stops one that waited behind it before it sends anything. Feature `sim`: a simulated X5 with a fake card for the tests above it, capture on request (`sim::capture`: a `/CONF` of tested and untested modes and settings, sub-modes as raw values, params per profile, photos (AEB in PHOTO_SINGLE's params: an `.insp` and a `.dng` a bracket, the answer naming the last) and clips added with their notifications; CAPTURE_STATUS answers the capture time since a start, `Card::cap_at`; each stopped capture's time kept, `Card::clips`). No egui, wgpu or video |
-| `mcp` | x5desk as an MCP server (rmcp 3.8, stdio framing; clients on 2025-11-25 and 2026-07-28). `host`: the headless host, cam's camera worker following USB but never connecting on its own or setting the camera clock, its capture worker kept on the same session (a thread of its own, recording every asked command's outcome by number; a report of the connection come or gone moves the state's session on at once, so a gone session's capture state is never read as the camera's, while that session's late reports still end a recording this host started), the download queue, the jobs and the render jobs (kept in `<config>/x5desk` for the next host, see Agents), cards watched, a pump thread turning the worker's reports into the state the tools wait on, a poller following this host's renders (their records, the watchdog, a suspect GPU's probe, the idle trim, idle sleep kept off); the camera is released after 5 min without a call (not while a call runs, a download runs or can start: a card import whose card went does not count, a delete runs, or the camera captures; renders don't hold it) and by `Host::shutdown`, which first cancels this host's renders (waited for up to `RENDERS`, 8 s, then settled by identity) and stops a recording this host started; a stopped download keeps its `.part`, which downloading the item again resumes, in a later host too. One `Host` per process, one rmcp service per connection over it (`Host::serve` on any reader and writer, narrowed by that client's own `--tiers` if any). `Host::attach` (M4, `Kind::Window`) runs a host over x5desk's window's own camera and capture workers instead (Hosted by the window, below). `server`: the tools, a table by tier (`read`, `local`, `camera`, `delete`, `player`; `untested` has none, it widens `camera`) that `tools/list` and `tools/call` both filter by the enabled tiers, the GPU tools only with a backend (`server::listed`), the capture tools and the camera's file writes in `server::capture`, the GPU tools and the render jobs in `server::render`, the player tools in `server::player` (Player tools, below); results are JSON built field by field (never the access point's password or the Wi-Fi client id), thumbnails JPEG; a Wi-Fi connect goes only to a private or link-local address. `config`: the tiers in `<config>/x5desk/mcp` (0600; a host skips a tier name it does not know, a later x5desk's, with a warning, as the window's Settings card does, which keeps the name in the line, `Watch::unknown`), `--tiers` only narrowing, re-read every 2 s, a change sent as `tools/list_changed` (2026-07-28: on `subscriptions/listen`); its writers (`enable`, `disable`, a host keeping its Wi-Fi id) take turns under an `flock` on `mcp.lock` (0600), each through a temp name of its own. `job`: downloads and renders followed by `<host id>-<n>` handles, of the host that made the job, numbered over both kinds (`Jobs::which`; downloads kept with the queue as a JSON object a line, so they work in later hosts; one that ended and is not kept, an ended host's or one this host pruned, says so); jobs of one item share a file's download while it waits or runs; one that stopped, failed, or finished and went is the job's alone that starts it again (the older jobs show it as it was then); a cancel stops only the job's own downloads that no other uncancelled job shares, and downloading an item again resumes its stopped files under their names, the finished ones kept. The jobs are locked before the queue. `paths`: writes only into `<videos>/x5desk/agent` (subfolders without `..`, `:` or control characters, made only where no link leads out of it: the part that exists is checked first; names in use, a dangling link too, or being written numbered alike per item, camera names checked again), reads only of X5 files under the canonicalised read roots (the agent folder, the app's `dest=` and `<videos>/x5desk` looked up at each use, cards, `--allow-dir`s), a path outside them answered alike whether it exists or not; on Windows paths shown without `\\?\`. `scrub`: every line written to a client and to the log with each secret, raw and JSON-escaped, masked (none under 4 bytes); a client's line stays JSON, only its strings and keys masked (a result's text, JSON in a string, as JSON too), numbers as they are, one that does not parse masked as bytes. `log`: `<cache>/x5desk/mcp.log`, a line per call, 1 MB then `.1`; the newest 20 calls' lines, scrubbed as written, kept in memory too (`Log::calls`). `sim`: `--sim`, cam's simulated X5 (an access-point password the host learns only from it, and a marker it knows from its start, both looked for by the scrub tests) and a fake card in temp dirs, or in one dir several processes share (`X5DESK_TEST=mcp-sim-dir=<dir>`, the window's `msim=<dir>`): one camera, a session holding `<dir>/usb.lock` (a connect while another holds it refused as a claim another process holds, "in use"), what it did a line each in `<dir>/camera.log` (`<pid> connected`, `<pid> in use`, `<pid> clock`, `<pid> get <uri> <range start>`) for the process tests, and one fake card (`sim::Opts::share`: what sessions change on it, files captured or deleted with their bytes, favourites, capture state and when its capture began, modes and settings, file numbers, the clock, kept in `<dir>/album.json` and `<dir>/album/`, read at each connect once the session holds `usb.lock` and written after each request that changed it, so only the session's holder writes; a file whose bytes do not read at a connect is said and left as it is, listed on and never removed by that process; what tests set on the card and what it counts stay each process's). `render`: the seam to the GPU, plain data (`Render`, `Run`, `Catalog`, `Plan`, `GpuInfo`, `Found`; `Backend`, which the app hands `mcp::main`: no GPU dependency here, no GPU tools without one). `player`: the seam to x5desk's window's Viewer (`Player`, `St`, `Open`, `Look`, `Aim`, `Frame`, `Error`), which the window hands its host (`Attach::player`). `renders`: the render records in `mcp-renders`, their crash cleanup by identity. The process side (Agents, below): `cli` (`x5desk mcp …`, its `gpu-check` child), `out` (the stdout guard), `endpoint` (the per-user socket or pipe, the election, `take`: x5desk's window taking it over), `front` (stdio's lines to the host of this process or another's, the handshake replayed and `tools/list_changed` after it, re-election, `--tiers` for its own client only, `x5desk/*` answered itself, its own host told of stdin's end first, `Host::closing`, the answers passed on after it; after its host yielded to the window with a GPU device held, the process started again, Takeover). `window` (unix): `Hosting`, x5desk's window's takeover and hosting, its camera's connect, the split endpoint, and what the window's Activity, Camera place and Settings read of it (Agents, Takeover, The window hosts, What the window shows). `remote` (unix): `Remote`, the render backend of the window's host over its helper child `x5desk mcp render-worker`, whose request loop is `worker` (Agents, Render worker) |
-| `child` | Child processes' hygiene: `stdio_only` (also the method `Only::stdio_only`) marks every descriptor above stdio close-on-exec between the fork and the exec (Linux `close_range(CLOSE_RANGE_CLOEXEC)`, else `fcntl` up to the highest open plus 1024), but for what the process inherited at its start (`inherit`: an AppImage runtime's keepalive pipe and mount dir, each kept while it is still the same file); not unix, nothing. Every child the app, mcp, export and live start goes through it (the window's: the render worker, `gpu-check`, `open` / `xdg-open` / `explorer`, `plutil`, `ditto`, `lsappinfo`, `pgrep`, the restart's exec; the tests' ffmpeg, ffprobe, `lsof`, `ps`, x5desk), so a socket or pipe another thread makes just then (macOS marks std's close-on-exec only after `socket()` / `pipe()`) goes with none past its exec (`tests::other_thread`); the descriptors a pre-exec hook registered after it sets up are the hook's. mcp's `exec_again` marks its own (`cli::closing`); build scripts are left alone |
+| `cam` | The app's camera code without its UI, so the app and a headless host run the same session code: the camera worker (`camera`: session, clock, album and thumbnails, download queue, commands, mounted cards; at its end a running download, a card import too, goes back to the queue stopped, `dl::Queue::quit`, one whose cancel it had yet to see paused, and kept so whatever ends its transfer; the queue file leaves out an entry its lines cannot hold: a line break in a URI or path, a tab in a URI, a path that is no UTF-8) and the capture worker (`capture`: mode, settings and shutter from `/CONF`; a command sent as `Cmd::Ask` gets its outcome, `capture::Out`, in the report after it under the caller's number, kept across sessions, refused unless the camera is as the caller checked it: mode, lens block, a sub-mode the protocol knows, `capture::Seen`; a start whose capture state cannot be read first, or that the camera answers with an error, sent or began nothing, `Out::No`, a failure after it went out may have begun, `Out::Failed`; `St::vals` names the mode whose values the last load read, and a setting is written, a photo taken, only with them, read once more first when a load failed; the 10 s status poll reads the capture state too, and loads again while a load failed, at most once a minute; a `/CONF` that did not parse is not fetched again in the session; a reload the session's close cuts short notes nothing), with `album` (an AEB shot's brackets one item: listing metadata group kind 4, one identify, one directory, in bracket order, the first bracket's key, metadata and thumbnail, `Item::brackets`; `Up::Album` says when its listing began), `dl`, `disk`, `conf`, `work` (a recording's files), `dirs` (config, cache and video folders; on Windows the profile's), `awake` (App Nap's `hold`; `keep`, for an agent's renders: an activity of its own that keeps idle system sleep off too; both nothing elsewhere), `mono`. The workers guard what any host sends: no delete while the camera records or captures (`Info::busy`, and the capture status read before the delete), a setting only to a value `/CONF` allows now (`St::allowed`), no mode or setting change while the camera captures (its capture state read first), no exposure write without the camera's exposure values (a default one would reset the program and shutter), no start of a recording or timelapse at 5 % battery or less unless charging (`camera::empty`), an explicit `Start` / `Stop` (the camera's capture state read first, nothing sent when it already is so); a connect sets the camera clock only when asked to (`Cmd::Connect { clock }`, the app's own always; its retries and its reconnects after a lost link, by the 2 s timer or the camera back on the bus, the same). The camera's listing leaves out files whose names are no safe file names (`album::safe`: a separator, `:`, `..`, a control character, a trailing dot or space, a Windows device name), in a note, so no host joins them to a folder. Outside Linux and macOS: no card found (a card source given still lists, its URIs `/`-separated); Windows: the IANA zone from its calendar (WinRT, `iana-time-zone`), the offsets, so the favourite timestamp and the local time, from its zone rules (`GetTimeZoneInformation`; the date from them by `camera::stamp`); no zone found: the camera clock never set (said once). `conf` also holds what ran on an X5 (360, fw v1.13.21): the settings `CHECKED`, the mode switches `SWITCHED`, the shutters `SHOT`; `conf::known`: sub-mode values the protocol knows (one it does not reads as VIDEO_NORMAL or PHOTO_SINGLE); `conf::show`: a value as people read it. Another host on the same workers (M4: an agents' host in the window) takes copies of every report (`camera::Cmd::Tee`, the current `Info` and the last album first; `capture::Cmd::Tee`, the next report first; one whose receiver went is dropped; a report is copied only to tees there are, the camera worker keeping its last album for a later one), runs its own download queue beside the app's (`camera::Cmd::Lane`: one camera transfer at a time across both, the app's queue first: the lane's end is collected before the app's turn, so a download of the app's waiting goes before the lane's next; the holds and the worker's end cover it; its finished files go to the tees only; let go of, its running download goes back to it stopped, its end waited for up to 2 s, the queue saved, then acked), asks deletes and favourite flags by number (`camera::Cmd::Ask`: no note, the outcome in `Up::Acted`, by URI: done, failed and why, left and why it stopped; a stopped delete's files answered in its last round count as done, not looked up again; one beside a lane refused when it starts if the app's queue has one of its files queued, running or paused), sees what of the app's own runs that a Disconnect would cut off (`Info::acting`: a connect of the app's, which sets the clock, from its opening until the clock sync is answered; Sync time; the app's delete), defers its plug-in connect while X5Desk's window takes the agents' endpoint over (`Tap::defer`, set before the worker hears the bus: a camera plugged in for the app meanwhile is connected once it is cleared, its clock set, as the plug would have, unless a connect of the window's was opening at the plug or began since: it stands for the plug's), says when its last connect's claim was another process's (`Info::held`, `link::Error::in_use`: nusb's busy claim, macOS `kIOReturnExclusiveAccess`, Linux `EBUSY`; a simulated camera's `ResourceBusy`; never retried), follows the session without reloading it (`capture::Cmd::Follow`, a no-op for the worker's session or an older one; `Cmd::Cam` always reloads) and reads the app's queue through `dl::Ro`. A delete runs in passes, one request each (batches of 200 URIs, an asked delete's beside a lane of 10, 150 ms apart, one by one after a refused batch; up to five rounds, each ending in a fresh listing, a pass of its own), the worker's commands, events, thumbnails and both queues handled between them (a relist the camera's notifications ask for waits for its end); camera changes sent meanwhile wait for its end; a Disconnect, the worker's end, a lost link, the camera's shutdown or a recording begun stops it after the pass running (the app's note: `delete: stopped after k of n files: why`, after the note of what stopped it, so the Camera pane shows it; a stop that ends the session refuses the camera changes still waiting, not connected, just before that note, which counts the app's, although they were sent before what stopped it); a delete's first request goes only after the commands already waiting, so a Disconnect sent while another delete ran stops one that waited behind it before it sends anything. Feature `sim`: a simulated X5 with a fake card for the tests above it, capture on request (`sim::capture`: a `/CONF` of tested and untested modes and settings, sub-modes as raw values, params per profile, photos (AEB in PHOTO_SINGLE's params: an `.insp` and a `.dng` a bracket, the answer naming the last) and clips added with their notifications; CAPTURE_STATUS answers the capture time since a start, `Card::cap_at`; each stopped capture's time kept, `Card::clips`). No egui, wgpu or video |
+| `mcp` | X5Desk as an MCP server (rmcp 3.8, stdio framing; clients on 2025-11-25 and 2026-07-28). `host`: the headless host, cam's camera worker following USB but never connecting on its own or setting the camera clock, its capture worker kept on the same session (a thread of its own, recording every asked command's outcome by number; a report of the connection come or gone moves the state's session on at once, so a gone session's capture state is never read as the camera's, while that session's late reports still end a recording this host started), the download queue, the jobs and the render jobs (kept in `<config>/x5desk` for the next host, see Agents), cards watched, a pump thread turning the worker's reports into the state the tools wait on, a poller following this host's renders (their records, the watchdog, a suspect GPU's probe, the idle trim, idle sleep kept off); the camera is released after 5 min without a call (not while a call runs, a download runs or can start: a card import whose card went does not count, a delete runs, or the camera captures; renders don't hold it) and by `Host::shutdown`, which first cancels this host's renders (waited for up to `RENDERS`, 8 s, then settled by identity) and stops a recording this host started; a stopped download keeps its `.part`, which downloading the item again resumes, in a later host too. One `Host` per process, one rmcp service per connection over it (`Host::serve` on any reader and writer, narrowed by that client's own `--tiers` if any). `Host::attach` (M4, `Kind::Window`) runs a host over X5Desk's window's own camera and capture workers instead (Hosted by the window, below). `server`: the tools, a table by tier (`read`, `local`, `camera`, `delete`, `player`; `untested` has none, it widens `camera`) that `tools/list` and `tools/call` both filter by the enabled tiers, the GPU tools only with a backend (`server::listed`), the capture tools and the camera's file writes in `server::capture`, the GPU tools and the render jobs in `server::render`, the player tools in `server::player` (Player tools, below); results are JSON built field by field (never the access point's password or the Wi-Fi client id), thumbnails JPEG; a Wi-Fi connect goes only to a private or link-local address. `config`: the tiers in `<config>/x5desk/mcp` (0600; a host skips a tier name it does not know, a later X5Desk's, with a warning, as the window's Settings card does, which keeps the name in the line, `Watch::unknown`), `--tiers` only narrowing, re-read every 2 s, a change sent as `tools/list_changed` (2026-07-28: on `subscriptions/listen`); its writers (`enable`, `disable`, a host keeping its Wi-Fi id) take turns under an `flock` on `mcp.lock` (0600), each through a temp name of its own. `job`: downloads and renders followed by `<host id>-<n>` handles, of the host that made the job, numbered over both kinds (`Jobs::which`; downloads kept with the queue as a JSON object a line, so they work in later hosts; one that ended and is not kept, an ended host's or one this host pruned, says so); jobs of one item share a file's download while it waits or runs; one that stopped, failed, or finished and went is the job's alone that starts it again (the older jobs show it as it was then); a cancel stops only the job's own downloads that no other uncancelled job shares, and downloading an item again resumes its stopped files under their names, the finished ones kept. The jobs are locked before the queue. `paths`: writes only into `<videos>/x5desk/agent` (subfolders without `..`, `:` or control characters, made only where no link leads out of it: the part that exists is checked first; names in use, a dangling link too, or being written numbered alike per item, camera names checked again), reads only of X5 files under the canonicalised read roots (the agent folder, the app's `dest=` and `<videos>/x5desk` looked up at each use, cards, `--allow-dir`s), a path outside them answered alike whether it exists or not; on Windows paths shown without `\\?\`. `scrub`: every line written to a client and to the log with each secret, raw and JSON-escaped, masked (none under 4 bytes); a client's line stays JSON, only its strings and keys masked (a result's text, JSON in a string, as JSON too), numbers as they are, one that does not parse masked as bytes. `log`: `<cache>/x5desk/mcp.log`, a line per call, 1 MB then `.1`; the newest 20 calls' lines, scrubbed as written, kept in memory too (`Log::calls`). `sim`: `--sim`, cam's simulated X5 (an access-point password the host learns only from it, and a marker it knows from its start, both looked for by the scrub tests) and a fake card in temp dirs, or in one dir several processes share (`X5DESK_TEST=mcp-sim-dir=<dir>`, the window's `msim=<dir>`): one camera, a session holding `<dir>/usb.lock` (a connect while another holds it refused as a claim another process holds, "in use"), what it did a line each in `<dir>/camera.log` (`<pid> connected`, `<pid> in use`, `<pid> clock`, `<pid> get <uri> <range start>`) for the process tests, and one fake card (`sim::Opts::share`: what sessions change on it, files captured or deleted with their bytes, favourites, capture state and when its capture began, modes and settings, file numbers, the clock, kept in `<dir>/album.json` and `<dir>/album/`, read at each connect once the session holds `usb.lock` and written after each request that changed it, so only the session's holder writes; a file whose bytes do not read at a connect is said and left as it is, listed on and never removed by that process; what tests set on the card and what it counts stay each process's). `render`: the seam to the GPU, plain data (`Render`, `Run`, `Catalog`, `Plan`, `GpuInfo`, `Found`; `Backend`, which the app hands `mcp::main`: no GPU dependency here, no GPU tools without one). `player`: the seam to X5Desk's window's Viewer (`Player`, `St`, `Open`, `Look`, `Aim`, `Frame`, `Error`), which the window hands its host (`Attach::player`). `renders`: the render records in `mcp-renders`, their crash cleanup by identity. The process side (Agents, below): `cli` (`x5desk mcp …`, its `gpu-check` child), `out` (the stdout guard), `endpoint` (the per-user socket or pipe, the election, `take`: X5Desk's window taking it over), `front` (stdio's lines to the host of this process or another's, the handshake replayed and `tools/list_changed` after it, re-election, `--tiers` for its own client only, `x5desk/*` answered itself, its own host told of stdin's end first, `Host::closing`, the answers passed on after it; after its host yielded to the window with a GPU device held, the process started again, Takeover). `window` (unix): `Hosting`, X5Desk's window's takeover and hosting, its camera's connect, the split endpoint, and what the window's Activity, Camera place and Settings read of it (Agents, Takeover, The window hosts, What the window shows). `remote` (unix): `Remote`, the render backend of the window's host over its helper child `x5desk mcp render-worker`, whose request loop is `worker` (Agents, Render worker) |
+| `child` | Child processes' hygiene: `stdio_only` (also the method `Only::stdio_only`) marks every descriptor above stdio close-on-exec between the fork and the exec (Linux `close_range(CLOSE_RANGE_CLOEXEC)`, else `fcntl` up to the highest open plus 1024), but for what the process inherited at its start (`inherit`: an AppImage runtime's keepalive pipe and mount dir, each kept while it is still the same file); not unix, nothing. Every child the app, mcp, export and live start goes through it (the window's: the render worker, `gpu-check`, `open` / `xdg-open` / `explorer`, `plutil`, `ditto`, `lsappinfo`, `pgrep`, the restart's exec; the tests' ffmpeg, ffprobe, `lsof`, `ps`, X5Desk), so a socket or pipe another thread makes just then (macOS marks std's close-on-exec only after `socket()` / `pipe()`) goes with none past its exec (`tests::other_thread`); the descriptors a pre-exec hook registered after it sets up are the hook's. mcp's `exec_again` marks its own (`cli::closing`); build scripts are left alone |
 | `app` | egui (eframe 0.37) UI, binary `x5desk` (`x5desk mcp …` hands over to `mcp::main` first thing in `main`, the app's engine, `export::agent`, as its GPU backend; `_exit` after it while a GPU thread may be in the driver) |
 
 ## Shared device contract (`video::Gpu`)
@@ -299,7 +299,7 @@ code uses them.
 - App Nap: long work holds an `awake::Hold` (one ref-counted NSProcessInfo activity, user initiated, idle system sleep
   allowed; a no-op elsewhere): each job on the export thread (exports, frame grabs, Effects exports), subject tracking
   and auto edit, Effects previews, the live outputs while one runs (RTMP, a watched OBS output, the PipeWire camera;
-  here also the OBS server and the Syphon servers while live, watched or not: an x5desk covered by OBS would otherwise
+  here also the OBS server and the Syphon servers while live, watched or not: an X5Desk covered by OBS would otherwise
   stretch the idle pass that sees OBS show a source; not the Stream place's preview alone), and the running download or
   card import (`dl::Cur`). An MCP host's renders hold an `awake::Keep` instead (its poller, while a render job of the
   host is unfinished): an activity of its own, user initiated, that keeps idle system sleep off too (the display may
@@ -308,7 +308,7 @@ code uses them.
 - Covered windows: with all of the app's windows covered (AppKit's occlusion state, read at each `App::logic` pass,
   `main::hidden`: winit reports none for a window covered from the start) eframe paints on and its presents don't wait
   for vblank, so a playing player repaints on a timer, as with `novsync`, at twice the clip's rate and 60 Hz at least
-  (`1 / max(2 · fps, 60)` s): no frame is skipped for want of a repaint (an x5desk behind OBS, live). The pass runs
+  (`1 / max(2 · fps, 60)` s): no frame is skipped for want of a repaint (an X5Desk behind OBS, live). The pass runs
   before each UI frame and alone while eframe draws nothing for a window it knows hidden (minimised, or covered as
   winit reports it), so the state stays current there too (read in the UI frame, it froze at "visible" once eframe
   stopped drawing, leaving the live thread's ticks of the player on immediate repaints).
@@ -341,7 +341,7 @@ code uses them.
     is a no-senders notification on the connection's own receive port (`UnexpectedEof`; on the server's P requested
     with sync 0, as a moved receive right's make-send count is 0) and `MACH_SEND_INVALID_DEST` on a send to it
     (`BrokenPipe`); no dead-name requests (the clients in one process share S's name). `bind` is `AddrInUse` ("another
-    x5desk serves OBS") while a live server holds the name; a dead holder, still listed for a moment, is waited out for
+    X5Desk serves OBS") while a live server holds the name; a dead holder, still listed for a moment, is waited out for
     up to 50 ms. `accept` takes only a CONNECT with exactly those two rights (R neither dead nor P). A connect never
     waits (`NotFound` while nobody serves, `WouldBlock` while S is full); the plugin's receive thread waits 100 ms at a
     time (2 ms while `done`s wait to go) and tries a lost connection again every 500 ms.
@@ -393,7 +393,7 @@ code uses them.
     dependency graph, the plist. Signed with the hardened runtime: by default `signing-identity` from
     `crates/app/Cargo.toml` with a timestamp, its Team ID checked (the login keychain: the real HOME), `--sign -` ad
     hoc; OBS loads either (it turns library validation off). cargo-packager 0.11.8 fills no Contents/PlugIns, so
-    x5desk.app carries it in Contents/Resources, and the packager signs it again as a bundle with the app's identity,
+    X5Desk.app carries it in Contents/Resources, and the packager signs it again as a bundle with the app's identity,
     hardened runtime and timestamp: that signature ships (Bundle, below). `--install` copies it into this HOME's OBS
     plugins (old bundle removed first, the quarantine stripped; OBS closed).
   - The app's copy (`live/plugin.rs`): `ours` looks in Contents/PlugIns, then Contents/Resources, then at
@@ -403,7 +403,7 @@ code uses them.
     its own installs there. The card compares their CFBundleVersion (an XML plist read in process, a binary one through
     plutil), read on a thread at the card's first frame and every 5 s while it shows: none here (a dev run without the
     script's bundle: the card names the script), missing (Install in OBS), current (a small Reinstall), another build
-    (Update in OBS; an older x5desk's would downgrade). Install, on a thread: `ditto --noqtn` into
+    (Update in OBS; an older X5Desk's would downgrade). Install, on a thread: `ditto --noqtn` into
     `.x5desk-obs.plugin.new-<pid>-<n>` beside OBS's copy, the quarantine removed from every file (on APFS ditto clones
     files with their attributes, `--noqtn` notwithstanding), the old bundle renamed aside, the new one renamed into
     place, the old one removed: a signed binary OBS has mapped is never written in place; on an error OBS's copy stays,
@@ -447,37 +447,37 @@ code uses them.
     `DYLD_*`, in a process group of its own: SIGTERM at the end (killed after 10 s; anything but a clean exit fails),
     the group ended before the reap; SIGINT or SIGTERM to the test passes on to that group. `obs` (three BGRA sources
     on a test service, screenshots exact, the properties, a sender restart, audio, the plugin's stats at the sender's
-    rate, its startup line naming the release, `released`), `alpha`, `app` (x5desk on `X5_SAMPLES`' v635.insv,
+    rate, its startup line naming the release, `released`), `alpha`, `app` (X5Desk on `X5_SAMPLES`' v635.insv,
     `X5_OBS_APP`, `X5_APP`: grabs byte for byte, hidden stops it, at least 27 fps playing; `X5_OBS_NO_APP=1` skips it)
     and `guard`. `obs` ends on OpenGL with a load (`X5_OBS_LOAD`, default 12 then 30 sharpened 4K items): the debug
     plugin's probe (`X5_OBS_PROBE=1`, which the test sets; `probe.rs`, none in a release build) must find no frame
     handed back before its own fence said OBS's GPU was past it, and the heaviest phase must hold half the frames past
     the next tick (else "raise X5_OBS_LOAD"). Metal's release is checked by `mac_rx`'s ticks only.
     By hand with the X5 before a release (the user's own OBS):
-    - [ ] x5desk.app from the disk image (quarantined), opened from Finder: Install in OBS with OBS running, "restart
+    - [ ] X5Desk.app from the disk image (quarantined), opened from Finder: Install in OBS with OBS running, "restart
       OBS to load it"; OBS restarted: the card says "OBS has the plugin"; a newer build: Update in OBS.
-    - [ ] OBS source on, Go live; in OBS + → X5 Camera (x5desk), `view`, then `360`; on OpenGL and on Metal.
+    - [ ] OBS source on, Go live; in OBS + → X5 Camera (X5Desk), `view`, then `360`; on OpenGL and on Metal.
     - [ ] The X5's live preview over Wi-Fi, following a person: Transparent and Blur with nothing ticked in OBS.
     - [ ] Fast pans at 30/30 and 60/30: judder, OBS's render lag.
     - [ ] The Player's sound in sync; its offset measured.
     - [ ] Stop: the source empty, not frozen; Go live: back by itself; Cmd-Q, a force quit and a relaunch, the same.
     - [ ] The Mac asleep and awake again while live.
-    - [ ] OBS started while x5desk is live.
+    - [ ] OBS started while X5Desk is live.
     - [ ] A heavy scene (many 4K items, filters) on Metal against OpenGL: torn or stale frames on Metal, the source's
       rate on both.
 - Syphon output (`live::syphon`; the card "Syphon", the fourth output, after the OBS source, off by default): OBS's
-  built-in Syphon Client source shows x5desk's `360` and `view` sources, no plugin, on OpenGL only (below); other Syphon
+  built-in Syphon Client source shows X5Desk's `360` and `view` sources, no plugin, on OpenGL only (below); other Syphon
   apps too. Syphon.framework (Syphon-Framework at f476167, BSD, unpatched; built by `packaging/macos/syphon.sh`, below)
   is opened at run time (`dlopen`, `RTLD_LOCAL`, never closed) and called through objc2's `msg_send!`, so nothing links
   it: builds, checks, the Linux and Windows cross-checks and the other tests never need it. `syphon::lib` looks in
-  x5desk.app's Contents/Frameworks, then at `$X5DESK_SYPHON` (a .framework), then in this checkout's `target/syphon`,
+  X5Desk.app's Contents/Frameworks, then at `$X5DESK_SYPHON` (a .framework), then in this checkout's `target/syphon`,
   where the script builds it (`syphon::dev`, fixed at build time: dev builds and tests, wherever cargo's target dir is;
   the tests print the one they loaded); a hardened build loads only a framework of its own team, whichever it finds.
   `Live::new` opens it; missing, the card is Needs ("Syphon.framework missing: packaging/macos/syphon.sh builds it") and
   the switch's tip lists the paths tried. Every call runs in an autorelease pool (the app's threads have none).
   - Servers: a `SyphonMetalServer` per source on `Gpu.mtl`, made on the output thread when Go live starts the output
     (`Outs::sy`), named `360` and `view` (the hook's `syname=<suffix>` appends ` <suffix>`), which OBS lists as
-    `[x5desk] 360` and `[x5desk] view` (CFBundleName; a bare binary's name is x5desk too). Never translated: OBS finds
+    `[X5Desk] 360` and `[X5Desk] view` (CFBundleName; a bare binary's name is X5Desk too). Never translated: OBS finds
     a saved source again by app and name, the UUID being new with every start. A texture of another device remakes
     the server.
   - Watched: `Server::clients` (`hasClients`, read each pass) holds from a client's connection until the last one
@@ -500,7 +500,7 @@ code uses them.
     0, 0, 0, 0 of the last one's size, waited for) instead of retiring them: OBS keeps drawing the surface, so it shows
     nothing (black without Allow Transparency) rather than a frozen picture, as the Linux plugin draws nothing after
     Bye, and a client connecting meanwhile reads the cleared one. Nothing renders while stopped (no target, no App Nap
-    hold); Go live publishes on the same servers, which an OBS source never left. (Meant for an OBS started while x5desk
+    hold); Go live publishes on the same servers, which an OBS source never left. (Meant for an OBS started while X5Desk
     was live, which the e2e's model of OBS's source keeps on its scene's saved UUID; OBS 33.0.3 itself took the new
     servers at Go live after a Stop that retired them, below.) The card switched off (live or not) and the app's end
     (`Drop for Outs` under GATE; eframe 0.37 drops the app on Cmd-Q too) retire them: each with a client clears first,
@@ -514,14 +514,14 @@ code uses them.
     OBS's source heeds no announce while it holds a server (`active`, false only after a Retire), and a directory posts
     an announce only for a server it doesn't know; after a death every directory retires the dead servers at the end of
     a ping round (6 s) begun after it, and a round already running swallows the next request (the framework's load asks
-    for one). So a relaunched x5desk gets OBS back 7.1 s after its start, about 14 s when its load's request was
+    for one). So a relaunched X5Desk gets OBS back 7.1 s after its start, about 14 s when its load's request was
     swallowed (soon after the dead one's launch; e2e `kill`). Watched servers are never remade.
-  - One x5desk of the user's publishes the names: an `flock` on `syphon[-<suffix>].lock` (0600, `O_NOFOLLOW`) in
+  - One X5Desk of the user's publishes the names: an `flock` on `syphon[-<suffix>].lock` (0600, `O_NOFOLLOW`) in
     `x5desk` of the user's own temp dir (`confstr`'s `_CS_DARWIN_USER_TEMP_DIR`, 0700, so no other user can make the
     dir first as one could `/tmp/x5desk-<uid>`; not `$TMPDIR`, so a hook run with a temp dir of its own meets the app;
     `cam::dirs::mine`), taken as the servers start, held while they exist (across Stop), given back as they retire; a
-    second gets Failed ("another x5desk publishes the Syphon sources"), as Linux's socket's AddrInUse: OBS would take
-    either of two `[x5desk] view` (`servers[0]`). The app's lock file stays; a suffixed one's (the hook's `syname`, test
+    second gets Failed ("another X5Desk publishes the Syphon sources"), as Linux's socket's AddrInUse: OBS would take
+    either of two `[X5Desk] view` (`servers[0]`). The app's lock file stays; a suffixed one's (the hook's `syname`, test
     runs) goes with the lock.
   - Threads: the servers are made, polled, published and retired on the output thread; Syphon messages its clients on
     its own queues. Announce requests of clients that start later (OBS's launch) are answered on the main run loop,
@@ -531,7 +531,7 @@ code uses them.
     under alpha 0, the whole picture), which the card's Transparent line says; Blur needs nothing.
   - Sound: none over Syphon; the OBS source carries it, in sync, which the card's note says while the Player is the
     source. With Syphon alone, OBS's macOS Audio Capture (OBS 30 and later, ScreenCaptureKit), Application, x5desk: it
-    needs x5desk.app (OBS picks apps by bundle id, `io.github.anlumo.x5desk`), Screen Recording permission for OBS,
+    needs X5Desk.app (OBS picks apps by bundle id, `io.github.anlumo.x5desk`), Screen Recording permission for OBS,
     and the Player actually playing (volume up, not muted); no shared clock, so a manual Sync Offset; per-app capture
     is said to stop when the app restarts (pick it again).
   - OBS's Metal renderer (OBS 33) draws a Syphon source in one texel's colour: its `syphon.m` hands pixel UVs to a
@@ -543,18 +543,18 @@ code uses them.
     there. One saved on macOS before Syphon holds `obs=0`: the OBS source stays off until switched on once.
   - OBS 33.0.3, checked 2026-12-04 by a script outside the repository (OBS on a throwaway profile and scene collection
     under a scratch `HOME` and `CFFIXED_USER_HOME`, never the user's settings, driven over obs-websocket): on OpenGL
-    the packaged app's `[x5desk] view` in a Syphon Client source with Allow Transparency is byte for byte what x5desk
+    the packaged app's `[X5Desk] view` in a Syphon Client source with Allow Transparency is byte for byte what X5Desk
     published, the right way up, the first frame 0.7 s after connecting, 30 fps with none skipped, the person over the
-    scene's colour source; after x5desk's quit the source is all zero, the scene its backdrop. Metal: one texel, above.
+    scene's colour source; after X5Desk's quit the source is all zero, the scene its backdrop. Metal: one texel, above.
     2026-12-06, the same way with the debug build on the synthetic recording and the hook's `lcycle=45/60`: OBS
-    started 3 s after x5desk went live, its scene's source holding a stale UUID; 3 s after Stop the source all zero,
+    started 3 s after X5Desk went live, its scene's source holding a stale UUID; 3 s after Stop the source all zero,
     the servers kept (the same UUID); after Go live the picture back within 0.7 s; after the quit all zero. With Stop
     retiring the servers (before 2026-12-05) OBS took the new ones at Go live too, the saved UUID stale or empty: OBS
     33.0.3 takes a server it found by name as its own (`uuid_changed`), which the e2e's model doesn't. Later that day
     the packaged app again: the person over transparency as on 2026-12-04, and with `lcycle=45/60/75` as above, the
     card switched off at 75 s: the source all zero within 3 s, no server left (OBS's source untouched throughout).
     By hand with the X5 before a release (OBS on OpenGL):
-    - [ ] Signed x5desk.app, Syphon on, Go live; in OBS + → Syphon Client → `[x5desk] view`, then `[x5desk] 360`.
+    - [ ] Signed X5Desk.app, Syphon on, Go live; in OBS + → Syphon Client → `[X5Desk] view`, then `[X5Desk] 360`.
     - [ ] The card says "a client takes the view"; the source hidden, still; removed, "waiting for a Syphon client".
     - [ ] The X5's live preview over Wi-Fi, following a person, Transparent: the whole picture until Allow
       Transparency, then the person over a colour source; then Blur.
@@ -564,8 +564,8 @@ code uses them.
     - [ ] Force quit, relaunch, Go live at once: the source back within about 7 s (14 s soon after the dead one's
       start).
     - [ ] The Mac asleep and awake again while live.
-    - [ ] macOS Audio Capture → x5desk with the Player: sound; its offset measured.
-    - [ ] OBS started while x5desk is live, then Stop and Go live: back by itself; then x5desk's quit and a relaunch.
+    - [ ] macOS Audio Capture → X5Desk with the Player: sound; its offset measured.
+    - [ ] OBS started while X5Desk is live, then Stop and Go live: back by itself; then X5Desk's quit and a relaunch.
 - Syphon.framework (`packaging/macos/syphon.sh`; idempotent: `target/syphon/stamp` holds the commit, a hash of the
   script, which carries the build's flags, and one of the framework's files and links, so a framework replaced by hand
   or built by another version of the script is built again): Syphon-Framework fetched by its full commit (`f4761677…`,
@@ -580,9 +580,9 @@ code uses them.
   with that command without it.
 - Bundle: `cargo packager --release` (cargo-packager 0.11, `[package.metadata.packager]` in `crates/app/Cargo.toml`)
   runs `syphon.sh` and `obs-plugin.sh` and builds the release binary (`before-packaging-command`, run in `crates/app`),
-  then makes `target/release/x5desk.app`, Syphon.framework in its Contents/Frameworks (`macos.frameworks`, copied with
+  then makes `target/release/X5Desk.app`, Syphon.framework in its Contents/Frameworks (`macos.frameworks`, copied with
   its symlinks; no load command names it, `otool -L`), the OBS plugin in its Contents/Resources (`resources`, resolved
-  after that command; no option fills Contents/PlugIns), and `x5desk_<version>_aarch64.dmg`. Info.plist:
+  after that command; no option fills Contents/PlugIns), and `X5Desk_<version>_aarch64.dmg`. Info.plist:
   cargo-packager's keys (identifier `io.github.anlumo.x5desk`, versions, a UTC time stamp as the build number,
   `LSMinimumSystemVersion` 15.0 for the Core ML package, the video category) with `crates/app/macos/Info.plist` merged
   over them: the usage strings for Bluetooth (without it macOS kills the app at its first scan), the local network (the
@@ -620,9 +620,9 @@ code uses them.
   signature that ships, also what notarisation judged; the app's `--deep` seals the plugin as resources, hashed, not as
   nested code, so the plugin's own `--verify --strict` is the check on its signature), `codesign --verify --deep
   --strict` on the app and the disk image, and the packaged app launched, as library validation acts at load (the e2e
-  with `X5_SYPHON_APP=target/release/x5desk.app`, relative to the workspace's root), and the OBS e2e on the shipped
-  pieces (README's command with `X5_OBS_BUNDLE=$PWD/target/release/x5desk.app/Contents/Resources/x5desk-obs.plugin` and
-  `X5_APP=$PWD/target/release/x5desk.app/Contents/MacOS/x5desk`; 2026-12-06 4 of 4 on both renderers), and, after
+  with `X5_SYPHON_APP=target/release/X5Desk.app`, relative to the workspace's root), and the OBS e2e on the shipped
+  pieces (README's command with `X5_OBS_BUNDLE=$PWD/target/release/X5Desk.app/Contents/Resources/x5desk-obs.plugin` and
+  `X5_APP=$PWD/target/release/X5Desk.app/Contents/MacOS/x5desk`; 2026-12-06 4 of 4 on both renderers), and, after
   notarising, `notarytool log` (no issues, the ticket's contents), `stapler validate` and spctl as above. An identity
   without a Team ID, ad hoc `-`, packages and verifies, but the hardened app then refuses the ad hoc framework: the
   Syphon card shows the dyld error (README, macOS). The disk image's window is laid out by Finder through AppleScript,
@@ -659,8 +659,8 @@ code uses them.
   no gate, menus' stage 3): a hidden app unhidden (the Dock's Quit reaches an app hidden with Cmd-H without unhiding it,
   and `Focus` leaves a hidden app's ordered-out window as it is), minimised windows restored (`deminiaturize:`), the app
   activated (`activateIgnoringOtherApps`). Stage 9's check by
-  hand found the Dock's Quit doing nothing on a minimised x5desk while an agent's export ran, until the user restored
-  the window, when the question showed at once (Cmd-Q on a minimised window with x5desk in front too, `quitmin` without
+  hand found the Dock's Quit doing nothing on a minimised X5Desk while an agent's export ran, until the user restored
+  the window, when the question showed at once (Cmd-Q on a minimised window with X5Desk in front too, `quitmin` without
   the fix): the window's pass took the close and held it up, but egui on macOS hears of a minimise only through its own
   `Minimized` (egui-winit reads AppKit's state at the start alone, emilk/egui#3494), so it never restored a window the
   user had minimised, and winit's `Focus` does nothing for a miniaturised one. The pass now takes AppKit's answer alone
@@ -692,19 +692,19 @@ code uses them.
   AppKit's and asks for the close alone. The hooks' presses (`askquit=`, `hide=`), events (`aequit=`, `aeopen=`) and
   minimise (`minfile=`) are performed on the main thread's run loop (`performSelectorOnMainThread`), between winit's
   callbacks as a key press or another process's event comes: the menu's `terminate:` pressed from inside an egui pass
-  re-enters winit's event handler and panics. Checked by hand in stage 9 (2026-12-13), x5desk hosting with an agent's
+  re-enters winit's event handler and panics. Checked by hand in stage 9 (2026-12-13), X5Desk hosting with an agent's
   export running: a logout's quit came with reason `rlgo`, quit without asking ("x5desk: quit: the session ends (rlgo):
-  x5desk quits without asking"), handed the endpoint back in 0.2 s and the window's process ended within about a second;
+  X5Desk quits without asking"), handed the endpoint back in 0.2 s and the window's process ended within about a second;
   the user then cancelled the logout, so its end and the time applicationWillTerminate is given were not seen. The
-  Dock's Quit on a hidden x5desk asked by itself.
-- Menu bar (the menus' stages 3 and 5, `menu/mac.rs`): the table (`menu::BAR`, below) becomes the whole bar, x5desk,
+  Dock's Quit on a hidden X5Desk asked by itself.
+- Menu bar (the menus' stages 3 and 5, `menu/mac.rs`): the table (`menu::BAR`, below) becomes the whole bar, X5Desk,
   File, Edit, View, Playback, Clip, Camera, Stream, Window and Help, built in the app creator in place of winit's
   one-menu bar (`menu::mac::install`, `setMainMenu` once: a second would add AppKit's Edit extras again), then Quit
   rerouted as before. Window is `NSApp.windowsMenu` and Help `NSApp.helpMenu` (AppKit adds the search field); Services
   takes over the menu AppKit was given first (winit's: `setServicesMenu:` changes nothing after it, and AppKit fills
   only that one). The bar is leaked, as finder.rs leaks its handler: AppKit keeps no hold on an item's target, a menu's
   delegate or a view's next responder, and a thread-local's value would be dropped at `exit`, inside `terminate:`. Our
-  items target one `X5deskMenu` object (`run:`, the item's place among the table's as its tag), which asks for the
+  items target one `XodeskMenu` object (`run:`, the item's place among the table's as its tag), which asks for the
   command through the window's inbox (`inbox::Ask::Menu`), so it runs in a `ui` pass as the keymap's do; a command that
   shows something (`menu::Kind::Shows`) first makes the window able to draw (`finder::front`: unhidden, restored, the
   app activated; `fronted`, so `logic` focuses it once shown). Its `validateMenuItem:` reads the state the last UI pass
@@ -714,7 +714,7 @@ code uses them.
   titled for `run:` (`SHUTTER`), so its press is for what the user saw. AppKit disables our items in an app-modal
   session (rfd's panels: neither class implements `worksWhenModal`), so Cmd-1 under File › Open Project… strands no
   pick. Undo, Redo, Cut, Copy, Paste and Select All are nil-target (`undo:` …): a native panel keeps its own, and our
-  `X5deskEdit` responder takes them for egui, between winit's view and the window (the view's `nextResponder` ours, ours
+  `XodeskEdit` responder takes them for egui, between winit's view and the window (the view's `nextResponder` ours, ours
   the window; `logic` re-asserts it each pass): NSWindow answers `undo:` from its own undo manager, so a responder after
   the window never gets Undo (spike (a), with a real key window). Its validation puts the items' titles back too: a
   native panel's window, while key, titles Undo and Redo from its own undo manager ("Undo Typing"). The second keys are
@@ -738,16 +738,16 @@ code uses them.
   or a label's selection takes. Key equivalents are AppKit's, localised by the keyboard layout (a French layout shows
   Cmd-& for Cmd-1 and Cmd-À for Cmd-0 and takes the digit row unshifted): Help's cards write each key of a row as the
   bar holds it where the localisation changed its characters alone (`menu::mac::relabel`, `menu::relabel_keys`; the
-  hidden second keys too, an Austrian layout making Zoom In's Cmd-= Cmd-*). Cmd-? (Shift-Cmd-/) is x5desk Help's, but on
+  hidden second keys too, an Austrian layout making Zoom In's Cmd-= Cmd-*). Cmd-? (Shift-Cmd-/) is X5Desk Help's, but on
   a US layout the system's own Show Help menu takes it and opens the Help menu's search, and AppKit then blanks the
   item's key; Help's row says so (`menu::HELP_MAC`). Before AppKit starts (`menu::mac::prepare`) the Edit menu's extras
-  are switched off in the registration domain only (never stored, x5desk's alone): Emoji & Symbols and Start Dictation…
+  are switched off in the registration domain only (never stored, X5Desk's alone): Emoji & Symbols and Start Dictation…
   (their text comes through winit's `insertText:`, which takes text only while composing: an Emoji pick never reached
   egui's focused field, by hand), AutoFill (`NSAutoFillSystemInsertMenuEnabled`, undocumented, as found in AppKit) and
   Writing Tools (`NSMenuDoesNotAutomaticallyInsertWritingToolsItems`; not available on the Mac it was built on);
   automatic window tabbing is off (no tab items). A language switched in Settings retitles the bar at the end of the
   next UI pass (`menu::mac::retitle`: `setTitle:` only, from inside the pass); AppKit's own items follow the bundle's
-  language. File › Open Recent is built as it opens, in `menuNeedsUpdate:` (`X5deskMenu` is its delegate; AppKit's
+  language. File › Open Recent is built as it opens, in `menuNeedsUpdate:` (`XodeskMenu` is its delegate; AppKit's
   key-equivalent search calls it too, and its items have no key), from the entries the last UI pass published
   (`menu::publish_recents`: a `Mutex<Vec<menu::Recent>>` that `ui` replaces when the Library's recent list, or whether
   one of its files is there, changed; both sides on the main thread, so the lock never waits), again only when they
@@ -774,7 +774,7 @@ code uses them.
   `hasClients` false, true, false, two clients, `clear` zeroing the surface a client kept with server and client kept,
   `retire` clearing it, a stop with a publish in flight; `stop_in_flight`: 300 servers each dropped 0 to 1.2 ms after
   a publish, every core busy. The app's `syphon` (the hook's servers through a client in the process: nothing drawn
-  without one, the view's frames in order at the clock's rate, a second x5desk with the same names refused, Stop
+  without one, the view's frames in order at the clock's rate, a second X5Desk with the same names refused, Stop
   clearing the kept surface and keeping the servers, Go live on the same ones, the card switched off retiring them
   live or stopped, the lock's file gone), `syphon_bg` (Transparent and Blur as a client reads them), `syphon_card`
   (the card's lines, with the framework or without, its notes only while it is on, the PipeWire camera's naming no
@@ -798,7 +798,7 @@ code uses them.
   `crates/app/fonts/`, each weight a family of its own through the variable fonts' `wght`, egui's fonts behind them for
   symbols and emoji). A rail of places (`main.rs` `PLACES`; the design's stroke icons, SVG path data drawn by
   `theme::icon`) switches screens; until the redesign's later stages merge them, a place with two screens has a switch
-  at its top, and a place opens the screen it showed last: Library (the browser of the x5desk folder, the export folder,
+  at its top, and a place opens the screen it showed last: Library (the browser of the X5Desk folder, the export folder,
   the recent list, the camera's album and a mounted card; the open item in its place, with a way back), Edit (the
   editor, its inspector's tabs Clip, Reframe, Colour, Audio and Effects), Camera (one screen: the header, the live
   preview, the panel's faces shooting, the camera's details and connecting), Stream (the source cards, the preview as
@@ -820,8 +820,8 @@ code uses them.
   cache, Graphics with GPU to use (`Prefs::gpu`), client id, AI agents (that agents work through the open window and
   share its camera, and who hosts them now: a line from `Hosting::state`, `settings::hosts`, or why the window hosts
   none, with Take over now while it waits and Retry after a failure; that its Auto-connect also reconnects an agent's
-  session; the tiers read as a host reads them, `config::Watch::host`: a tier name this x5desk does not know, a later
-  one's, left off, named on the card, and kept at the line's end when a switch writes the `tiers` line, as `x5desk
+  session; the tiers read as a host reads them, `config::Watch::host`: a tier name this X5Desk does not know, a later
+  one's, left off, named on the card, and kept at the line's end when a switch writes the `tiers` line, as `X5Desk
   mcp enable` writes it, through `config::set`; the Player row (M4b), with a warning in amber while it is on that an
   older `x5desk mcp` leaves it off, or from before M4 enables no tier; the Claude Code line from
   `mcp::cli::claude_code`);
@@ -1077,7 +1077,7 @@ code uses them.
   mounted) and keeps them out of the editor's media, until they are back. The download queue file is written only when
   its text changes. The library search (`library/find.rs`, made on the search box's or the tag filter's first use)
   embeds, on a worker of its own, one item at a time, a query before the next: the recordings of the browser's local
-  sources (the x5desk folder, Exports, Recent; a few sync frames each, decoded and stitched level, unchanged), their
+  sources (the X5Desk folder, Exports, Recent; a few sync frames each, decoded and stitched level, unchanged), their
   photos (the equirect scaled by a whole factor to at least 2048 px wide, `photo::shrink`; an `.insp` the app can't
   stitch by its trailer's thumbnail) and the album's items with no file here (camera or card) by the 320 × 160 thumbnail
   the camera worker fetched for the browser: from the thumbnail cache, else as `Cam::sink` hands it over, no requests of
@@ -1296,7 +1296,7 @@ code uses them.
     matches, as each second key's must be), ` MISMATCH` where they differ (the keys' case exact; the window key counted,
     as the dump finds it on the main thread (its `x5desk: menu: key …` line): an item on the window's content is off
     without it; Quit's `quit:` at finder's handler and our items' target checked), AppKit's own rewrite said and not
-    counted (x5desk Help's key blanked), a plain key wanted shown while its menu is open, then Open Recent's items in
+    counted (X5Desk Help's key blanked), a plain key wanted shown while its menu is open, then Open Recent's items in
     order as AppKit holds them, `x5desk: menu: dump: file.recent items: <ids, separator>` (` | want <…> MISMATCH`,
     counted, where it holds anything else: an item of an older list, a separator with no file), `x5desk: menu: dump: <n>
     mismatches`, `… dump: fn-f on|off` (Fn-F on AppKit's hidden full-screen item), `… dump: edit extras: <titles>|none`,
@@ -1410,7 +1410,7 @@ code uses them.
     `{"v":1,"ok":true,"info":…}` or `{"v":1,"ok":false,"step":…,"why":…}` (`cli::gpu_check`, read back by
     `gpu_checked`; a panic in the test a failure without a step); it `_exit`s once the line is out, at stdin's EOF (its
     parent gone) or after 25 s.
-  - `x5desk mcp render-worker` (not in the usage): the helper child a host of x5desk's window renders in (Render worker,
+  - `x5desk mcp render-worker` (not in the usage): the helper child a host of X5Desk's window renders in (Render worker,
     below). Its stdout guarded, then `worker::serve` over the app's engine: JSON lines both ways, its own `gpu-check`
     child; it `_exit`s at stdin's EOF (its runs cancelled, 0.5 s for them) and after 5 min without a run or a request.
   - Wrong arguments: the usage on stderr, exit 2. A server exits 0 when its client goes (stdin's end; SIGTERM,
@@ -1430,10 +1430,10 @@ code uses them.
   `notifications/initialized` (2025-11-25 handshakes once) and replays them to every later host under an id of its own,
   the answer swallowed, then tells the client `notifications/tools/list_changed` when the new host says it tells of
   changes (another host's tools may differ: after every re-election, not only a takeover); 2026-07-28 clients send
-  none. x5desk's own methods (`x5desk/*`) from its client it answers itself (-32601; a notification dropped), so no
+  none. X5Desk's own methods (`x5desk/*`) from its client it answers itself (-32601; a notification dropped), so no
   agent sends a host the window's yield through it. When the host goes, each request it had not answered gets -32603
   "host ended; try again", and the front elects again (bind and host, or connect to whoever did; after its own host
-  yielded to x5desk's window with a GPU device held, its process starts again first: Takeover), the switch on stderr;
+  yielded to X5Desk's window with a GPU device held, its process starts again first: Takeover), the switch on stderr;
   a host that drops a front before a word is tried again after 50 ms, doubling to 2 s. At stdin's end (a leading BOM of
   a line is cut off, as rmcp does) a front sends nothing more, so its host sees the end too (a host of its own process
   first stops its renders, `Host::closing`, so a call waiting for one answers "the host is shutting down" before the
@@ -1492,16 +1492,16 @@ code uses them.
   checks that the server process (`GetNamedPipeServerProcessId`) runs as its user.
 - Tiers: `read`, `local`, `camera`, `delete`, `untested`, `player`, enabled once, no per-call approvals; `delete`,
   `untested` and `player` only by name (in no default set: `--sim`'s is `read,local,camera`); nothing enabled: no tools
-  and instructions saying how. A host skips a tier name it does not know (a later x5desk's) in the tiers file or a
+  and instructions saying how. A host skips a tier name it does not know (a later X5Desk's) in the tiers file or a
   call's `_meta`, logging it (`Tiers::lax`; once per connection for `_meta`), so a later binary's tier cannot switch an
   older host's tools off; the command line and `X5DESK_MCP_TIERS` refuse it, and the strict reading
   (`config::Watch::new`, `load`) still takes such a line as none. `player` (M4b, last in `Tier::ALL`) is the first
   such tier: an `x5desk mcp` of M4a leaves it off, one from before M4 (the strict reading only) enables no tier for a
   line naming it; the Settings card says so while it is on. `untested` has no tools:
-  it lets the camera tier use modes, settings and shutters x5desk has not run on an X5 (`cam::conf`'s lists), and
+  it lets the camera tier use modes, settings and shutters X5Desk has not run on an X5 (`cam::conf`'s lists), and
   favourites (the X5 on fw v1.13.21 refused them). The GPU tools: `catalog` in `read`, `render_still` and `export` in
   `local`, listed and run only with a backend (`server::listed`: the app's engine; none in mcp alone, as in its own
-  tests (Windows: later), where calling one says "this x5desk has no GPU tools"). `--sim` and `X5DESK_TEST` take the
+  tests (Windows: later), where calling one says "this X5Desk has no GPU tools"). `--sim` and `X5DESK_TEST` take the
   tiers from `X5DESK_MCP_TIERS` (a comma list), else `read,local,camera`, and read no config file; without
   `--sim` (`Opts::dir`, a real camera) the environment gives at most `read,local`. An accepted risk of `camera`: a Wi-Fi
   connect (`camera_connect`) sends the client id the camera authorized for the app (its `id=`, else the agents' own `id`
@@ -1575,13 +1575,13 @@ code uses them.
   finished files are agents' downloads (logged, sizes kept); the window's own reports' Done and its camera notes stay
   out of `mcp.log`, a capture note goes in only beside an outcome of the host's own ask, and the outcomes of agents'
   commands go in (connect and release by their tools, deletes and favourites by the pump). The tools as headless, over
-  the window's workers, but: `camera_delete` refuses items queued, running or paused in the window's queue ("x5desk's
+  the window's workers, but: `camera_delete` refuses items queued, running or paused in the window's queue ("X5Desk's
   window is downloading these"; cam refuses an asked delete beside a lane once more when it starts, so one that waited
   behind the window's own delete keeps off what the window's user queued meanwhile), and counts the window's downloads
   finished in this run at the camera's size as verified; `camera_release` leaves the session while the window downloads
   from the camera, its callback says it uses it, or its camera worker says something of the window's own runs there
   (`Info::acting`: its connect until the clock sync is answered, its delete, Sync time; a Disconnect would cut them off)
-  (ok, "x5desk's window still uses the camera; it stays connected"; while the window's connect opens, "x5desk's window
+  (ok, "X5Desk's window still uses the camera; it stays connected"; while the window's connect opens, "X5Desk's window
   is connecting the camera; its connect goes on"); `camera_connect` never switches the album (a card the window shows
   stays, said in a note), and the session an agent's connect opened is followed by the camera's serial across the
   window's auto-connect after a lost link (`State::agent`, `Lineage`; a Disconnect, the camera's shutdown, another
@@ -1600,7 +1600,7 @@ code uses them.
   download and render cancelled), `calls` (the log's ring), and `serve_window`, its own connection as client `window`,
   whose `job_list` and `job_cancel` work whatever the tiers say (its `job_list` calls not logged one by one; no other
   connection can claim it). Every call holds App Nap off (`cam::awake::hold`, both kinds).
-  The end (`Host::shutdown`, the pump's tail): the renders swept with "x5desk's window closed" (`host::CLOSED`), the
+  The end (`Host::shutdown`, the pump's tail): the renders swept with "X5Desk's window closed" (`host::CLOSED`), the
   recording stopped (3 s in all, its answer too), the capture copy let go of, `Lane(None)` sent and its ack waited for
   up to 3 s while the camera copy is still read (a file the detach finished is the host's), then that copy let go of;
   not acked, or the worker gone (its end stopped and saved the queue, said so): the queue's running downloads stopped
@@ -1624,20 +1624,20 @@ code uses them.
   what follows, no sooner than 50 ms after; once a host's connection ended without an answer (a stale host) the socket
   is polled under the lock as after a yield (below) and bound once it refuses connections; one that still takes them is
   asked in turn, three hosts at most, then the window is a client (`Take::Dropped`: hosts that drop the yield). The host
-  (`server::takeover`) answers: `refused` ("x5desk's window already hosts" when it is a window's; "another window is
+  (`server::takeover`) answers: `refused` ("X5Desk's window already hosts" when it is a window's; "another window is
   taking over" while another token's wait lasts); `busy` while it has unfinished renders, its own recording, a timed
   start or a delete (each listed; `camera` lent or kept; `retry_s` 5): the window's wait (`host::Lease`, 15 s counted
-  from each answer to its token) refuses new `render_still`, `export` and `capture_record start` ("x5desk's window is
+  from each answer to its token) refuses new `render_still`, `export` and `capture_record start` ("X5Desk's window is
   taking over once the running jobs end; try again shortly"; at the call, and again where a render reserves or a
   recording starts), and the camera is lent once when the window wants it (its auto-connect on, the camera plugged in
   for the app) and the host neither records, starts a timed recording nor deletes: a camera write in flight waited for
   (10 s, `ACT`), its session closed before the answer (a Disconnect, 5 s at most; a running download back in its queue
-  with its `.part`), camera calls refused ("x5desk's window is taking the camera over"); a wait no ask renews lapses
+  with its `.part`), camera calls refused ("X5Desk's window is taking the camera over"); a wait no ask renews lapses
   (the timer), the camera then the host's again, connected again without the clock if it had a session; `yielding` (with
   what stops: downloads, the camera's session) when idle or asked with `force`: decided under the jobs' and the state's
   locks, so no render, recording or delete begins after it; every call refused from then on, before the tier gate
-  ("x5desk moves into its window; call again in a few seconds"; camera writes waiting for their turn too); `force`
-  cancels its renders with "x5desk's window took over" (`host::TOOK`) and stops its recording; the answer goes first,
+  ("X5Desk moves into its window; call again in a few seconds"; camera writes waiting for their turn too); `force`
+  cancels its renders with "X5Desk's window took over" (`host::TOOK`) and stops its recording; the answer goes first,
   then a camera write in flight is waited for (10 s) and its serving ends: the accept loop ends (its listener leaves the
   socket: the window holds the lock), the fronts answer open requests -32603 and elect again, blocking on the lock, its
   own front shuts it down (K let go of last), elects and becomes the window's proxy, its client told
@@ -1669,7 +1669,7 @@ code uses them.
   value of another process's, or naming stdio or a closed descriptor, is said and the process starts afresh; a hand-over
   file it cannot read ends it, exit 1, so its client sees stdout's end rather than a front without its handshake). The
   new front replays the handshake to the window's host as after any re-election (`tools/list_changed` follows) and goes
-  on with those lines; a missing `--allow-dir` is only said then. Without a device the yielded host's "x5desk's window
+  on with those lines; a missing `--allow-dir` is only said then. Without a device the yielded host's "X5Desk's window
   took over" follows the front's "electing again", as before stage 6. The device goes with the old image (macOS: its
   IOKit user clients; Linux: its DRM descriptors): measured, the proxy then holds no device, 18 MB RSS and a 7 MB
   footprint, and opens a device of its own again once it hosts after the window. A failed `exec` is said on stderr and
@@ -1686,7 +1686,7 @@ code uses them.
   start: asked again only on `retry`, so no headless host yields again and again to a window that cannot host; not
   at all once the takeover's task ended, after a panic or once its host served: `Hosting::can_retry`), `Ending` (from
   the end's start on); `Hosting::on_change` tells the window each time the state changes (it repaints). Each `Client` or
-  `Failed` reason is also a line on stderr (`x5desk: agents: <why>`) and in the agents' log (`x5desk's window does not
+  `Failed` reason is also a line on stderr (`x5desk: agents: <why>`) and in the agents' log (`X5Desk's window does not
   host: <why>`, the host's file), once until the reason changes or the window serves. Until the outcome the window's
   camera worker connects no camera plugged in on its own (`Tap::defer`, which the window sets: it would race the host it
   takes over from for the USB claim, and a claim another process refused is never retried); every outcome but a wait
@@ -1740,14 +1740,14 @@ code uses them.
   `Release` after any change to the host, when the bind fails, after a split or a failed attach, and when the takeover's
   task ends; `way()` reads it before the host, so a look that sees the clear sees the host), `Endpoint` otherwise). The
   end (`end_async`, `end_blocking(bound)`, its drop):
-  calls refused ("x5desk's window is closing…"), a takeover under way given up (its lock wait and its reading stop), an
+  calls refused ("X5Desk's window is closing…"), a takeover under way given up (its lock wait and its reading stop), an
   attach under way dropped (it lets go of the lane and K; one done as the end began is ended by it), the accept loop
   ended (the socket goes: the window holds no lock), a split host's end waited for, `Host::shutdown` (the attached end),
   then the runtime ended with `shutdown_timeout` in what is left of the bound, never a plain drop (it blocks; on a
   runtime's thread, where tokio ends no runtime, the wait and that end run on a thread of their own). `window::END`
   (7 s) lets the attached end finish (stop 3 s, lane 3 s, the render worker's end beside them); a shorter bound leaves
   the rest to the next host.
-- Render worker (M4 stage 4; the window's host's backend since stage 5). A host of x5desk's window never renders on the
+- Render worker (M4 stage 4; the window's host's backend since stage 5). A host of X5Desk's window never renders on the
   window's device (its policy panics on an uncaptured error, and burn submits from threads of its own): its backend is
   `mcp::remote::Remote` (unix), every `Render` call one request line to a helper child, `x5desk mcp render-worker`,
   which runs M3's engine unchanged (`export::agent`, `Policy::Log`, its own device, its own `gpu-check` child, its
@@ -1789,7 +1789,7 @@ code uses them.
   cancelled, the states they reached sent, up to 0.5 s) and after the host's trim period (5 min) without a run or a
   request, counted from its last run's end or its last answer (a trim does not count, though one under way holds the
   exit back): not an error, one log line, nothing fails, and a call it left unread goes to the next child.
-  Ended otherwise (killed, crashed, another version), every run it had that was not finished reads failed "x5desk's
+  Ended otherwise (killed, crashed, another version), every run it had that was not finished reads failed "X5Desk's
   GPU worker for agents ended (signal 9, SIGKILL)" (one cancelled already reads cancelled), a call waiting for it fails
   likewise, the log says so ("the window's GPU is untouched"), and the next GPU call starts another on M3's schedule
   (`remote::RETRY`): at once after a child that worked (it answered a call, and its GPU's start if one was asked), else
@@ -1822,7 +1822,7 @@ code uses them.
   kills and reaps one that still runs. The window's
   encoders: `Attach::encoding` says what the window encodes now (a live output, the user's export; read on the host's
   threads like `uses`). While it does, an agent's export waits before its lane (`LiveSt::Waiting`, its `.part`
-  reserved): `job_status` shows `state: queued`, `phase: window_encoding` and `waiting_for: "x5desk's window is
+  reserved): `job_status` shows `state: queued`, `phase: window_encoding` and `waiting_for: "X5Desk's window is
   encoding: <what>"`, the watchdog leaves it (it has no run), `job_cancel` ends it at once, and it counts as an
   unfinished render (`unfinished`, `job_list`); once the window is done the poller submits the waiting exports in the
   order they came (the GPU down meanwhile: parked for the start task). Stills never wait. An export already on its lane
@@ -1874,7 +1874,7 @@ code uses them.
   (`mcp render-worker` its command line), its Library and Exports untouched (no media under its home, no job of its
   Exports printed, the agent's download not in the Library's downloaded list nor the download rows), closed by the hook
   while an agent's export runs: exit 0, a front hosts headless within the bound on a new socket, the export settled as
-  "x5desk's window closed", the worker gone), the takeover of a headless `--sim` host on the same dir (one connect of
+  "X5Desk's window closed", the worker gone), the takeover of a headless `--sim` host on the same dir (one connect of
   the window's, no refusal said), SIGTERM mid-export holding the camera (of two fronts one hosts, the export settled
   cancelled "its host ended before it finished", the worker gone, `usb.lock` free), the split endpoint (one refusal
   noted; again with the kept files shared, as Linux's split with one XDG_CONFIG_HOME: the window waits `HANDOVER` for
@@ -1955,7 +1955,7 @@ code uses them.
   has such changes (below; the trigger's last step chooses, `unsaved::first`), else the quit question (macOS's plain
   Quit has restored the window and activated the app already, above): each agent's render with its share made and its
   file, an agent's recording with its time (and when its timer stops it), "Your export: N running", "Live outputs: they
-  stop", and, beside those, "Downloads continue when an agent next uses x5desk" while agents' downloads are unfinished
+  stop", and, beside those, "Downloads continue when an agent next uses X5Desk" while agents' downloads are unfinished
   (`Unfinished::downloads`; a quit does not end them, so they alone ask nothing). Live outputs run until they are
   stopped, so Quit when done never waits for them (`Work::done`): with only those running the question offers Quit now
   and Cancel (`Work::waits`), and with agents' work or the user's exports too the outputs stop when the window closes.
@@ -1969,7 +1969,7 @@ code uses them.
   at a start, over a new project, before anything is edited. An agent's export the window's encoder holds back
   (`Unfinished::held`, the renders' `waits`) says what it waits for: "waits for your export" (waited for: it starts once
   the user's export ended) or, while the RTMP stream runs (`Work::stream`), "waits for your RTMP stream, which ends with
-  x5desk": the stream ends
+  X5Desk": the stream ends
   only with the window and the question is modal, so nobody could stop it, and Quit when done waits for neither (the
   close's end sweeps the export). While it shows, the screen under it takes no keys, as under the Export sheet (the
   Capture place's Space would press the shutter); Escape and a click outside it are its Cancel; it is drawn again each
@@ -1987,7 +1987,7 @@ code uses them.
   pick on Linux or Windows) end the question (Quit when done's wait too, agents let on again) and make it a close as
   any other, without `MAY_CLOSE`: the trigger holds it up, the window shown, for the unsaved project's question, whose
   Save or Don't Save asks for the close again (the quit question then follows while work runs). Both go through
-  `on_exit` as any close (agents' renders swept "x5desk's window closed", the agent's recording stopped, the user's
+  `on_exit` as any close (agents' renders swept "X5Desk's window closed", the agent's recording stopped, the user's
   exports cancelled by `Exp`'s drop); Cancel lets agents on again after Quit when done (agents' Pause untouched), also
   while it waits. Nothing unfinished: no question, the close goes on. Closes that must
   go through set `main::MAY_CLOSE` first: the test hooks' (`close=`, the screenshot's, the run's end with its queue),
@@ -2046,7 +2046,7 @@ code uses them.
   `quithand`'s one then say "not reached" (`window: <case>: NOT REACHED …`, and the run's last line `window: done in …
   s; NOT REACHED: …` instead of `window: passed …`; the run still passes) while their rounds go on; `quithand`'s also
   where macOS's cooperative activation refuses the app's own quit event (`aequit=`) on an unlocked screen (`reached_or`;
-  the Dock's real Quit activated x5desk, by hand on 2026-12-14); all else there is a plain check, as AppKit minimises
+  the Dock's real Quit activated X5Desk, by hand on 2026-12-14); all else there is a plain check, as AppKit minimises
   and restores and the window draws on a locked screen too; app's `quit::tests::work`, `held`, `live` (a live output is
   work, listed, never waited for), `asks` (`would_ask` and `pass_would_ask`), `buttons` (the question's buttons, Escape
   and a click outside it answer as they say, by AccessKit's nodes; no Quit when done in the wait, nor with only live
@@ -2129,13 +2129,13 @@ code uses them.
   not loaded or not dropped.
 - Menus and shortcuts (the menus' stages 2 to 5, `menu.rs`, `menu/run.rs`, the logo's popup `menu/popup.rs`, macOS's bar
   `menu/mac.rs` above; the user's request: every shortcut works on Linux and Windows with Ctrl in place of Cmd, from one
-  command table, none firing twice). `menu::BAR` is that table, built on every OS: x5desk, File, Edit, View, Playback,
+  command table, none firing twice). `menu::BAR` is that table, built on every OS: X5Desk, File, Edit, View, Playback,
   Clip, Camera, Stream, Window and Help, each item an id (`file.save`, the hooks' and tests' name), a US English title
   (a l10n source: "Minimise" is en-GB's one entry), what runs it (`Do`: a `Cmd` of ours, AppKit's nil-target selector
   with or without one, macOS's Quit, which stays `finder.rs`'s, File › Open Recent's submenu, built from the Library's
   recent list), its key on each OS (`Keys`, `Key`: `cmd` is egui's COMMAND, Cmd on macOS and Ctrl elsewhere, `ctrl`
   macOS's Control) and its second keys (`also`: Redo's Cmd/Ctrl+Y, Zoom In's Cmd/Ctrl+=, Refresh's F5 off macOS); off
-  macOS Full Screen is F11 and x5desk Help F1. `menu::enabled` decides over `menu::State`, which each `ui` pass
+  macOS Full Screen is F11 and X5Desk Help F1. `menu::enabled` decides over `menu::State`, which each `ui` pass
   publishes at its end (`App::menu_state`, `menu::publish`: an `AtomicU64` for the hooks' threads; `App.menu` keeps it
   for the next pass's keymap and popup): the place; a modal state (the Export sheet, the quit question, the unsaved
   project's, Stop agents' jobs, Disconnect, the camera's and Bluetooth's questions as the last pass drew them,
@@ -2214,7 +2214,7 @@ code uses them.
     get it); Clear Menu empties the list, its file too (`Library::clear_recents`), and so the browser's Recent source,
     but not the Edit place's media: the user's opens go into a list of their own for those too (`Library::opened`,
     `Library::videos`; `<config>/x5desk/media` beside `recent`, whose files it lacks it takes over at each start,
-    `Recent::load`: all of them on the first start with it, later an older x5desk's opens). Go Live and Stop Streaming
+    `Recent::load`: all of them on the first start with it, later an older X5Desk's opens). Go Live and Stop Streaming
     are the Stream place's buttons' (`Live::go_live`, `Live::stop`), handed to the output thread at once, as no pass of
     the Stream place may follow. Disconnect while the window hosts agents leaves its agent question to
     `App::agents_acts`, which reads `Hosting::recording` as that pass ends, so it asks on any place (`Cam::agent_rec` is
@@ -2226,8 +2226,8 @@ code uses them.
     left opens the menus). Drawn only while no menu bar of the table's is up (`menu::native`: on Linux and Windows, on
     macOS under the hook's `menubar=off`), from the same table, so no title, key or rule is written twice: File, Edit,
     View, Playback, Clip, Camera, Stream and Help as egui submenus (`SubMenuButton`), File › Open Recent a submenu of
-    File's (the entries published with the state, `App.recent`, a gone file's off, then Clear Menu), then About x5desk,
-    Settings… and Quit x5desk; neither macOS's own items nor its Window menu. A row is the item's title, its first key
+    File's (the entries published with the state, `App.recent`, a gone file's off, then Clear Menu), then About X5Desk,
+    Settings… and Quit X5Desk; neither macOS's own items nor its Window menu. A row is the item's title, its first key
     as Help writes it (`Key::text`) and, for a place, the rail's checkmark, enabled by `menu::enabled` over the state
     the last pass published; a menu higher than the window scrolls. The logo is then a button and the rail's first Tab
     stop; a click opens the popup beside the rail or closes it, F10 too (the keymap's `Keymap.f10`, once a press, not at
@@ -2322,7 +2322,7 @@ code uses them.
     is open and keyless again once it closed, the full-screen item ours, Fn-F on AppKit's hidden one, Services, Windows
     and Help ours, no Edit extras, no tab items in View or Window, the Edit responder in its slot and, taken out by the
     dump's `unchain`, back there after the next pass, the logo no button and nothing of its popup there, no defaults
-    file written), `menuplaces` (Cmd-1 to Cmd-5 and Cmd-, by real presses and their items, x5desk Help's, About's and
+    file written), `menuplaces` (Cmd-1 to Cmd-5 and Cmd-, by real presses and their items, X5Desk Help's, About's and
     Keyboard Shortcuts' pages, each once; the sizes' keys with the hidden Cmd-=, each once; a US Shift-Cmd-0 matching no
     item and running nothing, then Cmd-0 Actual Size's, once (German's "=" as egui gets it is `menu::tests::keymap`'s);
     with `X5_MENU_FULLSCREEN=1` full screen on and off by Control-Cmd-F and by Fn-F, the item's title following),
@@ -2449,7 +2449,7 @@ code uses them.
   `card_open` of the simulated camera's card: the note, Back to the camera); app's `activity::tests::head_lines`,
   `head_shows` (the header as drawn: AccessKit's labels and buttons in tree order, the same as it kept for the hook,
   `Head::drew`; each button by its node, and what pressing one gives), `confirm::tests::asks`, `press::tests::passes`,
-  `settings::tests::tiers` (a later x5desk's tier skipped and kept by a switch), `agents_card` (its note drawn),
+  `settings::tests::tiers` (a later X5Desk's tier skipped and kept by a switch), `agents_card` (its note drawn),
   `library::tests::tiles` (no note for the worker's own card; the note for the host's while the album shows it); mcp's
   `config::tests::unknown`, `window::tests::pause_reserve`, `pause_download`, `pause_record` (a call held past its first
   look while Stop or the Disconnect pauses: refused, nothing of it runs), `wraps` (Take over now leaves nothing to force
@@ -2465,14 +2465,14 @@ code uses them.
   into 0–360° before it narrows to `f32`, so any finite one stays finite; `pitch_deg` within ±90°, `fov_deg` 1–360°,
   the app holding it within the preset's range; what is not given stays) and `view_frame` (`subdir`).
   They are listed with the tier on every host, so the lists match across hosts; `call_tool`'s
-  gate beside the GPU one refuses them where no window's player is: "needs x5desk's window: these drive its player;
-  the user opens x5desk, then call again" (every headless host), or, a window's host without one, that it gives none.
+  gate beside the GPU one refuses them where no window's player is: "needs X5Desk's window: these drive its player;
+  the user opens X5Desk, then call again" (every headless host), or, a window's host without one, that it gives none.
   Pause and the quit's hold refuse them as any new call. The window hands its host an `Arc<dyn Player>`
   (`Attach::player`: `agent::Viewer`, below); the host calls it on blocking threads only (`state`, `open` with the files
   it checked, canonical, as a `cam::work::Work`, `seek`, `play`, `pause`, `view`, each naming the file it read from
   `state` so the app refuses a change once another open replaced it, `settle`, `frame`; `Error`: nothing
   open, busy, late, closing, failed), each answered within a bound of the host's whatever the window does (2 s for the
-  quick ones, "x5desk's window's player is busy …; call again", `status` then `{available: true, note}`; an open 25 s;
+  quick ones, "X5Desk's window's player is busy …; call again", `status` then `{available: true, note}`; an open 25 s;
   a frame's draw 10 s; each step of a wait within the wait, a step still going counting as not settled): past it the
   tool answers and the call ends unseen on its blocking thread, so no call holds the host longer than `WAIT_MAX`
   (50 s; a test sums the bounds). At most `CALLS` (4) player calls are under way at once, those past their bound
@@ -2484,8 +2484,8 @@ code uses them.
   hold, and `play` at whether the window is shown (`rechecked`; the app checks streaming and runs under its lock,
   `Error::Busy`). Every refusal is
   mcp's, from `Player::state` (M4's R3): every tool but `view_frame` while a running live output shows the Viewer
-  ("x5desk's window is streaming this player; stop the output first (RTMP)"), `open_file` while the Viewer runs a Deep
-  Track, auto framing or a frame grab, `play` while the window is not shown (`Attach::shown`: "x5desk's window is not on
+  ("X5Desk's window is streaming this player; stop the output first (RTMP)"), `open_file` while the Viewer runs a Deep
+  Track, auto framing or a frame grab, `play` while the window is not shown (`Attach::shown`: "X5Desk's window is not on
   screen (minimised, hidden, covered or on another Space): playing would only play sound; view_frame shows any frame";
   stage 9 by hand: AppKit says a window covered by another app's or on another Space is not shown, so `play` is refused
   there too, while `seek`, `set_view` and `view_frame` work; on Linux winit reports a covered window only on X11, fully
@@ -2499,7 +2499,7 @@ code uses them.
   its first stitch still runs; only if the Viewer then shows the path it opened (`Open::path` is the `Work`'s as
   given), else "opened it, but another open (the user's or another agent's) replaced it meanwhile: the Viewer shows
   <path or no X5 recording>", also in place of a settling error. Once opened it never answers as a call not made: a
-  state read that does not come reads "opened it, but x5desk's window's player has not answered since (<why>): status
+  state read that does not come reads "opened it, but X5Desk's window's player has not answered since (<why>): status
   or view_frame shows what the Viewer shows", a settling step that found no seat counts as not settled. `seek`'s note
   on a time past the end takes the length the player has after the seek while it shows the same file. `view_frame`
   steps it for up to 30 s ("still stitching (the first stitch compiles GPU kernels); call again"), has the window draw
@@ -2519,10 +2519,10 @@ code uses them.
   seat (`rechecked`), open_file's answers once opened (`opened_then`), another open meanwhile (`replaced_meanwhile`,
   and before a change reaches the player, `changed_meanwhile`),
   Pause, the paths (a proxy beside its recording and alone), the player's errors and a panic; `config::tests::player`,
-  `older` (what this x5desk writes with `player`, as a frozen copy of M4a's host reading takes it: the others on).
+  `older` (what this X5Desk writes with `player`, as a frozen copy of M4a's host reading takes it: the others on).
 - Player for agents (M4 stage 8b; the app's `library/agent.rs`, `Library::open_agent`, `player.rs`'s agents' part).
   `agent::Viewer` implements `mcp::player::Player` over the Library's player; `main::hosting` hands it to the window's
-  host (unix, `Attach::player`), so `NO_PLAYER` is unreachable there, and a headless host still answers "needs x5desk's
+  host (unix, `Attach::player`), so `NO_PLAYER` is unreachable there, and a headless host still answers "needs X5Desk's
   window". Its calls come on the host's blocking threads and never wait for the window's frame but for an open: the
   Library publishes what it shows in a slot each time its open item changes (`agent::Shown`: a `Weak` of its player,
   shared with the live outputs; whether an agent opened it; its last Grab still with the player it grabbed from), and a
@@ -2630,7 +2630,7 @@ code uses them.
   `allow_frozen: true`, which exports it with repeated frames and counts them (`concealed_frames`); a still ends done
   with `concealed`. The job tools take both kinds under one numbering: `job_status` and `job_wait` (50 s a call at most,
   then called again) in frames, with the settings and a phase (`gpu_starting`, `window_encoding`: an export held back
-  while x5desk's window encodes, `waiting_for` says what; `waiting`, `detecting`: the blur pass,
+  while X5Desk's window encodes, `waiting_for` says what; `waiting`, `detecting`: the blur pass,
   `setting_up`, `compiling`: the first RAFT flow, `frames`, `finishing`), progress the frames searched and made plus a
   creep while none comes (a quarter of what is left to the next every 5 s) out of the frames to search (the record's
   `search`, so the total holds from the first answer) + the frames + 1, a notification a second at most (while detecting
@@ -2709,7 +2709,7 @@ code uses them.
   4 × 4 clear read back within 5 s. A failed probe makes it `Dead`: GPU tools off until the server restarts (Claude
   Code: `/mcp`, reconnect), every run of the host cancelled (a submit under way marked: it cancels the run it gets
   back) and settled failed 15 s later at the latest; a parked or waiting job never touched the device and is left (an
-  export held back while it was being submitted loses that mark with the hold). On a host of x5desk's window the render
+  export held back while it was being submitted loses that mark with the hold). On a host of X5Desk's window the render
   worker that lost its device is retired instead (Render worker, above): GPU tools stay on, the next GPU call starts a
   new worker with a new device, the waiting jobs and a submit under way go there (no loss mark on those: the retired
   worker fails what it takes itself), and the poller handles that worker's loss too (`Render::epoch`), stopping only
@@ -2737,7 +2737,7 @@ code uses them.
   wedged driver. While one is unfinished the poller holds `cam::awake::keep()` (macOS: no idle sleep; Linux: nothing
   yet).
 - Renders: records and files. Render jobs are kept in `mcp-renders` beside `mcp-jobs`, under its lock, a JSON object a
-  line (an older x5desk never reads it), their handles from the jobs' numbering; never resumed by another host. A host
+  line (an older X5Desk never reads it), their handles from the jobs' numbering; never resumed by another host. A host
   keeps every unfinished one and the newest 100 finished (`renders::KEEP`, its own pruned as they end; downloads keep
   their own 100). Renders don't hold the camera. The reservation, under `jobs` → `q` → `runs`: the host not ending
   (`closing`, set by the end's sweep under `jobs`), at most 16 unfinished render jobs, the free space
@@ -2781,13 +2781,13 @@ code uses them.
 - Test hooks: `X5DESK_MCP_ENDPOINT=<path or pipe name>` overrides the endpoint; without it `--sim` and `X5DESK_TEST` use
   none (they never probe or bind the user's). `X5DESK_TEST` without `--sim` keeps the agent folder and log in
   `$TMPDIR/x5desk-mcp-<pid>` and no thumbnail cache (`Opts::dir`), with its token `mcp-dir=<dir>` (stage 9) in `<dir>`,
-  which several processes share (x5desk's window's `agents=` too), its tiers then from `<dir>/mcp` as a host reads its
+  which several processes share (X5Desk's window's `agents=` too), its tiers then from `<dir>/mcp` as a host reads its
   tiers file, which may enable any tier, `delete` and `untested` too, also for a real camera (`cli::hook_dir`; without
   the token `X5DESK_MCP_TIERS` gives a real camera at most `read,local`), and its token
   `mcp-print` prints a line through
   `println!` before serving (which the guard puts on stderr); with `--sim`, its token `mcp-sim-dir` keeps the simulated
   camera's dirs (agent folder, log, records) in `$TMPDIR/x5desk-mcp-<pid>`, for a process test to read after the end
-  (`mcp-sim-dir=<dir>`: in `<dir>`, which several processes share, x5desk's window's `msim=` too: one camera by its
+  (`mcp-sim-dir=<dir>`: in `<dir>`, which several processes share, X5Desk's window's `msim=` too: one camera by its
   `usb.lock`, one fake card, `sim::ALBUM`, one kept state), `mcp-sim-rate=<MB/s>` the simulated camera's rate per
   tunnel connection (a download uses 4; 8 by default), `mcp-noexec` makes the start again after a yield fail (its
   `exec` of a path that is not there), and `mcp-noattach` keeps burn off the device, as a failed attach would (RAFT
@@ -2848,7 +2848,7 @@ code uses them.
   Each phase's bound keeps what may follow it, overruns included, within the 15 minutes; set, `X5_CAMERA_WINDOW` fails
   where no window opens, libtest's arguments leave the test out or `X5_WINDOW_CASES` names anything but its cases.
   Agents' connects set no clock (nor try to: no "time sync" note), the window's own connect sets it, as the user's
-  x5desk does at every connect. Its dry run is the same case functions on the simulated camera (`msim=`, `--sim`; its
+  X5Desk does at every connect. Its dry run is the same case functions on the simulated camera (`msim=`, `--sim`; its
   capture time kept on the shared card), named through `X5_WINDOW_CASES` (`x5`: all of them, with `x5guards`: a stray
   photo left alone, a failed, a stuck, a crashed (its recording stopped by its start), a refused-claim and a
   download-cut case (its kept download forgotten, its clip's delete not refused) cleaned up after; `x5resume`'s rate

@@ -1,4 +1,4 @@
-//! The player tools against the fake player (`player::tests::Fake`): hosts on simulated cameras, a host of x5desk's
+//! The player tools against the fake player (`player::tests::Fake`): hosts on simulated cameras, a host of X5Desk's
 //! window played by a test-owned camera worker, files in temp dirs.
 
 use super::*;
@@ -116,7 +116,7 @@ async fn headless(d: &Dir, tiers: &str) -> On {
     }
 }
 
-/// A host of x5desk's window (its camera worker on a simulated camera of its own) with `tiers` and `player`, the
+/// A host of X5Desk's window (its camera worker on a simulated camera of its own) with `tiers` and `player`, the
 /// window shown, the dir's files readable.
 async fn window(d: &Dir, tiers: &str, player: Option<Arc<Fake>>) -> On {
     let w = d.0.join("w");
@@ -774,7 +774,7 @@ async fn fails() {
     *f.fail.lock().unwrap() = Some(Error::Busy(format!("{STREAMING} (Syphon)")));
     assert!(err(c, "pause", json!({})).await.contains("(Syphon)"));
     *f.fail.lock().unwrap() = Some(Error::Late(
-        "x5desk's window did not open it within 20 s".into(),
+        "X5Desk's window did not open it within 20 s".into(),
     ));
     assert!(
         err(c, "open_file", args("open_file", &d))
@@ -784,7 +784,7 @@ async fn fails() {
     f.panic.store(true, Relaxed);
     let e = err(c, "seek", json!({ "time_s": 1 })).await;
     assert!(
-        e.starts_with("x5desk's window's player panicked: ")
+        e.starts_with("X5Desk's window's player panicked: ")
             && e.contains("the fake player's seek panics"),
         "{e}"
     );
@@ -833,7 +833,7 @@ async fn bounded() {
     assert_eq!(
         e,
         format!(
-            "x5desk's window did not draw the frame within {}; call again",
+            "X5Desk's window did not draw the frame within {}; call again",
             secs(DRAW)
         )
     );
@@ -845,7 +845,7 @@ async fn bounded() {
     assert_eq!(
         e,
         format!(
-            "x5desk's window did not open it within {}; it may still open: status or view_frame shows what the \
+            "X5Desk's window did not open it within {}; it may still open: status or view_frame shows what the \
              Viewer shows",
             secs(OPENING)
         )
@@ -1085,7 +1085,7 @@ async fn opened_then() {
     assert_eq!(
         text(&r),
         format!(
-            "opened it, but x5desk's window's player has not answered since (no answer within {}): status or \
+            "opened it, but X5Desk's window's player has not answered since (no answer within {}): status or \
              view_frame shows what the Viewer shows",
             secs(QUICK)
         )
@@ -1111,7 +1111,7 @@ async fn opened_then() {
     assert!(v.get("note").is_none(), "{v}");
     let since = |why: &str| {
         format!(
-            "opened it, but x5desk's window's player has not answered since ({why}): status or view_frame shows \
+            "opened it, but X5Desk's window's player has not answered since ({why}): status or view_frame shows \
              what the Viewer shows"
         )
     };

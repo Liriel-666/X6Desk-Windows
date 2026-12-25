@@ -77,7 +77,7 @@ pub struct Lib {
 unsafe impl Send for Lib {}
 unsafe impl Sync for Lib {}
 
-/// Syphon.framework, opened once and never closed. Looked for in x5desk.app's Contents/Frameworks, then at
+/// Syphon.framework, opened once and never closed. Looked for in X5Desk.app's Contents/Frameworks, then at
 /// `$X5DESK_SYPHON` (a .framework), then where the script builds it ([`dev`]). A hardened release build loads only a
 /// framework signed by its own team, whichever is found. Not found, the error starts with [`MISSING`].
 pub fn lib() -> Result<&'static Lib, &'static str> {
