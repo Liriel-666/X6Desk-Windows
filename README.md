@@ -192,11 +192,11 @@ git lfs install
 ```
 
 ```bash
-git clone https://github.com/anlumo/x5desk.git
+git clone https://github.com/anlumo/X5Desk.git
 ```
 
 ```bash
-cd x5desk && cargo build --release --locked -p app
+cd X5Desk && cargo build --release --locked -p app
 ```
 
 The app is `target/release/x5desk`. The workspace's release profile keeps line tables, which makes that binary about
@@ -406,7 +406,7 @@ another camera client. Without `--watch` it reads once and closes. Exit codes ar
 
 Thanks to everyone who has helped build x5desk:
 
-- [Joey Babcock](https://github.com/joeybab3) started the Windows port ([#2](https://github.com/anlumo/x5desk/pull/2)).
+- [Joey Babcock](https://github.com/joeybab3) started the Windows port ([#2](https://github.com/anlumo/X5Desk/pull/2)).
 
 ## License
 
@@ -424,7 +424,7 @@ That covers what you do with the app, not only its code: making videos for a com
 work, footage for sale, a monetized channel) is a commercial use and not permitted. The license makes no claim on what
 you export: a video made for a non-commercial purpose is yours without conditions.
 
-Required Notice: Copyright 2026 Andreas Monitzer (https://github.com/anlumo/x5desk)
+Required Notice: Copyright 2026 Andreas Monitzer (https://github.com/anlumo/X5Desk)
 
 It is non-commercial because of what it bundles. The neural networks compiled into the app are published under
 permissive licenses, but several were trained on datasets whose terms allow non-commercial use only, and one on data

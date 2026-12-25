@@ -7,7 +7,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Unofficial desktop app for the Insta360 X5 360° camera: player, editor, camera control, live output and export'
 arch=('x86_64')
-url='https://github.com/anlumo/x5desk'
+url='https://github.com/anlumo/X5Desk'
 # the app's own; then what it bundles: crates, models, fonts (licenses/crates/INDEX.txt)
 license=('PolyForm-Noncommercial-1.0.0' 'Apache-2.0' 'Apache-2.0 WITH LLVM-exception' 'BSD-2-Clause'
          'BSD-3-Clause' 'BSL-1.0' 'CC0-1.0' 'CDLA-Permissive-2.0' 'ISC' 'MIT' 'MPL-2.0' 'OFL-1.1' 'Ubuntu-font-1.0'
@@ -20,7 +20,7 @@ optdepends=('bluez: the camera over Bluetooth'
 provides=('x5desk')
 conflicts=('x5desk')
 options=('!strip' '!debug')
-source=("https://github.com/anlumo/x5desk/releases/download/v$pkgver/x5desk-$pkgver-x86_64-linux.tar.gz")
+source=("https://github.com/anlumo/X5Desk/releases/download/v$pkgver/x5desk-$pkgver-x86_64-linux.tar.gz")
 sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
 
 package() {

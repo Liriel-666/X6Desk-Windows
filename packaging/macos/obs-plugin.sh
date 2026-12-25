@@ -93,7 +93,7 @@ if [[ -n $top && $top -ef $root ]] && commit=$(git -C "$root" rev-parse HEAD 2> 
 else
   commit="unknown (built outside git)"
 fi
-echo "x5desk-obs $version is built from the source at https://github.com/anlumo/x5desk, commit $commit" > "$res/SOURCE"
+echo "x5desk-obs $version is built from the source at https://github.com/anlumo/X5Desk, commit $commit" > "$res/SOURCE"
 # "libc v0.2.191 MIT OR Apache-2.0": the crates in the plugin, without obs itself
 tree=$(cd "$root" && cargo tree -p obs -e normal --target aarch64-apple-darwin --prefix none --offline --locked \
   --format '{p} {l}')
