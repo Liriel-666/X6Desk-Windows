@@ -411,7 +411,14 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   the clips hold almost no plate an export hides either (a pass over all of v635: 5 detections, none hidden), so
   `privacy_parity` compares plate detections only; the M4 figures (1.6 times the span, 160 MB freed by the trim)
   predate our detector.
-- [ ] **The window test's `encoding` failed for a while on 2026-12-20, cause unknown.** Four of four runs between 07:55
+- [ ] **The window test fails when other programs hold the CPU.** On 2026-12-26 (42d2f67, COSMIC through XWayland,
+  Radeon 8060S, other projects' builds, load 56–82) 63 of the 71 cases passed. `encoding` (5 of 6 runs), `quitexp`
+  (4 of 4), `quitshot` (3 of 3), `quitcl` and `quitrtmp` never said "exportfile: the exports wait for" within 60 s;
+  `lease`, `popup` and `menuextras` (its window drew 1 frame in some 10 s) failed once each. With nothing changed but
+  the test's scope at `systemd-run -p CPUWeight=10000`, all but `quitcl` passed on the first try, `encoding`,
+  `quitexp` and `quitshot` at load 53–65. Left: `quitcl` then failed twice because its 60 s export was done in 28 s,
+  before the window was ready (it passed at load 16); a longer clip would fix it.
+  Probably the same cause: `encoding` failed for a while on 2026-12-20. Four of four runs between 07:55
   and 08:01 never said "exportfile: the exports wait for" within 60 s (the window kept drawing at 60 fps; the Viewer
   never counted as idle); from 08:20 on the same code passed 11 of 11 and a build of 2026-12-16 01:31 5 of 5. In the
   failed runs the window's GPU check took 0.9–1.0 s against 0.16–0.21 s in cold runs by hand, so GPU or host were slow
