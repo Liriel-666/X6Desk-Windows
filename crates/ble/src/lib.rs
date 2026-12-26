@@ -673,6 +673,19 @@ const T: Duration = Duration::from_secs(10);
 /// How long dropping the last [`Camera`] waits for the disconnect. BlueZ answers `Disconnect` once the link is down;
 /// a link task stuck in a write to a hung camera only gets there after the ATT timeout (30 s).
 const BYE: Duration = Duration::from_secs(5);
+/// How long the camera may be busy switching its Wi-Fi mode (505), and the pause before it is asked again.
+const SWITCH: Duration = Duration::from_secs(50);
+const AGAIN: Duration = Duration::from_secs(1);
+
+/// `f`'s request, sent again until `end` while the camera is busy switching its Wi-Fi.
+fn switched<R>(end: Instant, mut f: impl FnMut() -> Result<R>) -> Result<R> {
+    loop {
+        match f() {
+            Err(Error::Status(505, _)) if Instant::now() + AGAIN < end => thread::sleep(AGAIN),
+            r => return r,
+        }
+    }
+}
 
 fn dec<M: Message + Default>(b: Vec<u8>) -> Result<M> {
     Ok(M::decode(&b[..])?)
@@ -883,6 +896,8 @@ impl Camera {
 
     /// Station mode: `WRITE_WIFI_MODE{STA}`, `PHONE`, `JOIN_STATION{ssid, password}`, then the camera's join result
     /// (8232) within `t`. `PHONE` says maker "x5desk", the OS as version (whether the camera cares is unknown).
+    /// The camera answers the mode before it has switched and refuses what follows with 505 until then: each request
+    /// is sent again for up to [`SWITCH`].
     pub fn station(&self, ssid: &str, password: &str, t: Duration) -> Pending<msg::StationNote> {
         let q = msg::JoinStation {
             station: Some(msg::Station {
@@ -892,15 +907,20 @@ impl Camera {
             }),
         };
         self.flow(move |c| {
-            let w = c.note(code::STATION_NOTE, 3 * T + t, true);
-            c.set_wifi_mode(msg::STA, "").wait()?;
+            let end = Instant::now() + SWITCH;
+            switched(end, || c.set_wifi_mode(msg::STA, "").wait())?;
             let p = pb::Phone {
                 maker: "x5desk".into(),
                 os: std::env::consts::OS.into(),
             };
-            c.send(code::PHONE, p.encode_to_vec(), T, unit).wait()?;
-            c.send(code::JOIN_STATION, q.encode_to_vec(), T, unit)
-                .wait()?;
+            let p = p.encode_to_vec();
+            switched(end, || c.send(code::PHONE, p.clone(), T, unit).wait())?;
+            let q = q.encode_to_vec();
+            let w = switched(end, || {
+                let w = c.note(code::STATION_NOTE, T + t, true);
+                c.send(code::JOIN_STATION, q.clone(), T, unit).wait()?;
+                Ok(w)
+            })?;
             dec(w.wait()?)
         })
     }

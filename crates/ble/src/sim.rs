@@ -238,6 +238,7 @@ mod tests {
     use super::*;
     use crate::{code, msg, pb};
     use prost::Message;
+    use std::sync::{Arc, Mutex};
 
     /// Scan, find, connect, a request, authorization through the camera's answer (8209), station mode (8232), a
     /// timeout, a lost link: the real session code on the simulated link.
@@ -337,5 +338,48 @@ mod tests {
         assert!(c.link().first.is_none());
         let r = c.raw(code::READ_SETTINGS, vec![], Duration::from_millis(100));
         assert!(matches!(r.wait(), Err(Error::Timeout)));
+    }
+
+    /// Station mode on a camera that takes a while to switch: 505 to the mode once and to the join twice, then the
+    /// join's result. Past the deadline, and on any other status, the answer stands.
+    #[test]
+    fn station_busy() {
+        let mut a = Adv::test("X5 SIM001");
+        a.dev = crate::Dev("sim/X5".into());
+        let log = Arc::new(Mutex::new(vec![]));
+        let l = log.clone();
+        let (b, _ev, _sim) = Ble::sim(vec![a], move |c, _, s| {
+            let mut l = l.lock().unwrap();
+            l.push(c);
+            let n = l.iter().filter(|x| **x == c).count();
+            match c {
+                code::WRITE_WIFI_MODE if n == 1 => (505, vec![]),
+                code::JOIN_STATION if n < 3 => (505, vec![]),
+                code::JOIN_STATION => {
+                    let r = msg::StationNote {
+                        result: 5,
+                        station: None,
+                    };
+                    s.note(code::STATION_NOTE, &r.encode_to_vec());
+                    (200, vec![])
+                }
+                _ => (200, vec![]),
+            }
+        })
+        .unwrap();
+        let d = b.find("IAH0000SIM001", Duration::from_secs(2)).wait();
+        let c = b.connect(&d.unwrap().dev).wait().unwrap();
+        let r = c.station("Home", "secret", Duration::from_secs(2)).wait();
+        assert_eq!(r.unwrap().result, 5);
+        let (m, p, j) = (code::WRITE_WIFI_MODE, code::PHONE, code::JOIN_STATION);
+        assert_eq!(*log.lock().unwrap(), [m, m, p, j, j, j]);
+        for (s, end) in [(505, Instant::now()), (504, Instant::now() + crate::SWITCH)] {
+            let mut n = 0;
+            let r = crate::switched::<()>(end, || {
+                n += 1;
+                Err(Error::Status(s, None))
+            });
+            assert!(matches!(r, Err(Error::Status(x, None)) if x == s) && n == 1);
+        }
     }
 }

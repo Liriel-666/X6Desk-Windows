@@ -167,6 +167,38 @@ fn station_read() {
     }
 }
 
+/// A join the camera reports without an address (seen on an X5 that was on the network): said so, the address typed
+/// before stays.
+#[test]
+fn join_no_address() {
+    let open: Open = Box::new(|| {
+        let mut w = Net::default();
+        let (b, ev, _) = Ble::sim(vec![adv()], move |c, q, s| match c {
+            code::JOIN_STATION => {
+                let r = msg::StationNote {
+                    result: 5,
+                    station: None,
+                };
+                s.note(code::STATION_NOTE, &r.encode_to_vec());
+                (200, vec![])
+            }
+            _ => answer(c, q, s, &mut w),
+        })?;
+        Ok((b, ev))
+    });
+    let mut b = Bt::new(&egui::Context::default(), open, "client-id".into(), vec![]);
+    b.addr = "192.168.1.9".into();
+    b.tx.send(Cmd::Connect(adv().dev)).unwrap();
+    until(&mut b, 3.0, |s| s.conn == Conn::On);
+    b.tx.send(Cmd::Join("HomeNet".into(), "secret pw".into()))
+        .unwrap();
+    until(&mut b, 5.0, |s| s.sta.is_some());
+    assert_eq!(b.st.sta, Some((5, "HomeNet".into(), String::new())));
+    let note = "the camera joined HomeNet but doesn't say its address";
+    assert_eq!(b.st.note, Some((note.into(), false)));
+    assert_eq!(b.addr, "192.168.1.9");
+}
+
 /// Pairing cancelled on this side withdraws the camera's prompt; a lost link resets the state; commands that need a
 /// camera say so.
 #[test]

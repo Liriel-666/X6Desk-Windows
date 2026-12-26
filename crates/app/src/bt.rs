@@ -129,6 +129,9 @@ fn why(e: &Error) -> String {
         Error::Refused(1) => t("refused on the camera").into(),
         Error::Refused(2) => t("the camera's prompt timed out").into(),
         Error::Timeout => t("no answer in time").into(),
+        Error::Status(505, _) => {
+            t("the camera is still switching its Wi-Fi: try again in a moment").into()
+        }
         e => e.to_string(),
     }
 }
@@ -405,6 +408,11 @@ impl W {
                     let ok = matches!(k, 0 | 5);
                     let r = joined(k);
                     let n = match ok {
+                        true if ip.is_empty() => tr!(
+                            "the camera {result} {ssid} but doesn't say its address",
+                            result = r,
+                            ssid = s
+                        ),
                         true => tr!(
                             "the camera {result} {ssid} at {ip}",
                             result = r,
@@ -572,9 +580,10 @@ impl Bt {
 
     pub fn tick(&mut self) {
         while let Ok(s) = self.rx.try_recv() {
-            // a new join or read fills the address in
+            // a new join or read fills the address in; one without an address leaves what was typed
             if let Some((0 | 5, _, ip)) = &s.sta
                 && s.sta != self.st.sta
+                && !ip.is_empty()
             {
                 self.addr.clone_from(ip)
             }
@@ -799,6 +808,18 @@ impl Bt {
         if let Some((k, ssid, ip)) = &s.sta {
             let r = joined(*k);
             match k {
+                // seen on an X5 (2026-12-26): on the network, its address empty here and in a read minutes later
+                0 | 5 if ip.is_empty() => viewer::text(
+                    ui,
+                    &tr!(
+                        "The camera {result} {ssid} but doesn't say its address there: look it up in your router and \
+                         type it below.",
+                        result = r,
+                        ssid
+                    ),
+                    12.0,
+                    SECOND,
+                ),
                 0 | 5 => viewer::text(
                     ui,
                     &tr!(

@@ -564,7 +564,6 @@ mod tests {
     fn station() {
         let mut m = sim(Some(false));
         let r = m.c.station("home", "secret", Duration::from_secs(5));
-        m.step(); // waiter for 8232
         m.step();
         // WRITE_WIFI_MODE{1, STA}, PHONE, JOIN_STATION.
         assert_eq!(
@@ -578,6 +577,7 @@ mod tests {
         let o = m.out();
         assert_eq!(&o[0][7..9], &code::PHONE.to_le_bytes());
         m.ok(2, &());
+        m.step(); // waiter for 8232
         m.step();
         assert_eq!(
             m.out(),
