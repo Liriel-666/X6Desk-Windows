@@ -1049,6 +1049,9 @@ impl W {
                     self.retry = Some(Instant::now() + Duration::from_secs(5))
                 }
                 let m = match e {
+                    Error::Silent(_) if self.info.net => {
+                        format!("the camera took the Wi-Fi connection but does not answer ({e})")
+                    }
                     Error::Silent(_) => format!(
                         "the X5 is in app mode but does not answer ({e}): it may be asleep or hung. Wake it with \
                          its power button, or unplug and replug it, then press Connect"

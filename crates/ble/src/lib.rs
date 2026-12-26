@@ -894,6 +894,27 @@ impl Camera {
         })
     }
 
+    /// The access point's credentials ([`Camera::wifi`]); on a camera in another mode (station mode, after
+    /// [`Camera::station`]) its access point comes back first: `WRITE_WIFI_MODE{AP}`, then 8215 within `t`, or the
+    /// mode read back where that doesn't come.
+    pub fn own_wifi(&self, t: Duration) -> Pending<pb::settings::Wifi> {
+        self.flow(move |c| {
+            // a mode that cannot be read is left alone
+            if c.wifi_mode().wait().is_ok_and(|m| m != msg::AP) {
+                let w = switched(Instant::now() + SWITCH, || {
+                    let w = c.note(code::WIFI_UP, T + t, true);
+                    c.set_wifi_mode(msg::AP, "").wait()?;
+                    Ok(w)
+                })?;
+                match w.wait() {
+                    Err(Error::Timeout) if c.wifi_mode().wait()? == msg::AP => {}
+                    r => drop(r?),
+                }
+            }
+            c.wifi().wait()
+        })
+    }
+
     /// Station mode: `WRITE_WIFI_MODE{STA}`, `PHONE`, `JOIN_STATION{ssid, password}`, then the camera's join result
     /// (8232) within `t`. `PHONE` says maker "x5desk", the OS as version (whether the camera cares is unknown).
     /// The camera answers the mode before it has switched and refuses what follows with 505 until then: each request

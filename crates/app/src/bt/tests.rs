@@ -167,6 +167,31 @@ fn station_read() {
     }
 }
 
+/// Read access point on a camera left in station mode: its own network comes back first, and the address is the
+/// camera's on it.
+#[test]
+fn own_network() {
+    let log = Log::default();
+    let (mut b, _) = spawn_on(&log, home());
+    b.tx.send(Cmd::Connect(adv().dev)).unwrap();
+    until(&mut b, 3.0, |s| s.conn == Conn::On);
+    let n = log.lock().unwrap().len();
+    b.tx.send(Cmd::Ap).unwrap();
+    until(&mut b, 5.0, |s| s.ap.is_some());
+    let l = log.lock().unwrap()[n..].to_vec();
+    assert_eq!(
+        l.iter().map(|x| x.0).collect::<Vec<_>>(),
+        [
+            code::READ_WIFI_MODE,
+            code::WRITE_WIFI_MODE,
+            code::READ_SETTINGS
+        ]
+    );
+    let m = msg::WriteWifiMode::decode(&l[1].1[..]).unwrap();
+    assert_eq!(m.mode, msg::AP);
+    assert_eq!(b.addr, "192.168.42.1");
+}
+
 /// A join the camera reports without an address (seen on an X5 that was on the network): said so, the address typed
 /// before stays.
 #[test]

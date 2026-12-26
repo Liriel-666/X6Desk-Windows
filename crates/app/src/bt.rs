@@ -100,6 +100,9 @@ const ASK: Duration = Duration::from_secs(60);
 const WAKE: Duration = Duration::from_secs(30);
 const JOIN: Duration = Duration::from_secs(40);
 
+/// The camera's address on its own network.
+const OWN: &str = "192.168.42.1";
+
 struct W {
     up: Sender<St>,
     wake: Box<dyn Fn() + Send>,
@@ -312,7 +315,7 @@ impl W {
             }
             Cmd::Ap => {
                 if let Some(c) = self.need() {
-                    self.flow = Some(Flow::Ap(c.wifi()));
+                    self.flow = Some(Flow::Ap(c.own_wifi(WAKE)));
                     self.st.busy = Some("Reading the access point");
                 }
             }
@@ -587,6 +590,9 @@ impl Bt {
             {
                 self.addr.clone_from(ip)
             }
+            if s.ap.is_some() && s.ap != self.st.ap {
+                self.addr = OWN.into()
+            }
             self.st = s
         }
     }
@@ -759,7 +765,7 @@ impl Bt {
             }
             None => quiet(
                 ui,
-                "The name and password of the camera's own Wi-Fi network.",
+                "The name and password of the camera's own Wi-Fi network, which comes back on if the camera is on yours.",
             ),
         }
         quiet(
@@ -1002,6 +1008,9 @@ fn answer(c: u16, q: &[u8], s: &ble::Sim, w: &mut Net) -> (u16, Vec<u8>) {
         }
         code::WRITE_WIFI_MODE => {
             w.0 = msg::WriteWifiMode::decode(q).map_or(w.0, |m| m.mode);
+            if w.0 == msg::AP {
+                later(code::WIFI_UP, vec![])
+            }
             (200, vec![])
         }
         code::READ_WIFI_MODE => (200, msg::WifiModeReply { mode: w.0 }.encode_to_vec()),
