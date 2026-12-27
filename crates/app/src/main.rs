@@ -910,11 +910,15 @@ impl App {
         test: Option<Test>,
         lost: Option<settings::Gone>,
     ) -> App {
+        eprintln!("x5desk: init theme");
         theme::apply(&cc.egui_ctx);
+        eprintln!("x5desk: init theme done");
         if let Some(z) = test.as_ref().and_then(|t| t.zoom) {
             cc.egui_ctx.set_zoom_factor(z)
         }
+        eprintln!("x5desk: init stitch context");
         let cx = stitch::Ctx::new(&g.device, &g.queue);
+        eprintln!("x5desk: init stitch context done");
         let ch = test.as_ref().and_then(|t| t.cap.clone());
         let auto = test
             .as_ref()
@@ -945,6 +949,7 @@ impl App {
             || test.as_ref().is_some_and(|t| {
                 t.stats.is_some() || ch.as_ref().is_some_and(|h| h.stats.is_some())
             });
+        eprintln!("x5desk: init export");
         let mut exp = export::Exp::new(
             &g,
             &cx,
@@ -952,6 +957,7 @@ impl App {
             test.as_ref().and_then(|t| t.dest.clone()),
             test.is_some(),
         );
+        eprintln!("x5desk: init export done");
         // a test-hook run leaves the user's settings alone
         let mut prefs = match &test {
             Some(t) => settings::Prefs::hook(t.prefs.clone()),
@@ -1036,6 +1042,7 @@ impl App {
         {
             t.lib = t.lib.or(Some(library::Src::Card))
         }
+        eprintln!("x5desk: init camera");
         let mut cam = camera::Cam::new(
             &cc.egui_ctx,
             pane,
@@ -1048,6 +1055,7 @@ impl App {
             (open, first),
             test.is_none(),
         );
+        eprintln!("x5desk: init camera done");
         if let Some(t) = &test {
             cam.import = t.import;
             if let Some(d) = &t.dest {
@@ -1061,23 +1069,31 @@ impl App {
                 replay::cdrop(r, s(a), s(b), cam.cmds())
             }
         }
+        eprintln!("x5desk: init capture");
         let mut cap = capture::Capture::new(&g, &cx, &cc.egui_ctx, cam.tap.clone(), ch.clone());
         cap.real = real;
+        eprintln!("x5desk: init capture done; init live");
         let mut live = live::Live::new(&g, &cx, &cc.egui_ctx, test.as_ref().map(|t| t.out.clone()));
+        eprintln!("x5desk: init live done");
         // the RAFT worker the player and the editor share
+        eprintln!("x5desk: init still renderer");
         let still = player::still(&g, &cx);
+        eprintln!("x5desk: init still renderer done");
+        eprintln!("x5desk: init editor");
         let mut ed = editor::Editor::new(&g, &cx, &cc.egui_ctx, still.clone(), hook);
         ed.last = prefs.ed;
         ed.blank();
         ed.autox = (test.as_ref())
             .and_then(|t| t.autoedit.clone())
             .filter(|a| !a.is_empty());
+        eprintln!("x5desk: init editor done; init effects");
         let lab = lab::Lab::new(
             &g,
             &cx,
             &cc.egui_ctx,
             test.as_ref().map(|t| t.lab.clone()).filter(|h| h.on),
         );
+        eprintln!("x5desk: init effects done");
         let tab = match &test {
             Some(t) if t.live => Tab::Live,
             Some(t) if t.settings => Tab::Settings,
@@ -1105,6 +1121,7 @@ impl App {
             Some(_) => mcp::endpoint::path(test.is_some()).map_err(|e| e.to_string()),
             None => Ok(None),
         };
+        eprintln!("x5desk: init agents");
         let mut agents = activity::Agents::new(&cc.egui_ctx, at.clone(), ep);
         agents.hook = test.as_ref().is_some_and(|t| t.acancel);
         let show = match (test.as_ref().and_then(|t| t.act), pane) {
@@ -1112,7 +1129,9 @@ impl App {
             (_, Some(camera::Pane::Downloads)) => Some(activity::Kind::Download),
             _ => None,
         };
+        eprintln!("x5desk: init agents done; init activity");
         let act = activity::Activity::new(agents, show);
+        eprintln!("x5desk: init activity done");
         let thumbs = prefs.thumbs();
         let hold = test.as_ref().is_some_and(|t| t.hold);
         let snap = test
@@ -1134,19 +1153,24 @@ impl App {
         let (xsheet, xover) = test
             .as_ref()
             .map_or((None, None), |t| (t.xsheet.clone(), t.xover));
+        eprintln!("x5desk: init help");
         let help = help::Help::new(&g, test.as_ref().and_then(|t| t.help.as_deref()));
         let (sec, passed) = test
             .as_ref()
             .map_or((None, None), |t| (t.sec, t.passed.clone()));
+        eprintln!("x5desk: init settings");
         let mut set = settings::Settings::new(&g, prefs, at, sec, passed);
         set.lost = lost.map(|l| settings::Gone {
             auto: test.as_ref().and_then(|t| t.lost),
             ..l
         });
+        eprintln!("x5desk: init library");
         let mut lib = library::Library::new(&g, &cx, &cc.egui_ctx, still, thumbs, test);
+        eprintln!("x5desk: init library done");
         for p in cam.done() {
             lib.downloaded(&p);
         }
+        eprintln!("x5desk: init camera downloads done");
         if let Some(f) = file {
             lib.open(&f);
         }
