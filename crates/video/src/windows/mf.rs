@@ -799,7 +799,10 @@ pub(crate) fn activate_video_decoder_for_adapter(
     let output_subtype = if deep { MFVideoFormat_P010 } else { MFVideoFormat_NV12 };
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: input_subtype };
     let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: output_subtype };
-    let session = activate_hardware_transform_for_adapter(info, MFT_CATEGORY_VIDEO_DECODER, input, Some(output))?;
+    // Enumerate by compressed input type only. Some vendor HEVC MFTs do not
+    // advertise their P010 output type during MFTEnumEx registration, even
+    // though SetOutputType accepts P010 after activation.
+    let session = activate_hardware_transform_for_adapter(info, MFT_CATEGORY_VIDEO_DECODER, input, None)?;
     let output_info = session.configure_video_decoder(input_subtype, output_subtype, width, height, 30, 1)?;
     session.begin_streaming()?;
     Ok((session, output_info, output_subtype))
