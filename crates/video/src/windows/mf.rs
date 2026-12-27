@@ -798,7 +798,6 @@ pub(crate) fn activate_video_decoder_for_adapter(
     if deep && codec != crate::pic::Codec::H265 { return Err("10-bit Media Foundation decode is supported only for HEVC".into()); }
     let output_subtype = if deep { MFVideoFormat_P010 } else { MFVideoFormat_NV12 };
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: input_subtype };
-    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: output_subtype };
     // Enumerate by compressed input type only. Some vendor HEVC MFTs do not
     // advertise their P010 output type during MFTEnumEx registration, even
     // though SetOutputType accepts P010 after activation.
@@ -844,10 +843,9 @@ fn activate_software_transform(
 ) -> Result<AdapterMftSession, String> {
     let runtime = MediaFoundation::acquire()?;
     let com = ComApartment::mta()?;
-    let flags: MFT_ENUM_FLAG = MFT_ENUM_FLAG_SYNCMFT
-        | MFT_ENUM_FLAG_ASYNCMFT
-        | MFT_ENUM_FLAG_LOCALMFT
-        | MFT_ENUM_FLAG_SORTANDFILTER;
+    // MFT_ENUM_FLAG is a transparent u32 wrapper in windows-rs.
+    // 0x01=sync, 0x02=async, 0x10=local, 0x40=sort/filter.
+    let flags = MFT_ENUM_FLAG(0x01 | 0x02 | 0x10 | 0x40);
     let mut activations: *mut Option<IMFActivate> = ptr::null_mut();
     let mut count = 0u32;
     let result = unsafe {
