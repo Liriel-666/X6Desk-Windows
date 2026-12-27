@@ -166,10 +166,16 @@ pub fn open(
     attach: bool,
     take: impl Fn(&wgpu::AdapterInfo) -> bool,
 ) -> Result<(Arc<video::Gpu>, Result<(), String>), String> {
+    let started = Instant::now();
+    eprintln!("x5desk: GPU startup: enumerating adapters and opening device");
     let (g, ()) = video::Gpu::first(|_, a| take(a), |_, _| Ok::<_, video::Error>(()))
         .map_err(|e| e.to_string())?;
     let g = Arc::new(g);
+    eprintln!("x5desk: GPU startup: device ready in {:.1}s", started.elapsed().as_secs_f32());
+    let phase = Instant::now();
     stitch::cache(cache, &g.adapter);
+    eprintln!("x5desk: GPU startup: shader/model cache configured in {:.1}s", phase.elapsed().as_secs_f32());
+    let phase = Instant::now();
     let at = || stitch::attach(&g.instance, &g.adapter, &g.device, &g.queue).map(drop);
     let a = match (attach, &p) {
         (false, _) => Err(NOATTACH.into()),
@@ -178,6 +184,7 @@ pub fn open(
             .map_err(|_| "burn's attach panicked".to_string())
             .and_then(|r| r),
     };
+    eprintln!("x5desk: GPU startup: compute engine attach finished in {:.1}s", phase.elapsed().as_secs_f32());
     match p {
         Policy::Panic(f) => crate::errors(&g.device, f.map(|f| (f, g.adapter.get_info()))),
         Policy::Log(w) => logged(&g.device, w),

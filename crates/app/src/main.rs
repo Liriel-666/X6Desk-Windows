@@ -1842,9 +1842,10 @@ fn main() -> eframe::Result {
             "x5desk",
             opts,
             Box::new(move |cc| {
+                let started = Instant::now();
                 eprintln!("x5desk: native window created; building interface");
                 let app = App::new(cc, g, file, test, lost);
-                eprintln!("x5desk: interface initialized");
+                eprintln!("x5desk: interface initialized in {:.1}s", started.elapsed().as_secs_f32());
                 Ok(Box::new(app))
             }),
         )
