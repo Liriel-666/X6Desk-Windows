@@ -3,7 +3,7 @@ use super::mf::{self, AdapterMftSession, MfOutputSample, MfOutputStatus};
 use crate::pic::Codec;
 use std::{sync::mpsc::{self, Sender, SyncSender}, thread::{self, JoinHandle}};
 pub(crate) struct DecoderWorker { tx: Sender<Command>, thread: Option<JoinHandle<()>> }
-enum Command { Submit { data: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<MfOutputSample>, String>> }, Flush { reply: SyncSender<Result<(), String>> }, Stop }
+enum Command { Submit { data: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<MfOutputSample>, String>> }, Flush { reply: SyncSender<Result<(), String>> }, Drain { reply: SyncSender<Result<Vec<MfOutputSample>, String>> }, Stop }
 impl DecoderWorker {
     pub(crate) fn new(adapter: wgpu::AdapterInfo, codec: Codec, width: u32, height: u32, deep: bool) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel(); let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -25,6 +25,11 @@ impl DecoderWorker {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx.send(Command::Flush { reply: reply_tx }).map_err(|e| format!("Media Foundation decoder worker is unavailable: {e}"))?;
         reply_rx.recv().map_err(|e| format!("Media Foundation decoder worker dropped its flush response: {e}"))?
+    }
+    pub(crate) fn drain(&self) -> Result<Vec<MfOutputSample>, String> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.tx.send(Command::Drain { reply: reply_tx }).map_err(|e| format!("Media Foundation decoder worker is unavailable: {e}"))?;
+        reply_rx.recv().map_err(|e| format!("Media Foundation decoder worker dropped its drain response: {e}"))?
     }
     pub(crate) fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<MfOutputSample>, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
@@ -52,6 +57,21 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                 })(); let _ = reply.send(result);
             }
             Command::Flush { reply } => { let _ = reply.send(session.flush_stream()); }
+            Command::Drain { reply } => {
+                let result = (|| {
+                    session.drain_stream()?;
+                    let mut samples = Vec::new();
+                    loop {
+                        match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
+                            MfOutputStatus::Sample(sample) => samples.push(sample),
+                            MfOutputStatus::NeedMoreInput => break,
+                            MfOutputStatus::StreamChange => *output_info = session.renegotiate_video_decoder_output(0, output_subtype, width, height)?,
+                        }
+                    }
+                    Ok(samples)
+                })();
+                let _ = reply.send(result);
+            }
             Command::Stop => break,
         }
     }

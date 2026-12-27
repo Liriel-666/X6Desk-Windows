@@ -388,6 +388,7 @@ fn run(
     // pos: the next sample to decode, nk: the next frame to queue; own: nothing of this epoch is queued, so the UI
     // holds no frame and what the run-up to the target drops is ours to release
     let (mut pos, mut nk, mut e, mut own, mut buf) = (0, 0, 0, true, vec![]);
+    let mut drained = false;
     let mut f = [0u64; 2];
     // decoded frames waiting for an earlier one: frame index, decoder frames (None: one failed)
     let mut pend: Vec<(usize, Option<[u64; 2]>)> = vec![];
@@ -435,12 +436,42 @@ fn run(
                         // a CRA or an H.264 non-IDR I picture there skips its leading frames, shown before it:
                         // `start` picks a sync sample only for frames from it on
                         decs.iter_mut().for_each(Decoder::restart);
+                        drained = false;
                         (pos, nk, own) = (s, t, true);
                     }
                 }
             }
         }
         if pos >= ns {
+            #[cfg(target_os = "windows")]
+            if !drained {
+                let mut all_drained = true;
+                for (i, decoder) in decs.iter_mut().enumerate() {
+                    loop {
+                        match decoder.finish(g) {
+                            Ok(()) => break,
+                            Err(video::Error::Full) => {
+                                if sh.quit.load(Relaxed) { return; }
+                                if sh.q().epoch != e { all_drained = false; break; }
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(error) => {
+                                fail(format!("stream {i} end-of-stream drain: {error}"));
+                                break;
+                            }
+                        }
+                    }
+                    if sh.q().epoch != e { all_drained = false; break; }
+                }
+                if all_drained {
+                    drained = true;
+                    wake();
+                } else {
+                    continue 'main;
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            { drained = true; }
             thread::sleep(Duration::from_millis(5));
             continue;
         }

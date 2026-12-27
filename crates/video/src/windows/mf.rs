@@ -31,6 +31,7 @@ use windows::{
         MFT_MESSAGE_SET_D3D_MANAGER, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
         MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_COMMAND_FLUSH,
         MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
+        MFT_MESSAGE_COMMAND_DRAIN,
         MF_SA_D3D11_AWARE, MF2DBuffer_LockFlags_Read,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateAlignedMemoryBuffer, MFMediaType_Video,
@@ -339,6 +340,17 @@ impl AdapterMftSession {
         unsafe {
             self.session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
         }.map_err(|e| format!("MFT restart after flush failed: {e}"))
+    }
+
+    /// Ask the transform to emit delayed frames after the final compressed sample.
+    /// The caller must continue calling ProcessOutput until NEED_MORE_INPUT.
+    pub(crate) fn drain_stream(&self) -> Result<(), String> {
+        unsafe {
+            self.session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)
+        }.map_err(|e| format!("MFT end-of-stream notification failed: {e}"))?;
+        unsafe {
+            self.session.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)
+        }.map_err(|e| format!("MFT drain command failed: {e}"))
     }
 
     /// Signal end of stream before releasing the transform during normal shutdown.

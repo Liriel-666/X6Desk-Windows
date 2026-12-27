@@ -249,6 +249,7 @@ pub struct Decoder {
     timestamps: TimestampSlots,
     pending_outputs: VecDeque<(u64, Vec<u8>)>,
     pending_frame: Option<u64>,
+    drain_requested: bool,
 }
 
 impl Deref for Decoder {
@@ -342,6 +343,7 @@ impl Decoder {
             w, h, view, frame: 0, failed: 0, took: Duration::ZERO, st,
             parameter_sets, parameter_sets_pending: true,
             worker, timestamps: TimestampSlots::default(), pending_outputs: VecDeque::new(), pending_frame: None,
+            drain_requested: false,
         })
     }
 
@@ -352,10 +354,49 @@ impl Decoder {
     pub fn failed(&self) -> u64 { self.failed }
 
     pub fn restart(&mut self) {
+        if let Err(error) = self.worker.flush() {
+            self.failed = self.failed.saturating_add(1);
+            eprintln!("Media Foundation decoder flush failed: {error}");
+            return;
+        }
+        // A seek abandons any delayed output from the previous stream epoch.
+        // Mark those slots as skipped so the contiguous ready watermark cannot
+        // remain permanently blocked behind frames the player has discarded.
+        for frame in self.timestamps.by_timestamp.values().copied()
+            .chain(self.pending_outputs.iter().map(|(frame, _)| *frame))
+            .chain(self.pending_frame)
+        {
+            self.ring.mark_ready(frame);
+        }
+        self.timestamps.clear();
+        self.pending_outputs.clear();
+        self.pending_frame = None;
+        self.parameter_sets_pending = true;
+        self.drain_requested = false;
         match &mut self.st {
             St::H264(state) => state.restart(),
             St::H265(state) => state.restart(),
         }
+    }
+
+    /// Drain delayed frames after the final compressed access unit. Safe to
+    /// call repeatedly: a ring-full retry only uploads already-drained samples.
+    pub fn finish(&mut self, gpu: &Gpu) -> Result<()> {
+        self.flush_pending_outputs(gpu)?;
+        if !self.drain_requested {
+            let outputs = self.worker.drain().map_err(|e| Error::Gpu(format!("Media Foundation drain: {e}")))?;
+            for output in outputs {
+                let frame = self.timestamps.take(output.timestamp_100ns)
+                    .ok_or_else(|| Error::Gpu(format!("Media Foundation drain returned unknown frame timestamp {}", output.timestamp_100ns)))?;
+                self.pending_outputs.push_back((frame, output.data));
+            }
+            self.drain_requested = true;
+        }
+        self.flush_pending_outputs(gpu)?;
+        if !self.timestamps.by_timestamp.is_empty() {
+            return Err(Error::Gpu(format!("Media Foundation drain left {} frame timestamps without output", self.timestamps.by_timestamp.len())));
+        }
+        Ok(())
     }
 
     /// Convert MP4 track ticks to Media Foundation's 100-ns clock and enter
