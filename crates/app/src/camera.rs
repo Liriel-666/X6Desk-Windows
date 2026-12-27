@@ -292,6 +292,15 @@ pub struct Cam {
     old: HashMap<PathBuf, St>,
 }
 
+/// Model named by the camera panel: a connected camera, else an X6 seen on USB (which this window cannot connect), else X5.
+fn header_model(i: &Info) -> &str {
+    match (i.conn, &i.id, i.plug) {
+        (Conn::On, Some(id), _) => &id.model,
+        (Conn::Off, _, Some(Plug::X6)) => "Insta360 X6",
+        _ => "Insta360 X5",
+    }
+}
+
 /// The bar's camera state, and the rail's camera chip's tooltip. A mounted disk of the camera's own is the X5 in U-disk
 /// mode (Webcam Mode has no disk), whatever the bus scan says; the scan's [`Plug::Disk`] (`070a:4027`) is the X5 as a
 /// disk not mounted (yet), or the first seconds of app mode.
@@ -870,7 +879,7 @@ impl Cam {
         if i.conn == Conn::Connecting || since.is_some() {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
-        let model = (i.id.as_ref().filter(|_| on)).map_or("Insta360 X5", |x| &x.model);
+        let model = header_model(i);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             tile(ui, 36.0);

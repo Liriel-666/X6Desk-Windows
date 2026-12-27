@@ -31,7 +31,7 @@ impl Clip {
         let e = |x: std::io::Error| format!("{}: {x}", p.display());
         let tr = Trailer::open(p).map_err(e)?;
         let meta = tr.meta.clone();
-        let cal = Calib::parse(&meta.calib)?;
+        let cal = export::recorded_calibration(&meta)?;
         let mp4 = Mp4::open(p).map_err(e)?;
         let v: Vec<usize> = (0..mp4.tracks.len())
             .filter(|&t| {
