@@ -1812,13 +1812,20 @@ fn main() -> eframe::Result {
     _ = RUN.set((args, test.is_some()));
     // a panic on the window's thread (its policy on an uncaptured error, egui's renderer on a lost device) unwinds out
     // of run_native, the screens dropped on the way: the exit waits as after a close, then the panic goes on
+    eprintln!("x5desk: GPU ready; starting native window");
     let r = catch_unwind(AssertUnwindSafe(|| {
         eframe::run_native(
             "x5desk",
             opts,
-            Box::new(move |cc| Ok(Box::new(App::new(cc, g, file, test, lost)))),
+            Box::new(move |cc| {
+                eprintln!("x5desk: native window created; building interface");
+                let app = App::new(cc, g, file, test, lost);
+                eprintln!("x5desk: interface initialized");
+                Ok(Box::new(app))
+            }),
         )
     }));
+    eprintln!("x5desk: native window loop returned");
     // the threads that own GPU state drop it before main returns (the device itself goes with the process: burn's
     // attachment holds it)
     watch();
