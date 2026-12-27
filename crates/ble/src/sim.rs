@@ -240,13 +240,13 @@ mod tests {
     use prost::Message;
     use std::sync::{Arc, Mutex};
 
-    /// Scan, find, connect, a request, authorization through the camera's answer (8209), station mode (8232), a
-    /// timeout, a lost link: the real session code on the simulated link.
+    /// Scan, find, connect, a request, authorization through the camera's answer (8209), a timeout, a
+    /// lost link: the real session code on the simulated link.
     #[test]
     fn session() {
         let mut a = Adv::test("X5 SIM001");
         a.dev = crate::Dev("sim/X5".into());
-        let (b, ev, sim) = Ble::sim(vec![a], |c, q, s| match c {
+        let (b, ev, sim) = Ble::sim(vec![a], |c, _, s| match c {
             code::READ_SETTINGS => {
                 let o = pb::Settings {
                     wifi: Some(pb::settings::Wifi {
@@ -267,19 +267,6 @@ mod tests {
                 s.note(code::AUTH_NOTE, &[8, 0, 16, 0]);
                 let r = pb::AuthorizeReply { status: 1 };
                 (200, r.encode_to_vec())
-            }
-            code::JOIN_STATION => {
-                let i = msg::JoinStation::decode(q).unwrap().station;
-                let r = msg::StationNote {
-                    result: 0,
-                    station: i.map(|i| msg::Station {
-                        ip: "192.0.2.7".into(),
-                        password: String::new(),
-                        ..i
-                    }),
-                };
-                s.note(code::STATION_NOTE, &r.encode_to_vec());
-                (200, vec![])
             }
             code::READ_WIFI_MODE => (500, vec![]),
             _ => (200, vec![]),
@@ -305,12 +292,6 @@ mod tests {
         assert!(c.link().first.is_some() && !c.link().wrap);
         assert_eq!(c.wifi().wait().unwrap().password, "88888888");
         c.authorize("uuid", Duration::from_secs(2)).wait().unwrap();
-        let r = c
-            .station("Home", "secret", Duration::from_secs(2))
-            .wait()
-            .unwrap();
-        let i = r.station.unwrap();
-        assert_eq!((r.result, &*i.ssid, &*i.ip), (0, "Home", "192.0.2.7"));
         assert!(matches!(
             c.wifi_mode().wait(),
             Err(Error::Status(500, None))
@@ -340,10 +321,11 @@ mod tests {
         assert!(matches!(r.wait(), Err(Error::Timeout)));
     }
 
-    /// Station mode on a camera that takes a while to switch: 505 to the mode once and to the join twice, then the
-    /// join's result. Past the deadline, and on any other status, the answer stands.
+    /// The access point of a camera left in station mode: the mode is written until the camera no longer says it is
+    /// busy switching (505), then its access point comes up. Past the deadline, and on any other status, the answer
+    /// stands.
     #[test]
-    fn station_busy() {
+    fn own_wifi_busy() {
         let mut a = Adv::test("X5 SIM001");
         a.dev = crate::Dev("sim/X5".into());
         let log = Arc::new(Mutex::new(vec![]));
@@ -351,16 +333,14 @@ mod tests {
         let (b, _ev, _sim) = Ble::sim(vec![a], move |c, _, s| {
             let mut l = l.lock().unwrap();
             l.push(c);
-            let n = l.iter().filter(|x| **x == c).count();
             match c {
-                code::WRITE_WIFI_MODE if n == 1 => (505, vec![]),
-                code::JOIN_STATION if n < 3 => (505, vec![]),
-                code::JOIN_STATION => {
-                    let r = msg::StationNote {
-                        result: 5,
-                        station: None,
-                    };
-                    s.note(code::STATION_NOTE, &r.encode_to_vec());
+                code::READ_WIFI_MODE => {
+                    let r = msg::WifiModeReply { mode: msg::STA };
+                    (200, r.encode_to_vec())
+                }
+                code::WRITE_WIFI_MODE if l.iter().filter(|x| **x == c).count() < 3 => (505, vec![]),
+                code::WRITE_WIFI_MODE => {
+                    s.note(code::WIFI_UP, &[]);
                     (200, vec![])
                 }
                 _ => (200, vec![]),
@@ -369,10 +349,9 @@ mod tests {
         .unwrap();
         let d = b.find("IAH0000SIM001", Duration::from_secs(2)).wait();
         let c = b.connect(&d.unwrap().dev).wait().unwrap();
-        let r = c.station("Home", "secret", Duration::from_secs(2)).wait();
-        assert_eq!(r.unwrap().result, 5);
-        let (m, p, j) = (code::WRITE_WIFI_MODE, code::PHONE, code::JOIN_STATION);
-        assert_eq!(*log.lock().unwrap(), [m, m, p, j, j, j]);
+        c.own_wifi(Duration::from_secs(2)).wait().unwrap();
+        let (r, w) = (code::READ_WIFI_MODE, code::WRITE_WIFI_MODE);
+        assert_eq!(*log.lock().unwrap(), [r, w, w, w, code::READ_SETTINGS]);
         for (s, end) in [(505, Instant::now()), (504, Instant::now() + crate::SWITCH)] {
             let mut n = 0;
             let r = crate::switched::<()>(end, || {

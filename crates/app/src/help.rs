@@ -252,6 +252,28 @@ type Guide = (
     &'static [(&'static str, &'static str)],
 );
 
+/// The Camera page on Bluetooth and Wi-Fi: the one click where this system joins a network for us, the wake-up where it
+/// can advertise one.
+const WIRELESS: &str = match (::ble::wlan::CAN, ::ble::WAKES) {
+    (true, true) => {
+        "Connect over Wi-Fi does it all in one click: it finds the X5 over Bluetooth, joins its own Wi-Fi and starts \
+         the live preview; allow this computer on the camera's screen the first time. This computer leaves its Wi-Fi \
+         network until you disconnect. The same steps one by one, and a wake from standby, are at the side while no \
+         camera is connected. The X5 ignores Bluetooth while it is connected by USB: use USB then."
+    }
+    (true, false) => {
+        "Connect over Wi-Fi does it all in one click: it finds the X5 over Bluetooth, joins its own Wi-Fi and starts \
+         the live preview; allow this computer on the camera's screen the first time. This computer leaves its Wi-Fi \
+         network until you disconnect. The same steps one by one are at the side while no camera is connected. The X5 \
+         ignores Bluetooth while it is connected by USB: use USB then."
+    }
+    _ => {
+        "At the side while no camera is connected: connect and pair over Bluetooth, read the camera's own Wi-Fi \
+         network and password, join it in the system's Wi-Fi settings, then connect. The X5 ignores Bluetooth while it \
+         is connected by USB: use USB then."
+    }
+};
+
 fn guide(p: Page) -> Guide {
     match p {
         Page::Keys => (
@@ -554,13 +576,7 @@ fn guide(p: Page) -> Guide {
                      USB or Wi-Fi connect sets it to this computer's, Sync time on demand), the capture state, the \
                      camera's Wi-Fi name and password, and the SD card format.",
                 ),
-                (
-                    "Bluetooth and Wi-Fi",
-                    "Bluetooth and Wi-Fi, behind the circled i and at the side while no camera is connected: \
-                     Bluetooth (scan, connect, pair, wake from standby, read the access point) and Wi-Fi station mode \
-                     (the camera joins your network, then X5Desk connects to it there). The X5 ignores Bluetooth \
-                     while it is connected by USB: use USB then.",
-                ),
+                ("Bluetooth and Wi-Fi", WIRELESS),
                 (
                     "Album, cards and downloads",
                     "The camera's album and a mounted card show in the Library; their downloads and imports run in \
@@ -583,6 +599,13 @@ fn guide(p: Page) -> Guide {
             "A source sent live: over RTMP, to OBS, or as a camera other apps see.",
             "Keys in the Stream place",
             &[
+                #[cfg(not(target_os = "linux"))]
+                (
+                    "Source",
+                    "Stream sends a source live: the Player (what the Viewer plays, reframed) or the camera's live \
+                     preview. A source that isn't running says where to start it.",
+                ),
+                #[cfg(target_os = "linux")]
                 (
                     "Source",
                     "Stream sends a source live: the Player (what the Viewer plays, reframed), the camera's live \
@@ -604,13 +627,6 @@ fn guide(p: Page) -> Guide {
                      source transparent around the person the view follows, or blurs the rest; put your own \
                      background under it in OBS. It works while live and following someone; the preview then shows \
                      the view source as OBS gets it (Transparent over a checkerboard), unless RTMP is on: then it \
-                #[cfg(not(target_os = "linux"))]
-                (
-                    "Source",
-                    "Stream sends a source live: the Player (what the Viewer plays, reframed) or the camera's live \
-                     preview. A source that isn't running says where to start it.",
-                ),
-                #[cfg(target_os = "linux")]
                      shows RTMP's picture. Its label says which.",
                 ),
                 #[cfg(target_os = "macos")]

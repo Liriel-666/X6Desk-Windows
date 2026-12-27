@@ -9,10 +9,10 @@
 //! One screen: the header (the camera's name and state; link, firmware and clock; battery, card, time left; Live
 //! preview | Webcam Mode; the camera's details; Disconnect), the picture and one side panel of faces: shooting (the
 //! capture side's), the camera's details (identity, clock and Sync time, the capture worker's state, the camera's
-//! Wi-Fi, Format), connecting (USB and Auto-connect, Bluetooth and Wi-Fi: `bt`; a camera that joined the user's
-//! network, station mode, connects here over Wi-Fi). Not connected, the picture's place says what is happening and how
-//! to connect, and the panel shows the connecting face. Activity lists the download queue, an item a row
-//! ([`Cam::rows`], [`Cam::act`]).
+//! Wi-Fi, Format), connecting (USB and Auto-connect, Bluetooth and Wi-Fi: `bt`). Connect over Wi-Fi takes this computer
+//! to the camera's own network and starts the live preview; the end of that session brings it back. Not connected, the
+//! picture's place says what is happening and how to connect, and the panel shows the connecting face. Activity lists
+//! the download queue, an item a row ([`Cam::rows`], [`Cam::act`]).
 //!
 //! The album can show a mounted card instead (`disk`: the X5 in USB mass-storage mode, or its card in a reader): the
 //! worker watches the mount table, lists the card's DCIM with the same grouping, reads thumbnails from the trailers,
@@ -38,6 +38,7 @@ use crate::{
     theme::*,
     viewer,
 };
+use ::ble::wlan::Wlan;
 pub use cam::camera::{
     Cmd, Conn, Connect, Info, NOREAL, Stats, Taps, Up, Worker, battery, clock, empty, level, low,
 };
@@ -287,6 +288,10 @@ pub struct Cam {
     ctx: egui::Context,
     /// Bluetooth and Wi-Fi (none in tests of the rest)
     pub bt: Option<bt::Bt>,
+    /// the session, or the connection opening, over the network the one click joined: once it ends, this computer goes
+    /// back (whether the worker began it); the live preview starts once it is up
+    own: Option<bool>,
+    play: bool,
     /// the client id the camera authorizes
     id: String,
     /// the worker follows the bus
@@ -393,7 +398,7 @@ impl Cam {
         real: bool,
         p: &crate::settings::Prefs,
         disks: Option<disk::Watch>,
-        ble: (bt::Open, Vec<bt::Cmd>),
+        ble: (bt::Open, Box<dyn Wlan>, Vec<bt::Cmd>),
         keep: bool,
         defer: bool,
     ) -> Cam {
@@ -445,7 +450,7 @@ impl Cam {
             let _ = c.w.tx.send(Cmd::Watch(d));
         }
         c.id.clone_from(&p.id);
-        c.bt = Some(bt::Bt::new(ctx, ble.0, p.id.clone(), ble.1));
+        c.bt = Some(bt::Bt::new(ctx, ble.0, p.id.clone(), ble.1, ble.2));
         (c.log, c.old, c.real) = (!keep, old, real);
         c
     }
@@ -532,6 +537,8 @@ impl Cam {
             wanted: vec![],
             ctx: ctx.clone(),
             bt: None,
+            own: None,
+            play: false,
             id: String::new(),
             usb,
             real: true,
@@ -651,9 +658,9 @@ impl Cam {
         }
     }
 
-    /// One of its questions shows: a camera change's (on the Library and the Camera place), Bluetooth's station mode
-    /// (on the Link face), as the last pass drew them (`drew_ask`, which the window clears before each pass's screens):
-    /// one asked and not drawn (another place shows, the camera connected meanwhile) holds no key of the menus'.
+    /// One of its questions shows: a camera change's (on the Library and the Camera place), as the last pass drew it
+    /// (`drew_ask`, which the window clears before each pass's screens): one asked and not drawn (another place shows)
+    /// holds no key of the menus'.
     pub fn asking(&self) -> bool {
         self.drew_ask
     }
@@ -760,6 +767,18 @@ impl Cam {
                     if let Some(id) = i.id.as_ref().filter(|_| self.log && self.info.id.is_none()) {
                         eprintln!("x5desk: camera {} serial {} connected", id.model, id.serial)
                     }
+                    if let Some(on) = &mut self.own {
+                        match i.conn {
+                            Conn::Off if *on => {
+                                (self.own, self.play) = (None, false);
+                                if let Some(b) = &self.bt {
+                                    b.send(bt::Cmd::Leave)
+                                }
+                            }
+                            Conn::Off => {}
+                            _ => *on = true,
+                        }
+                    }
                     self.info = i
                 }
                 Up::Album(v, _) => {
@@ -823,8 +842,15 @@ impl Cam {
         if self.q.lock().unwrap().v.iter().any(|d| d.st == St::Running) {
             self.ctx.request_repaint_after(Duration::from_millis(250));
         }
-        if let Some(b) = &mut self.bt {
-            b.tick()
+        let there = self.bt.as_mut().is_some_and(|b| {
+            b.tick();
+            b.entered()
+        });
+        if there {
+            match self.wifi() {
+                true => (self.own, self.play) = (Some(false), true),
+                false => drop(self.bt.as_ref().map(|b| b.send(bt::Cmd::Leave))),
+            }
         }
         done
     }
@@ -837,6 +863,9 @@ impl Cam {
             .show(ui, |ui| self.head(ui, cap));
         self.dialog(ui.ctx());
         let on = self.info.conn == Conn::On;
+        if on && std::mem::take(&mut self.play) {
+            cap.start()
+        }
         let web = cap.src == Src::Webcam;
         let face = if on { self.face } else { Face::Link };
         let w = if ui.available_width() >= 1100.0 {
@@ -1140,9 +1169,34 @@ impl Cam {
             .clone()
             .filter(|n| n.1)
             .map(|n| (tx(&n.0).into_owned(), n.1));
+        let bt = self.bt.as_ref().map(|b| &b.st);
+        let going = bt.is_some_and(|b| b.going);
+        // the one click: with the cable in the X5 ignores Bluetooth
+        let click = i.conn == Conn::Off
+            && matches!(i.plug, None | Some(Plug::None))
+            && bt.is_some()
+            && ::ble::wlan::CAN;
+        let (title, s, err) = match bt {
+            Some(b) if going => {
+                let s = b.busy.map_or(String::new(), |s| format!("{}…", t(s)));
+                (t("Connecting to the X5…"), s, None)
+            }
+            Some(b) if click && err.is_none() => {
+                let s = match waits {
+                    true => s,
+                    false => {
+                        t("Turn the camera on, then connect over Wi-Fi or plug it in by USB").into()
+                    }
+                };
+                (title, s, b.note.clone().filter(|n| n.1))
+            }
+            _ => (title, s, err),
+        };
         let act = match (i.conn, i.plug) {
+            _ if going => Some(("Cancel", false)),
             (Conn::Off, Some(Plug::App)) => Some(("Connect", true)),
             (Conn::Connecting, _) => Some(("Cancel", false)),
+            _ if click => Some(("Connect over Wi-Fi", true)),
             _ => None,
         };
         let cw = (r.width() - 48.0).min(480.0);
@@ -1168,11 +1222,24 @@ impl Cam {
                             if btn(ui, None, a, main, false, None, true).clicked()
                                 || (a == "Connect" && crate::press::hit("connect"))
                             {
-                                let c = match main {
-                                    true => Cmd::Connect { clock: true },
-                                    false => Cmd::Disconnect,
-                                };
-                                let _ = self.w.tx.send(c);
+                                match (a, &self.bt) {
+                                    ("Connect over Wi-Fi", Some(b)) => {
+                                        self.note = None;
+                                        b.send(bt::Cmd::Go)
+                                    }
+                                    ("Cancel", Some(b)) if going => b.send(bt::Cmd::Cancel),
+                                    ("Connect", _) => {
+                                        let _ = self.w.tx.send(Cmd::Connect { clock: true });
+                                    }
+                                    _ => drop(self.w.tx.send(Cmd::Disconnect)),
+                                }
+                            }
+                            if click {
+                                let s = "Finds the camera over Bluetooth, joins its own Wi-Fi and starts the live \
+                                         preview. This computer leaves its Wi-Fi network until you disconnect: without \
+                                         another connection, such as Ethernet, it is offline meanwhile. The first time, \
+                                         allow this computer on the camera's screen.";
+                                viewer::text(ui, s, 12.0, SECOND);
                             }
                         }
                         ui.add_space(14.0);
@@ -1189,12 +1256,17 @@ impl Cam {
                             ),
                             (
                                 "Wi-Fi",
-                                "A camera that joined your network (station mode) connects at its address: under \
-                                 Bluetooth and Wi-Fi, at the side.",
+                                "Over the camera's own network, with no cable. Turn the camera on first.",
                             ),
                             (
                                 "Bluetooth",
-                                "Wakes a camera in standby, pairs, reads its own network, and has it join yours.",
+                                match ::ble::WAKES {
+                                    true => {
+                                        "At the side: the way to Wi-Fi step by step, with a wake-up for a camera in \
+                                         standby."
+                                    }
+                                    false => "At the side: the way to Wi-Fi step by step.",
+                                },
                             ),
                         ] {
                             ui.add_space(-4.0);
@@ -1225,8 +1297,7 @@ impl Cam {
         viewer::section(ui, true, |ui| {
             caps(ui, "Bluetooth and Wi-Fi");
             if let Some(b) = &mut self.bt {
-                a = b.ui(ui, usb);
-                self.drew_ask |= b.asking()
+                a = b.ui(ui, usb)
             }
         });
         match a {
@@ -1236,22 +1307,24 @@ impl Cam {
                     let _ = self.w.tx.send(Cmd::Connect { clock: true });
                 }
             }
-            Some(bt::Act::Wifi(ip)) => self.wifi(ip),
+            Some(bt::Act::Wifi) => drop(self.wifi()),
             None => {}
         }
     }
 
-    /// Connects over Wi-Fi to the camera at `ip`, unless the run reaches no real camera: then it says so.
-    fn wifi(&mut self, ip: std::net::IpAddr) {
+    /// Connects to the camera over its own network, unless the run reaches no real camera: then it says so.
+    fn wifi(&mut self) -> bool {
         if !self.real {
             let n = format!("Wi-Fi: {NOREAL}");
             eprintln!("x5desk: camera: {n}");
             self.note = Some((n, true));
-            return;
+            return false;
         }
         let (id, clock) = (self.id.clone(), true);
+        let ip = ::ble::wlan::CAMERA.into();
         let _ = self.w.tx.send(Cmd::Wifi { ip, id, clock });
         self.show = true;
+        true
     }
 
     /// The panel's face of the camera's details: identity, battery, card, clock (Sync time), what the capture worker

@@ -111,9 +111,7 @@
 //! mounted X5; repeatable; the real mount table is read too only with `realcam`; starts on the Library's Card source
 //! unless `camera=` or `lib=` says otherwise),
 //! `import` (import the mounted card's whole album once listed), `ble=sim` (a simulated Bluetooth adapter with one X5
-//! that scans, connects, pairs, reads its access point and joins `HomeNet` in station mode at once; starts on the
-//! Wireless pane), `ble=sta` (the same X5 on `HomeNet` from an earlier session: scans, connects, pairs and reads its
-//! station connection, no join). Under the hook nothing of the user's config or cache is read, written or trimmed
+//! that scans, connects, pairs and reads its access point at once; starts on the Wireless pane). Under the hook nothing of the user's config or cache is read, written or trimmed
 //! (the app's and the camera's settings, the recent list, the editor's media, the download queue: the run's own, the
 //! app's in `prefs=`'s file; no thumbnail cache), and `dest=` is the download folder too. AI and Effects:
 //! `box=<x0>/<y0>/<x1>/<y1>` (subject tracking in the player: that box, 0..1 of the view at 16:9 as a flat 1080p export
@@ -421,8 +419,8 @@ pub struct Test {
     pub xgrab: bool,
     pub mount: Vec<PathBuf>,
     pub import: bool,
-    /// the simulated Bluetooth adapter: its camera on HomeNet from an earlier session
-    pub ble: Option<bool>,
+    /// the simulated Bluetooth adapter
+    pub ble: bool,
     /// the player's tracking box, face and plate blur preview, an auto edit (and the preset to export it with)
     pub tbox: Option<[f32; 4]>,
     pub restab: Option<(gyro::Mode, f64)>,
@@ -664,12 +662,7 @@ impl Test {
                 "xgrab" => t.xgrab = true,
                 "mount" => t.mount.push(v.into()),
                 "import" => t.import = true,
-                "ble" => {
-                    t.ble = [("sim", false), ("sta", true)]
-                        .into_iter()
-                        .find(|x| x.0 == v)
-                        .map(|x| x.1)
-                }
+                "ble" => t.ble = v == "sim",
                 "box" => t.tbox = quad(v),
                 "restab" => {
                     let (m, s) = v.split_once('/').unwrap_or((v, ""));
@@ -756,7 +749,7 @@ impl Test {
     fn unreal(&self, sim: bool) -> Vec<&'static str> {
         let uvc =
             (self.cap.as_ref()).is_some_and(|h| matches!(h.webcam, Some(webcam::Input::Uvc(..))));
-        let wireless = self.camera == Some(camera::Pane::Wireless) && self.ble.is_none();
+        let wireless = self.camera == Some(camera::Pane::Wireless) && !self.ble;
         [
             (
                 self.bus() && !sim,
@@ -1676,26 +1669,27 @@ impl App {
         }
         let (mount, ble) = test
             .as_ref()
-            .map_or((vec![], None), |t| (t.mount.clone(), t.ble));
+            .map_or((vec![], false), |t| (t.mount.clone(), t.ble));
         let mut first = vec![
             bt::Cmd::Scan(true),
             bt::Cmd::Connect(::ble::Dev("sim/X5 SIM001".into())),
             bt::Cmd::Pair,
         ];
         match ble {
-            Some(false) => first.extend([
-                bt::Cmd::Ap,
-                bt::Cmd::Join("HomeNet".into(), "correct horse".into()),
-            ]),
-            Some(true) => first.push(bt::Cmd::Sta),
-            None => first.clear(),
+            true => first.push(bt::Cmd::Ap),
+            false => first.clear(),
         }
         let open: bt::Open = match (ble, real) {
-            (Some(s), _) => bt::sim(s),
-            (None, true) => Box::new(::ble::Ble::open),
-            (None, false) => bt::off(),
+            (true, _) => bt::sim(),
+            (false, true) => Box::new(::ble::Ble::open),
+            (false, false) => bt::off(),
         };
-        pane = pane.or(ble.map(|_| camera::Pane::Wireless));
+        // a test-hook run leaves this computer's Wi-Fi alone
+        let wlan = match real {
+            true => ::ble::wlan::system(),
+            false => ::ble::wlan::none(),
+        };
+        pane = pane.or(ble.then_some(camera::Pane::Wireless));
         // a mounted card shows in the Library unless another screen or source is asked for
         let mut test = test;
         if let Some(t) = test
@@ -1726,7 +1720,7 @@ impl App {
             real,
             &prefs,
             disks(real, mount.clone()),
-            (open, first),
+            (open, wlan, first),
             test.is_none(),
             hep.is_some(),
         );
@@ -3888,10 +3882,7 @@ mod tests {
         assert_eq!(cycle("live,lcycle=20/x"), None);
         assert_eq!(cycle("live,lcycle=1/2/3/4"), None);
         let ble = |v| super::Test::parse(v).ble;
-        assert_eq!(
-            (ble("ble=sim"), ble("ble=sta"), ble("ble=x")),
-            (Some(false), Some(true), None)
-        );
+        assert_eq!((ble("ble=sim"), ble("ble=x")), (true, false));
         // the album is the Library's: `camera` and `camera=album` start there, on the bus; `lib=` follows none
         use super::{camera::Pane, library::Src};
         let cam = |v| {
@@ -3950,7 +3941,7 @@ mod tests {
             ("camera=settings", true, vec![bus]),
             ("camera=wireless", true, vec![bus, bt]),
             ("camera=wireless,ble=sim", true, vec![bus]),
-            ("ble=sta", false, vec![]),
+            ("ble=sim", false, vec![]),
             ("capture,cmode=PHOTO_SINGLE,crec", true, vec![bus]),
             ("live,src=preview,obs", true, vec![bus]),
             ("webcam", false, vec![uvc]),

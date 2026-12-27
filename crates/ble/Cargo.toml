@@ -21,5 +21,12 @@ uuid = "1"
 
 # The wake advertisement: btleplug cannot advertise, BlueZ's LEAdvertisingManager1 can. Already in the tree through
 # btleplug's BlueZ backend.
+# NetworkManager too (`wlan`).
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
+
+# macOS, already in the tree through cam: CoreWLAN's calls and the interface's address (`wlan`)
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }

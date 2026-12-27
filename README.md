@@ -361,17 +361,16 @@ driver, or over USB once Windows' WinUSB driver is bound to it.
 
 ### The camera over Wi-Fi
 
-In station mode the camera joins your Wi-Fi network and X5Desk reaches it there, so Windows needs no driver. On the
-Camera place, open **Bluetooth and Wi-Fi** (it shows by itself while no camera is connected; otherwise it is under
-**Connection**). Under **Wi-Fi: station mode**:
+Over the camera's own Wi-Fi network X5Desk needs no driver. On Linux and macOS **Connect over Wi-Fi** in the Camera place
+does all of it; on Windows you join the network yourself:
 
-- If the camera is already on your network, type the address your router gave it and press **Connect over Wi-Fi**.
-- Otherwise X5Desk can make the camera join: connect and pair it under **Bluetooth** first, as the network's name and
-  password go to the camera over Bluetooth, then enter them and press **Join…**.
+1. In the Camera place, under **Bluetooth and Wi-Fi** (it shows by itself while no camera is connected), connect and pair
+   the camera under **Bluetooth**; allow the computer on the camera's screen when it asks.
+2. Press **Read access point**: it switches the camera's Wi-Fi on and shows the network's name and password.
+3. Join that network in Windows' Wi-Fi settings, then press **Connect on the camera's network**. Without another
+   connection, such as Ethernet, the computer is offline meanwhile.
 
-Allow the computer on the camera's screen when it asks. Bluetooth has not been tried on Windows yet, and waking the
-camera over Bluetooth isn't there: if pairing doesn't work, let the camera join your network once from X5Desk on Linux
-or macOS, then type its address on Windows. Without Bluetooth, the camera's Wi-Fi has to be on already.
+Bluetooth has not been tried on Windows yet, and waking the camera over Bluetooth isn't there.
 
 ### The camera over USB, with Zadig
 

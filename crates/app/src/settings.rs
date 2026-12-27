@@ -2908,7 +2908,7 @@ mod tests {
             false,
             &p,
             None,
-            (crate::bt::sim(false), vec![]),
+            (crate::bt::sim(), ::ble::wlan::none(), vec![]),
             false,
             false,
         );

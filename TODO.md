@@ -2500,8 +2500,13 @@ format the SD card.
   `X5DESK_TEST` without `--sim` likewise (no bus, mount table or connect). `replay=`, `ble=sim|sta`, `webcam=<file>`,
   `mount=<dir>` and `--sim` stand in as before; the cargo tests with `X5_CAMERA*` are unchanged. Since 2026-12-02
   `realcam` reads the mount table too (`main::disks`), so the X5 in U-disk mode shows.
-- [ ] **Wi-Fi tests in station mode** on the home network, which needs its credentials from the user. Never join the
-  camera's own access point: it takes this machine offline.
+- [x] **Station mode** (the camera on the user's network): removed 2026-12-27. A real X5 answered 505 while
+  it switched its Wi-Fi, reported a join and then no station connection, and at its address there took connections and
+  never answered a sync (0 bytes in 30 s). Its own network works.
+- [ ] **Connect over Wi-Fi** (one click, 2026-12-27): try it with the real X5 on macOS (the Local Network and Bluetooth
+  questions, the way back to the network before) and on Linux with NetworkManager. The simulated camera and a stand-in
+  for this computer's Wi-Fi pass; no test joins the camera's own access point: it can take this machine offline. Windows
+  joins no network itself yet (`ble::wlan::CAN`).
 - [x] **Activation.** Dropped (the user, 2026-11-29): X5Desk does no camera activation. The question was how the
   firmware reacts to setting 19 = 0 or 100 (`WRITE_SETTINGS[19]`).
 - [x] **Untried settings** (2026-11-29, fw v1.13.21; logs in `target/cam-scratch/logs`). The Insta360 app writes none

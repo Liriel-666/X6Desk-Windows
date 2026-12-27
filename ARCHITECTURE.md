@@ -886,8 +886,9 @@ code uses them.
   file, an AEB shot's per bracket, whose group joins them; empty files left out), imported as `file://` download
   entries; the bar takes U-disk mode from a mounted disk of the camera's own, else from the scan's `Plug::Disk`
   (`070a:4027`, also the first seconds of app mode); an X6 in app mode (`Plug::X6`) is named as such, not connected;
-  `bt.rs`: Bluetooth and station-mode Wi-Fi: join, a read of the
-  camera's existing station connection over BLE, a typed camera address; the scan row says when Bluetooth is off or not
+  `bt.rs`: Connect over Wi-Fi in one click (`Cmd::Go`: scan, connect, pair, the access point, this computer's join
+  through `ble::wlan`: NetworkManager over D-Bus, a volatile profile without a default route; CoreWLAN on macOS; the end
+  of the camera's session brings the network before back) and the same steps one by one; the scan row says when Bluetooth is off or not
   allowed, macOS: System Settings > Privacy & Security > Bluetooth); `capture.rs` (worker `cam::capture` on the camera
   session through `camera::Tap`; its reports carry the session (`Tap::sid`) they belong to, and the screen drops those
   of an earlier one; the shutter sends a photo, or the start or stop its button shows; `cam::conf`: the `/CONF` model
@@ -1164,8 +1165,7 @@ code uses them.
     `gpu-lose[=<s>]` (destroy the device and poll on the UI thread after s seconds, 3 by default: a simulated loss),
     `lost=keep|always|again` (the alert's choice once it shows; with `lostfile=<file>` once that file exists),
     `check=keep|always` (the GPU check alert's choice once it shows; OK when none passed),
-    `import`, `ble=sim`, `ble=sta` (the simulated X5 on
-    HomeNet from an earlier session: connect, pair, read its station connection; no join), `battery=<%>` (the `replay=`
+    `import`, `ble=sim`, `battery=<%>` (the `replay=`
     camera's level);
   - library: `lib=folder|exports|recent|album|new|card` (the browser's source at start; follows no USB bus: with
     `replay=` the simulated camera's), `pick=<text>` (select the first tile with a file whose name holds it),

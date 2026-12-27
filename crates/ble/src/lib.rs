@@ -1,6 +1,6 @@
 //! The Insta360 X5's Bluetooth LE side: scan and identify cameras, wake one from standby, connect over GATT, and the
-//! packet session on it: authorization, Wi-Fi mode and access-point credentials, station mode, any other request,
-//! notifications.
+//! packet session on it: authorization, Wi-Fi mode and access-point credentials, any other request, notifications.
+//! [`wlan`] takes this computer to the camera's access point and back.
 //!
 //! [`Ble`] owns one thread per adapter with a private tokio runtime (btleplug is async); nothing async leaves the
 //! crate. Calls return [`Pending`], which the caller blocks on or polls. Advertisements, notifications, lost links and
@@ -32,6 +32,7 @@ mod sim;
 #[cfg(target_os = "linux")]
 mod wake;
 mod wire;
+pub mod wlan;
 
 pub use proto as pb;
 #[cfg(feature = "sim")]
@@ -61,24 +62,19 @@ pub mod code {
     pub const CLOSE_WIFI: u16 = 34;
     pub const AUTHORIZE: u16 = 39;
     pub const DEAUTHORIZE: u16 = 40;
-    pub const JOIN_STATION: u16 = 112;
-    pub const READ_STATION: u16 = 113;
     pub const WRITE_WIFI_MODE: u16 = 147;
     pub const SCAN_WIFI: u16 = 148;
     pub const READ_WIFI_MODE: u16 = 150;
-    pub const PHONE: u16 = 220;
 
     pub const AUTH_NOTE: u16 = 8209;
     /// The camera's access point is up (empty body).
     pub const WIFI_UP: u16 = 8215;
-    /// Station-mode join result.
-    pub const STATION_NOTE: u16 = 8232;
     pub const WIFI_MODE_NOTE: u16 = 8247;
     pub const NETWORKS_NOTE: u16 = 8249;
     pub const WIFI_CLOSED: u16 = 8300;
 }
 
-/// Camera messages only the BLE session uses: Wi-Fi mode, station mode, scans.
+/// Camera messages only the BLE session uses: Wi-Fi mode, scans.
 pub mod msg {
     use prost::Message;
 
@@ -116,42 +112,6 @@ pub mod msg {
     pub struct RestartWifi {
         #[prost(uint32, tag = "1")]
         pub channel: u32,
-    }
-
-    /// The camera's station-mode (home network) connection. `result`: 0 success, 1 timeout, 2 connect failed,
-    /// 3 wrong password, 4 no IP, 5 connected, 6 not found, … 11 channel forbidden.
-    #[derive(Clone, PartialEq, Message)]
-    pub struct Station {
-        #[prost(string, tag = "1")]
-        pub ssid: String,
-        #[prost(string, tag = "2")]
-        pub bssid: String,
-        #[prost(string, tag = "3")]
-        pub password: String,
-        #[prost(string, tag = "4")]
-        pub ip: String,
-        #[prost(int32, tag = "5")]
-        pub result: i32,
-        #[prost(int32, tag = "6")]
-        pub auth: i32,
-    }
-
-    #[derive(Clone, PartialEq, Message)]
-    pub struct JoinStation {
-        #[prost(message, optional, tag = "1")]
-        pub station: Option<Station>,
-    }
-
-    /// The same layout.
-    pub type StationReply = JoinStation;
-
-    /// Notification 8232.
-    #[derive(Clone, PartialEq, Message)]
-    pub struct StationNote {
-        #[prost(int32, tag = "1")]
-        pub result: i32,
-        #[prost(message, optional, tag = "2")]
-        pub station: Option<Station>,
     }
 
     /// Notification 8300; `cause` 0 normal, 1 shutdown, 2 firmware update.
@@ -384,7 +344,6 @@ pub enum Note {
     Auth(pb::AuthNote),
     WifiUp,
     WifiMode(msg::WifiModeNote),
-    Station(msg::StationNote),
     Networks(msg::WifiNetworks),
     WifiClosed(msg::WifiClosedNote),
     Other(u16, Vec<u8>),
@@ -399,7 +358,6 @@ impl Note {
             code::AUTH_NOTE => d(b, Note::Auth),
             code::WIFI_UP => Some(Note::WifiUp),
             code::WIFI_MODE_NOTE => d(b, Note::WifiMode),
-            code::STATION_NOTE => d(b, Note::Station),
             code::NETWORKS_NOTE => d(b, Note::Networks),
             code::WIFI_CLOSED => d(b, Note::WifiClosed),
             _ => None,
@@ -862,13 +820,6 @@ impl Camera {
         self.send(code::OPEN_WIFI, b, T, unit)
     }
 
-    /// `READ_STATION`: the camera's station-mode connection (SSID, address), not its own AP.
-    pub fn read_station(&self) -> Pending<msg::Station> {
-        self.send(code::READ_STATION, vec![], T, |b| {
-            Ok(dec::<msg::StationReply>(b)?.station.unwrap_or_default())
-        })
-    }
-
     /// The hand-over to Wi-Fi, after [`Camera::authorize`]: wait up to `t` for 8215 (AP up; one seen earlier counts,
     /// else `OPEN_WIFI` once and wait again), make sure the mode is AP (`WRITE_WIFI_MODE` and a new 8215, at least 50 s
     /// when the camera is busy switching), then read the credentials. Join the SSID and use `link::Camera::wifi` with
@@ -894,8 +845,8 @@ impl Camera {
         })
     }
 
-    /// The access point's credentials ([`Camera::wifi`]); on a camera in another mode (station mode, after
-    /// [`Camera::station`]) its access point comes back first: `WRITE_WIFI_MODE{AP}`, then 8215 within `t`, or the
+    /// The access point's credentials ([`Camera::wifi`]); on a camera in another mode (station mode: it joined the
+    /// user's network, where an X5 accepts connections and never answers, 2026-12-26) its access point comes back first: `WRITE_WIFI_MODE{AP}`, then 8215 within `t`, or the
     /// mode read back where that doesn't come.
     pub fn own_wifi(&self, t: Duration) -> Pending<pb::settings::Wifi> {
         self.flow(move |c| {
@@ -912,37 +863,6 @@ impl Camera {
                 }
             }
             c.wifi().wait()
-        })
-    }
-
-    /// Station mode: `WRITE_WIFI_MODE{STA}`, `PHONE`, `JOIN_STATION{ssid, password}`, then the camera's join result
-    /// (8232) within `t`. `PHONE` says maker "x5desk", the OS as version (whether the camera cares is unknown).
-    /// The camera answers the mode before it has switched and refuses what follows with 505 until then: each request
-    /// is sent again for up to [`SWITCH`].
-    pub fn station(&self, ssid: &str, password: &str, t: Duration) -> Pending<msg::StationNote> {
-        let q = msg::JoinStation {
-            station: Some(msg::Station {
-                ssid: ssid.into(),
-                password: password.into(),
-                ..Default::default()
-            }),
-        };
-        self.flow(move |c| {
-            let end = Instant::now() + SWITCH;
-            switched(end, || c.set_wifi_mode(msg::STA, "").wait())?;
-            let p = pb::Phone {
-                maker: "x5desk".into(),
-                os: std::env::consts::OS.into(),
-            };
-            let p = p.encode_to_vec();
-            switched(end, || c.send(code::PHONE, p.clone(), T, unit).wait())?;
-            let q = q.encode_to_vec();
-            let w = switched(end, || {
-                let w = c.note(code::STATION_NOTE, T + t, true);
-                c.send(code::JOIN_STATION, q.clone(), T, unit).wait()?;
-                Ok(w)
-            })?;
-            dec(w.wait()?)
         })
     }
 
@@ -984,6 +904,9 @@ impl Drop for Wake {
         }
     }
 }
+
+/// Whether [`wake`] can advertise here.
+pub const WAKES: bool = cfg!(target_os = "linux");
 
 /// Starts the wake advertisement for the camera whose serial ends in `suffix` (its BLE name's token); returns once
 /// the adapter advertises.

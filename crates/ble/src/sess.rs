@@ -315,7 +315,6 @@ mod tests {
         let a = m.c.ask_auth(UUID);
         let g = m.c.wifi_mode();
         let s = m.c.set_wifi_mode(msg::AP, "");
-        let i = m.c.read_station();
         let o = m.c.open_wifi(0);
         m.pump();
         let auth = "38 00 00 00 04 00 00 27 00 02 06 00 00 80 00 00 0a 24 30 31 32 33 34 35 36 37 2d 38 39 61 62 \
@@ -327,13 +326,11 @@ mod tests {
                 hex(auth),
                 hex("10 00 00 00 04 00 00 96 00 02 07 00 00 80 00 00"),
                 hex("12 00 00 00 04 00 00 93 00 02 08 00 00 80 00 00 08 01"),
-                hex("10 00 00 00 04 00 00 71 00 02 09 00 00 80 00 00"),
-                hex("10 00 00 00 04 00 00 21 00 02 0a 00 00 80 00 00"),
+                hex("10 00 00 00 04 00 00 21 00 02 09 00 00 80 00 00"),
             ]
         );
         // Answers, out of order.
-        m.ok(10, &());
-        m.ok(9, &msg::StationReply::default());
+        m.ok(9, &());
         m.ok(8, &());
         m.ok(7, &msg::WifiModeReply { mode: msg::STA });
         m.ok(6, &pb::AuthorizeReply::default());
@@ -350,7 +347,6 @@ mod tests {
         assert_eq!(a.wait().unwrap().status, 0);
         assert_eq!(g.wait().unwrap(), msg::STA);
         s.wait().unwrap();
-        i.wait().unwrap();
         o.wait().unwrap();
 
         // Ids are taken when the session handles the request.
@@ -558,43 +554,6 @@ mod tests {
         );
         m.ok(3, &opts(wifi()));
         assert_eq!(a.wait().unwrap(), wifi());
-    }
-
-    #[test]
-    fn station() {
-        let mut m = sim(Some(false));
-        let r = m.c.station("home", "secret", Duration::from_secs(5));
-        m.step();
-        // WRITE_WIFI_MODE{1, STA}, PHONE, JOIN_STATION.
-        assert_eq!(
-            m.out(),
-            [hex(
-                "14 00 00 00 04 00 00 93 00 02 01 00 00 80 00 00 08 01 10 01"
-            )]
-        );
-        m.ok(1, &());
-        m.step();
-        let o = m.out();
-        assert_eq!(&o[0][7..9], &code::PHONE.to_le_bytes());
-        m.ok(2, &());
-        m.step(); // waiter for 8232
-        m.step();
-        assert_eq!(
-            m.out(),
-            [hex(
-                "20 00 00 00 04 00 00 70 00 02 03 00 00 80 00 00 0a 0e 0a 04 68 6f 6d 65 1a 06 73 65 63 72 65 74"
-            )]
-        );
-        m.ok(3, &());
-        let res = msg::StationNote {
-            result: 5,
-            station: Some(msg::Station {
-                ip: "10.0.0.7".into(),
-                ..Default::default()
-            }),
-        };
-        m.notify(code::STATION_NOTE, &res.encode_to_vec());
-        assert_eq!(r.wait().unwrap(), res);
     }
 
     /// The wake-up's session (`crate::session`) on its helper thread, its steps on the receiver.
