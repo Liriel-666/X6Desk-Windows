@@ -365,7 +365,7 @@ impl Src {
     ) -> Result<Src, String> {
         let c = ctx.clone();
         let v = Video::open(g, files, move || c.request_repaint())?;
-        let cal = Calib::parse(&m.calib)?;
+        let cal = export::recorded_calibration(m)?;
         let [x, y, w, h] = v.view;
         let (lens, fr) = if v.rings.len() == 1 {
             // both lenses side by side, lens 0 left; the proxy's window sits ½(crop/w − crop/iw) calibration px off

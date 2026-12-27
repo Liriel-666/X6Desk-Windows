@@ -57,6 +57,9 @@ use std::{
 use stitch::{Calib, Ctx, Flow, Fmt, Frame, Mode, Opts, Pose, Preview, Raft, Stitcher, View, Yuv};
 use video::{Cfg, Codec, Decoder, Encoder, Gpu, Packet, Rate, decode::OUT};
 
+mod calibration;
+pub use calibration::recorded_calibration;
+
 // This fixture uses video::check test bitstreams, available only on Linux and macOS.
 #[cfg(all(feature = "synth", any(target_os = "linux", target_os = "macos")))]
 pub mod synth;
@@ -394,7 +397,7 @@ impl Head {
         let tr = Trailer::open(f0)
             .map_err(|e| format!("{}: no Insta360 trailer ({e})", f0.display()))?;
         let meta = tr.meta.clone();
-        let cal = Calib::parse(&meta.calib)?;
+        let cal = recorded_calibration(&meta)?;
         let (mut mp4, mut v, mut aac) = (vec![], vec![], None);
         for (i, p) in files.iter().enumerate() {
             let m = Mp4::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
