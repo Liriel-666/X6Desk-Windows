@@ -286,22 +286,11 @@ impl Decoder {
                 (sps.width, sps.height, sps.view(), sps.depth > 8)
             }
         };
-        let support = super::mf::hardware_codecs()
-            .map_err(|e| Error::Gpu(format!("Media Foundation decoder discovery: {e}")))?;
-        let available = match (codec, deep) {
-            (Codec::H264, false) => support.h264_decode,
-            (Codec::H264, true) => false,
-            (Codec::H265, false) => support.h265_decode,
-            (Codec::H265, true) => support.h265_p010_decode,
-        };
-        if !available {
-            let profile = match (codec, deep) {
-                (Codec::H264, _) => "H.264 8-bit",
-                (Codec::H265, false) => "H.265 Main",
-                (Codec::H265, true) => "H.265/P010",
-            };
-            return Err(Error::Gpu(format!("no Windows hardware {profile} decoder transform is registered")));
-        }
+        // Do not reject a codec based on MFTEnumEx's advertised output list.
+        // Vendor HEVC decoders can accept P010 after activation without
+        // registering that output subtype for enumeration. The worker performs
+        // the authoritative activation and SetOutputType negotiation.
+
 
         let (w, h) = (w.max(coded_w), h.max(coded_h));
         if w % 2 != 0 || h % 2 != 0 {
