@@ -276,7 +276,7 @@ impl Drop for MftSession {
 #[allow(dead_code)]
 pub(crate) struct AdapterMftSession {
     session: MftSession,
-    _device_manager: D3D11Manager,
+    _device_manager: Option<D3D11Manager>,
     pub d3d11_aware: bool,
 }
 
@@ -784,7 +784,7 @@ pub(crate) fn activate_hardware_transform_for_adapter(
     let d3d11_aware = session.attach_device_manager(&device_manager)?;
     Ok(AdapterMftSession {
         session,
-        _device_manager: device_manager,
+        _device_manager: Some(device_manager),
         d3d11_aware,
     })
 }
@@ -802,10 +802,92 @@ pub(crate) fn activate_video_decoder_for_adapter(
     // Enumerate by compressed input type only. Some vendor HEVC MFTs do not
     // advertise their P010 output type during MFTEnumEx registration, even
     // though SetOutputType accepts P010 after activation.
-    let session = activate_hardware_transform_for_adapter(info, MFT_CATEGORY_VIDEO_DECODER, input, None)?;
-    let output_info = session.configure_video_decoder(input_subtype, output_subtype, width, height, 30, 1)?;
-    session.begin_streaming()?;
-    Ok((session, output_info, output_subtype))
+    // Prefer a hardware MFT bound to the selected adapter. If the driver has
+    // no usable HEVC Main 10/P010 path, try the installed Media Foundation
+    // software transforms (including the Microsoft HEVC extension) instead.
+    let hardware = (|| {
+        let session = activate_hardware_transform_for_adapter(
+            info, MFT_CATEGORY_VIDEO_DECODER, input, None,
+        )?;
+        let output_info = session.configure_video_decoder(
+            input_subtype, output_subtype, width, height, 30, 1,
+        )?;
+        session.begin_streaming()?;
+        Ok::<_, String>((session, output_info))
+    })();
+    match hardware {
+        Ok((session, output_info)) => Ok((session, output_info, output_subtype)),
+        Err(hardware_error) => {
+            let session = activate_software_transform(
+                MFT_CATEGORY_VIDEO_DECODER, input, None,
+            ).map_err(|software_error| format!(
+                "hardware decoder unavailable ({hardware_error}); software decoder unavailable ({software_error})"
+            ))?;
+            let output_info = session.configure_video_decoder(
+                input_subtype, output_subtype, width, height, 30, 1,
+            ).map_err(|software_error| format!(
+                "hardware decoder could not negotiate {} output ({hardware_error}); software decoder could not negotiate it ({software_error})",
+                if deep { "P010" } else { "NV12" }
+            ))?;
+            session.begin_streaming()?;
+            Ok((session, output_info, output_subtype))
+        }
+    }
+}
+
+/// Activate a registered software/local MFT. Unlike a hardware transform,
+/// this path does not create or attach a D3D11 device manager.
+fn activate_software_transform(
+    category: windows::core::GUID,
+    input: MFT_REGISTER_TYPE_INFO,
+    output: Option<MFT_REGISTER_TYPE_INFO>,
+) -> Result<AdapterMftSession, String> {
+    let runtime = MediaFoundation::acquire()?;
+    let com = ComApartment::mta()?;
+    let flags: MFT_ENUM_FLAG = MFT_ENUM_FLAG_SYNCMFT
+        | MFT_ENUM_FLAG_ASYNCMFT
+        | MFT_ENUM_FLAG_LOCALMFT
+        | MFT_ENUM_FLAG_SORTANDFILTER;
+    let mut activations: *mut Option<IMFActivate> = ptr::null_mut();
+    let mut count = 0u32;
+    let result = unsafe {
+        MFTEnumEx(
+            category, flags, Some(&input as *const _),
+            output.as_ref().map(|value| value as *const _),
+            &mut activations, &mut count,
+        )
+    };
+    if let Err(error) = result {
+        free_activations(activations, count);
+        return Err(format!("software MFTEnumEx failed: {error}"));
+    }
+    if activations.is_null() || count == 0 {
+        free_activations(activations, count);
+        return Err("no matching software/local Media Foundation transform is registered".into());
+    }
+    let mut failures = Vec::new();
+    for index in 0..count as usize {
+        let slot = unsafe { &mut *activations.add(index) };
+        let Some(activation) = slot.take() else { continue; };
+        match unsafe { activation.ActivateObject::<IMFTransform>() } {
+            Ok(transform) => {
+                free_activations(activations, count);
+                return Ok(AdapterMftSession {
+                    session: MftSession {
+                        transform, activation, _runtime: runtime, _com: com,
+                    },
+                    _device_manager: None,
+                    d3d11_aware: false,
+                });
+            }
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    free_activations(activations, count);
+    Err(format!(
+        "could not activate a software Media Foundation transform: {}",
+        if failures.is_empty() { "no activation object was returned".to_string() } else { failures.join("; ") }
+    ))
 }
 
 /// Activate the first registered hardware transform matching the requested
