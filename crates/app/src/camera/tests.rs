@@ -297,9 +297,9 @@ fn asking_drawn() {
     assert!(!c.asking() && asked, "another face: asked, not shown");
 }
 
-/// The header's Webcam Mode pill where its UVC capture doesn't run ([`crate::webcam::UVC`]: V4L2) is shown disabled,
-/// and a click on it leaves the live preview picked (it stopped a running one); on Linux the click picks it. A capture
-/// replayed (the hook's `webcam=<file>`) is picked anywhere.
+/// The header's Live preview | Webcam Mode pills: a click on Webcam Mode picks it. Where its UVC capture doesn't run
+/// ([`crate::webcam::UVC`]: V4L2) there are none, the preview being the only source, but with a capture replayed (the
+/// hook's `webcam=<file>`).
 #[test]
 fn webcam_pill() {
     let g = Arc::new(video::Gpu::new().unwrap());
@@ -309,7 +309,7 @@ fn webcam_pill() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut t = 0.0;
-    // a frame of the header: the pill's centre and whether it takes clicks
+    // a frame of the header: the pill's centre
     let mut head = |c: &mut Cam, cap: &mut Capture, ev| {
         t += 1.0 / 60.0;
         let raw = egui::RawInput {
@@ -324,12 +324,15 @@ fn webcam_pill() {
         let mut o = ctx.run_ui(raw, |ui| c.head(ui, cap));
         o.textures_delta.clear();
         let u = o.platform_output.accesskit_update.expect("AccessKit is on");
-        let (_, x) = (u.nodes.iter())
-            .find(|(_, x)| x.role() == egui::Role::RadioButton && x.label() == Some("Webcam Mode"))
-            .expect("no Webcam Mode pill");
-        let b = x.bounds().unwrap();
-        let m = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
-        (m, !x.is_disabled())
+        let pill = |n| {
+            (u.nodes.iter())
+                .find(|(_, x)| x.role() == egui::Role::RadioButton && x.label() == Some(n))
+                .map(|(_, x)| x.bounds().unwrap())
+        };
+        let m = pill("Webcam Mode")
+            .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+        assert_eq!(pill("Live preview").is_some(), m.is_some());
+        m
     };
     let file = crate::webcam::Input::File("/nonexistent/x5.mjpg".into());
     let replay = crate::capture::Hook {
@@ -339,8 +342,9 @@ fn webcam_pill() {
     for (hook, ok) in [(None, crate::webcam::UVC), (Some(replay), true)] {
         let mut cap = Capture::new(&g, &cx, &ctx, Taps::default(), hook);
         cap.src = Src::Preview;
-        let (m, can) = head(&mut c, &mut cap, vec![]);
-        assert_eq!(can, ok);
+        let m = head(&mut c, &mut cap, vec![]);
+        assert_eq!(m.is_some(), ok);
+        let Some(m) = m else { continue };
         let b = |pressed| egui::Event::PointerButton {
             pos: m,
             button: egui::PointerButton::Primary,
@@ -350,7 +354,7 @@ fn webcam_pill() {
         for ev in [egui::Event::PointerMoved(m), b(true), b(false)] {
             head(&mut c, &mut cap, vec![ev]);
         }
-        assert_eq!(cap.src, if ok { Src::Webcam } else { Src::Preview }, "{ok}");
+        assert_eq!(cap.src, Src::Webcam);
     }
 }
 
