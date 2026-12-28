@@ -553,3 +553,381 @@
 
 < Overlays
 > Überlagerungen
+# Kamera und Aufnahme
+< Connecting…
+> Verbindung wird hergestellt …
+
+< X5 found
+> X5 erkannt
+
+< Connected
+> Verbunden
+
+< Found on USB
+> Über USB erkannt
+
+< Not connected
+> Nicht verbunden
+
+< no SD card
+> Keine SD-Karte
+
+< SD card full
+> SD-Karte voll
+
+< SD card needs formatting
+> SD-Karte muss formatiert werden
+
+< formatting
+> Wird formatiert
+
+< Recording {t}
+> Aufnahme {t}
+
+< From the X5
+> Von der X5
+
+< From the X5 over USB
+> Von der X5 über USB
+
+< From the X5 over Wi-Fi
+> Von der X5 über WLAN
+
+< From the card
+> Von der Speicherkarte
+
+< Take photo
+> Foto aufnehmen
+
+< Cancel self-timer
+> Selbstauslöser abbrechen
+
+< Starting
+> Wird gestartet
+
+< Queued
+> In Warteschlange
+
+< Failed
+> Fehlgeschlagen
+
+< Stopped
+> Angehalten
+
+< Done
+> Fertig
+
+< waiting for the card
+> Warte auf die Speicherkarte
+
+< waiting for the camera
+> Warte auf die Kamera
+
+< Format the camera's SD card? Everything on it is erased, including files not downloaded.
+> SD-Karte der Kamera formatieren? Dabei werden alle Daten gelöscht, auch noch nicht heruntergeladene Dateien.
+
+< Type FORMAT to confirm.
+> Zur Bestätigung FORMAT eingeben.
+
+# Aktivität und Hilfe
+< Nothing running · downloads, exports and agents' jobs
+> Keine aktiven Vorgänge · Downloads, Exporte und Agentenaufträge
+
+< Activity
+> Aktivitäten
+
+< Help
+> Hilfe
+
+< About
+> Über
+
+< Bundled models and tables
+> Enthaltene Modelle und Tabellen
+
+< Bundled fonts
+> Enthaltene Schriftarten
+
+< Every place's keys: Keyboard and mouse
+> Tastenkürzel aller Bereiche: Tastatur und Maus
+
+# Editor und Projekt
+< Project
+> Projekt
+
+< Not saved yet
+> Noch nicht gespeichert
+
+< Undo ({cmd}+Z), {u} steps
+> Rückgängig ({cmd}+Z), {u} Schritte
+
+< Redo ({cmd}+Shift+Z), {r} steps
+> Wiederherstellen ({cmd}+Umschalt+Z), {r} Schritte
+
+< The timeline is empty
+> Die Zeitleiste ist leer
+
+< The playhead is outside the timeline.
+> Der Abspielkopf liegt außerhalb der Zeitleiste.
+
+< Select a clip for the look.
+> Wähle einen Clip für den Look aus.
+
+< No clip at the playhead
+> Kein Clip am Abspielkopf
+
+< Move the playhead onto a clip
+> Abspielkopf auf einen Clip setzen
+
+< Delete the selected clip (Del)
+> Ausgewählten Clip löschen (Entf)
+
+< Split at the playhead (S)
+> Am Abspielkopf teilen (S)
+
+< Freeze {n} s
+> {n} s Standbild
+
+< Hold the frame at the playhead; right-click for how long
+> Bild am Abspielkopf halten; Rechtsklick für die Dauer
+
+< Auto edit
+> Automatischer Schnitt
+
+< No music
+> Keine Musik
+
+< Music
+> Musik
+
+< Drop music here, or Audio › Import…
+> Musik hier ablegen oder über Audio › Importieren… hinzufügen
+
+< Audio
+> Audio
+
+< Import…
+> Importieren…
+
+< Mute
+> Stummschalten
+
+< No sound from this clip
+> Kein Ton aus diesem Clip
+
+< Text
+> Text
+
+< Nadir disc
+> Nadir-Abdeckung
+
+< Tracking: draw the box in the perspective view
+> Tracking: Rahmen in der Perspektivansicht zeichnen
+
+< Tracking: the frame at the playhead is not shown yet
+> Tracking: Das Bild am Abspielkopf wird noch nicht angezeigt
+
+< Tracking follows clips that play forwards
+> Tracking folgt Clips, die vorwärts abgespielt werden
+
+< Auto framing
+> Automatische Bildführung
+
+< Stabilizing…
+> Stabilisierung läuft …
+
+< Decoding…
+> Dekodierung läuft …
+
+< Reading {file}…
+> {file} wird gelesen …
+
+< Look: {e}
+> Look: {e}
+
+< Overlay: {e}
+> Überlagerung: {e}
+
+< 360 frame
+> 360°-Ansicht
+
+< Whole sphere
+> Gesamte Kugel
+
+< No look
+> Kein Look
+
+< Wind filter and denoise on
+> Windfilter und Rauschunterdrückung aktiv
+
+< Wind filter on
+> Windfilter aktiv
+
+< Voice denoise on
+> Sprach-Rauschunterdrückung aktiv
+
+# Export
+< Change…
+> Ändern…
+
+< Open a file in the library first.
+> Öffne zuerst eine Datei in der Mediathek.
+
+< The range is empty.
+> Der Bereich ist leer.
+
+< Choose a still for the background.
+> Wähle ein Standbild für den Hintergrund.
+
+< The timeline is empty.
+> Die Zeitleiste ist leer.
+
+< An effect's job runs once: export the effect again
+> Ein Effektauftrag wird nur einmal ausgeführt: Exportiere den Effekt erneut.
+
+# Livestream und Webcam
+< Stream
+> Livestream
+
+< Stop every output, and following
+> Alle Ausgaben und die Bildführung stoppen
+
+< Connecting…
+> Verbindung wird hergestellt …
+
+< Stopping…
+> Wird beendet …
+
+< Starting…
+> Wird gestartet …
+
+< Registering with PipeWire…
+> Bei PipeWire wird registriert …
+
+< no app uses it yet
+> Wird noch von keiner Anwendung verwendet
+
+< Nothing open: open a video in the Library
+> Nichts geöffnet: Öffne ein Video in der Mediathek.
+
+< From the X5
+> Von der X5
+
+< Follow
+> Folgen
+
+< Follow a person
+> Einer Person folgen
+
+< Finding people
+> Personen werden gesucht
+
+< Finding people and animals…
+> Personen und Tiere werden gesucht …
+
+< Picking…
+> Auswahl läuft …
+
+< Ready: starts with Go live
+> Bereit: Start mit „Live gehen“
+
+< Live
+> Live
+
+< Not live · no output ready
+> Nicht live · keine Ausgabe bereit
+
+< No camera: connect the X5 in the Camera place
+> Keine Kamera: Verbinde die X5 im Bereich „Kamera“.
+
+< Off: start it in the Camera place
+> Aus: Starte sie im Bereich „Kamera“.
+
+< The X5 as a USB webcam, with its microphone
+> Die X5 als USB-Webcam mit Mikrofon
+
+# Player und Bildansicht
+< Play / pause (Space)
+> Wiedergabe / Pause (Leertaste)
+
+< Pause to pick a subject
+> Wiedergabe anhalten, um ein Motiv auszuwählen
+
+< Click a subject ({n} people and animals found)
+> Motiv anklicken ({n} Personen und Tiere gefunden)
+
+< Drag to look around · scroll to zoom
+> Ziehen zum Umschauen · Scrollen zum Zoomen
+
+< Tracking needs the main file
+> Tracking benötigt die Originaldatei
+
+< Tracking needs the main file, not the proxy alone
+> Tracking benötigt die Originaldatei, nicht nur die Proxy-Datei
+
+< Full resolution fell behind ({n} of the last 64 frames late or dropped): playing the proxy
+> Volle Auflösung zu langsam ({n} der letzten 64 Bilder verspätet oder ausgelassen): Proxy wird wiedergegeben
+
+< Flow seams while playing
+> Nahtkorrektur während der Wiedergabe
+
+< Statistics
+> Statistiken
+
+< Playback pacing over the picture
+> Wiedergabe-Timing im Bild anzeigen
+
+< Loop
+> Wiederholen
+
+< No audio
+> Kein Ton
+
+< Seek
+> Wiedergabeposition
+
+# Häufige Schaltflächen
+< Previous
+> Zurück
+
+< Continue
+> Fortfahren
+
+< Start
+> Starten
+
+< Stop
+> Stoppen
+
+< Retry
+> Erneut versuchen
+
+< Refresh
+> Aktualisieren
+
+< Import
+> Importieren
+
+< Export
+> Exportieren
+
+< Remove
+> Entfernen
+
+< Edit
+> Bearbeiten
+
+< Copy
+> Kopieren
+
+< Paste
+> Einfügen
+
+< Select all
+> Alles auswählen
+
+< Show
+> Anzeigen
+
+< Hide
+> Ausblenden
