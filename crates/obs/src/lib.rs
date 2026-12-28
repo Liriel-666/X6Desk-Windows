@@ -316,7 +316,8 @@ struct Sh {
     #[cfg(target_os = "linux")]
     obj: Option<drm::Obj>,
     /// macOS and Windows: [`Gfx::pending`], set under `Gfx` in the graphics context: `video_tick` reads it before it
-    /// enters that context, so it never locks `Gfx` outside it (a screenshot's render holds the context and waits for `Gfx`)
+    /// enters that context, so it never locks `Gfx` outside it (a screenshot's render holds the context and waits for
+    /// `Gfx`)
     #[cfg(not(target_os = "linux"))]
     pend: AtomicBool,
     /// the GPU OBS draws on

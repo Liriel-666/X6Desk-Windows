@@ -750,7 +750,8 @@ mod obs_win {
         assert!(t0.elapsed() < Duration::from_secs(2));
     }
 
-    /// The backlog: [`QS`] connects wait, the next is `WouldBlock`, and an accept makes room. Clients that left before their accept come as connections that end at once.
+    /// The backlog: [`QS`] connects wait, the next is `WouldBlock`, and an accept makes room. Clients that left before
+    /// their accept come as connections that end at once.
     #[test]
     fn connect_full() {
         let p = pipe("backlog");

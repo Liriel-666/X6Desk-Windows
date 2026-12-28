@@ -81,7 +81,7 @@ const PAGES: [(Page, &str, &str, &str); 9] = [
         } else if cfg!(target_os = "macos") {
             "RTMP, OBS and Syphon"
         } else {
-            "RTMP"
+            "RTMP and OBS"
         },
         "stream",
     ),
@@ -137,7 +137,7 @@ impl Page {
 fn hook(h: &str) -> (Page, Option<usize>) {
     let (p, r) = h.split_once(':').map_or((h, None), |(p, r)| (p, Some(r)));
     let names = MODELS.iter().map(|m| m.0).chain(FONTS.iter().map(|f| f.0));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let names = names.chain(LIBS.iter().map(|l| l.0));
     let mut names = names;
     let r = r.and_then(|r| names.position(|n| n.to_lowercase().contains(&r.to_lowercase())));
@@ -614,8 +614,16 @@ fn guide(p: Page) -> Guide {
                 ),
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 (
-                    "Output",
-                    "Switch RTMP on (server URL, stream key, size, rate, bitrate), then Go live. Stop ends it.",
+                    "Outputs",
+                    "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate) and the \
+                     OBS source (add \"X5 Camera (X5Desk)\" in OBS, our plugin x5desk-obs.dll, which Install in OBS \
+                     on its card puts into OBS; restart OBS then. Frames arrive without copies, with the Player's \
+                     sound in sync; OBS has to draw with Direct3D 11, on the GPU X5Desk runs on: the source's \
+                     properties say so when it doesn't). Stop ends them all. On the OBS card, Background behind the \
+                     person makes the view source transparent around the person the view follows, or blurs the rest; \
+                     put your own background under it in OBS. It works while live and following someone; the preview \
+                     then shows the view source as OBS gets it (Transparent over a checkerboard), unless RTMP is on: \
+                     then it shows RTMP's picture. Its label says which.",
                 ),
                 #[cfg(target_os = "linux")]
                 (
@@ -954,6 +962,17 @@ const FONTS: [(&str, &str, &str, &str); 2] = [
         include_str!("../fonts/LICENSE-jetbrains-mono"),
     ),
 ];
+
+/// Windows: what X5Desk carries besides, as macOS's below.
+#[cfg(windows)]
+const LIBS: [(&str, &str, &str, &str, &str); 1] = [(
+    "x5desk-obs.dll",
+    "the OBS source plugin, beside x5desk.exe: Install in OBS copies it into OBS (obs)",
+    "GPL-2.0-or-later",
+    "built from this X5Desk's source, crate crates/obs (with crate live's obs.rs and obs_win.rs), public at \
+     github.com/anlumo/X5Desk; Copyright 2026 Andreas Monitzer",
+    include_str!("../../obs/LICENSE"),
+)];
 
 /// What X5Desk.app carries besides (macOS): name, what it serves, licence, version, source and copyright; licence
 /// text (packaging/macos/syphon.sh checks Syphon's against the source's; the plugin's is crate obs's own).
@@ -1363,7 +1382,7 @@ impl Help {
             let head = ["Font", "Used for", "License", "Version and source"];
             self.table(ui, head, &rows, MODELS.len());
         });
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(4.0);
@@ -1735,12 +1754,13 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         assert_eq!(LIBS[0].2, "BSD-3-Clause AND BSD-2-Clause");
-        // the OBS plugin X5Desk.app carries: built from crate obs (the column names the crate), the GPL, its full
+        // the OBS plugin X5Desk carries (macOS, Windows): built from crate obs (the column names the crate), the GPL, its full
         // text, where its source is
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
-            let p = &LIBS[1];
-            assert_eq!((p.0, p.2), ("x5desk-obs.plugin", "GPL-2.0-or-later"));
+            let p = LIBS.last().unwrap();
+            let n = ["x5desk-obs.plugin", "x5desk-obs.dll"][cfg!(windows) as usize];
+            assert_eq!((p.0, p.2), (n, "GPL-2.0-or-later"));
             assert!(p.1.ends_with(" (obs)"), "{}", p.1);
             assert!(
                 p.3.contains("github.com/anlumo/X5Desk") && p.3.contains("crates/obs"),
@@ -1759,11 +1779,14 @@ mod tests {
             .iter()
             .map(|p| p.1)
             .collect::<String>();
-        let obs = cfg!(any(target_os = "linux", target_os = "macos"));
-        assert_eq!(stream.contains("X5 Camera (X5Desk)"), obs);
+        assert!(stream.contains("X5 Camera (X5Desk)"));
+        assert_eq!(
+            stream.contains("Install in OBS"),
+            !cfg!(target_os = "linux")
+        );
+        assert_eq!(stream.contains("x5desk-obs.dll"), cfg!(windows));
         let mac = [
             "x5desk-obs.plugin",
-            "Install in OBS",
             "on OBS's OpenGL or Metal renderer",
             "Syphon Client",
             "[X5Desk] view",
