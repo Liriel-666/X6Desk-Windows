@@ -945,6 +945,47 @@ pub(crate) fn activate_hardware_transform_for_adapter(
     })
 }
 
+/// Activate and negotiate a hardware H.264/HEVC encoder on the selected DXGI adapter.
+/// This runs on the encoder's dedicated COM MTA worker; the returned session must stay there.
+pub(crate) fn activate_video_encoder_for_adapter(
+    info: &wgpu::AdapterInfo,
+    codec: crate::pic::Codec,
+    width: u32,
+    height: u32,
+    deep: bool,
+    frame_rate_num: u32,
+    frame_rate_den: u32,
+    bitrate: u32,
+) -> Result<(AdapterMftSession, MFT_OUTPUT_STREAM_INFO), String> {
+    if deep && codec != crate::pic::Codec::H265 {
+        return Err("10-bit Media Foundation encoding is supported only for HEVC".into());
+    }
+    let input_subtype = if deep { MFVideoFormat_P010 } else { MFVideoFormat_NV12 };
+    let output_subtype = match codec {
+        crate::pic::Codec::H264 => MFVideoFormat_H264,
+        crate::pic::Codec::H265 => MFVideoFormat_HEVC,
+    };
+    let input = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: input_subtype,
+    };
+    let session = activate_hardware_transform_for_adapter(
+        info, MFT_CATEGORY_VIDEO_ENCODER, input, None,
+    )?;
+    let output_info = session.configure_video_encoder(
+        input_subtype, output_subtype, width, height,
+        frame_rate_num, frame_rate_den, bitrate,
+    )?;
+    session.begin_streaming()?;
+    eprintln!(
+        "x5desk: Media Foundation encoder: hardware MFT selected on {} for {} {}x{}{}",
+        info.name,
+        if codec == crate::pic::Codec::H265 { "HEVC" } else { "H.264" },
+        width, height, if deep { " P010" } else { " NV12" }
+    );
+    Ok((session, output_info))
+}
+
 /// Activate and negotiate a hardware decoder for the requested compressed format.
 /// This must be called from the decoder's dedicated COM MTA worker thread.
 pub(crate) fn activate_video_decoder_for_adapter(
