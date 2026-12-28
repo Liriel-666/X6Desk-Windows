@@ -21,6 +21,7 @@ pub use raft::{Raft, attach, cache, sync};
 use calib::PLEN;
 use glam::{Mat3, Quat, Vec3};
 use wgpu::util::DeviceExt as _;
+use std::time::Instant;
 
 /// Lens frame geometry: per-lens picture size (its `Src` rect) and the window crop applied by the camera before
 /// scaling (X5: calibration 5376², crop 5312², video 3840², `.lrv` 832², live preview 1328²; the window crop in the
@@ -271,6 +272,7 @@ impl Ctx {
     /// On the app's device (`video::Gpu`); `src` needs `TEXTURE_FORMAT_NV12`, or for P010 `TEXTURE_FORMAT_P010` and
     /// `TEXTURE_FORMAT_16BIT_NORM`.
     pub fn new(dev: &wgpu::Device, q: &wgpu::Queue) -> Self {
+        let started = Instant::now();
         use wgpu::BindingType as T;
         let tex = T::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -322,10 +324,13 @@ impl Ctx {
             bgl(dev, &[(6, tex), (7, storage(false)), (8, UNIFORM)]),
         ];
         let wgsl = |label, src: String| {
-            dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let phase = Instant::now();
+            let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
-            })
+            });
+            eprintln!("x5desk: stitch shader {label} created in {:.3}s", phase.elapsed().as_secs_f32());
+            module
         };
         // the storage format of `dst` is part of the shader
         let src = include_str!("stitch.wgsl");
@@ -334,24 +339,29 @@ impl Ctx {
             "stitch.wgsl rgba16f",
             src.replace("rgba8unorm", "rgba16float"),
         );
+        let phase = Instant::now();
         let pm = dev.create_shader_module(wgpu::include_wgsl!("post.wgsl"));
+        eprintln!("x5desk: stitch shader post.wgsl created in {:.3}s", phase.elapsed().as_secs_f32());
         let pipe = |m: &wgpu::ShaderModule, entry, groups: &[&wgpu::BindGroupLayout]| {
+            let phase = Instant::now();
             let layout = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
                 bind_group_layouts: &groups.iter().map(|g| Some(*g)).collect::<Vec<_>>(),
                 immediate_size: 0,
             });
-            dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let pipeline = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
                 module: m,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
-            })
+            });
+            eprintln!("x5desk: stitch pipeline {entry} created in {:.3}s", phase.elapsed().as_secs_f32());
+            pipeline
         };
         let g = |i: usize| [&lens, &lens, &state, &g3[i]];
-        Self {
+        let cx = Self {
             main: ["main", "tpl"].map(|e| [pipe(&module, e, &g(0)), pipe(&wide, e, &g(4))]),
             belt: pipe(&module, "belt", &g(1)),
             stats: pipe(&module, "stats", &g(2)),
@@ -374,7 +384,9 @@ impl Ctx {
             g3,
             post,
             module,
-        }
+        };
+        eprintln!("x5desk: stitch context constructed in {:.3}s", started.elapsed().as_secs_f32());
+        cx
     }
 
     /// A whole NV12 or P010 texture, through its plane views (`R8Unorm`, `Rg8Unorm`; P010: `R16Unorm`, `Rg16Unorm`).
