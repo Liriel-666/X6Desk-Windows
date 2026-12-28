@@ -667,7 +667,3 @@ mod tests {
         assert_eq!((shown(&m), m.err.as_deref()), (199, None));
     }
 }
-    }
-}
-
-impl Drop for Movie
