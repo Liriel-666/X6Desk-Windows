@@ -1883,43 +1883,13 @@ impl Player {
             (true, false) => self.step(if left { -1 } else { 1 }),
             _ => {}
         }
-        // The player is embedded in the Library's central panel. Lay out the picture
-        // and transport first, then the inspector on the RIGHT. Global egui panels here
-        // would overlap the Library's own central panel.
-        let available = ui.available_size();
-        let side_w = (available.x * 0.30)
-            .clamp(220.0, 300.0)
-            .min((available.x - 240.0).max(0.0));
-        let mut picture = ui.max_rect();
-        ui.horizontal(|ui| {
-            let height = ui.available_height();
-            ui.allocate_ui_with_layout(
-                egui::vec2((available.x - side_w).max(0.0), height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.with_layout(
-                        egui::Layout::bottom_up(egui::Align::Min),
-                        |ui| {
-                            viewer::under().show(ui, |ui| self.controls(ui));
-                            picture = self.viewer(ui, rs);
-                        },
-                    );
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2(side_w, height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::Frame::new().fill(crate::theme::PANEL).show(ui, |ui| {
-                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            self.side(ui);
-                        });
-                    });
-                },
-            );
-        });
-        picture
+        viewer::side(ui, |ui| self.side(ui));
+        egui::Panel::bottom("controls")
+            .frame(viewer::under())
+            .show(ui, |ui| self.controls(ui));
+        egui::CentralPanel::no_frame()
+            .show(ui, |ui| self.viewer(ui, rs))
+            .inner
     }
 
     /// Under the picture: the seek bar with the highlight marks and the tracking band, the transport row.
