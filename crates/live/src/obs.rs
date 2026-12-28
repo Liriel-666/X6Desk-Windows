@@ -1,26 +1,28 @@
 //! OBS frame protocol between the app (server: several sources, several clients) and our OBS
-//! plugin (client). Self-contained, std, libc and (macOS) mach2 only, so the plugin can share this file.
+//! plugin (client). Self-contained, std, libc, (macOS) mach2 and (Windows) windows-sys only, so the plugin can share
+//! this file.
 //!
 //! Copyright 2026 Andreas Monitzer. This file alone is available under the PolyForm Noncommercial License 1.0.0
 //! (as all of X5Desk) or, at your option, the GNU General Public License, version 2 or any later version: the GPL'd
 //! OBS plugin (`crates/obs`) compiles it in. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR GPL-2.0-or-later
 //!
 //! The transport is per OS (`wire`): on Linux a Unix socket with file descriptors (`obs_unix.rs`), on macOS Mach
-//! messages with port descriptors (`obs_mach.rs`). Each message is a header [`Hdr`], then `len` bytes of payload,
-//! native byte order (same host), with its handles.
+//! messages with port descriptors (`obs_mach.rs`), on Windows a named pipe with share handles, plain numbers
+//! (`obs_win.rs`). Each message is a header [`Hdr`], then `len` bytes of payload, native byte order (same host), with
+//! its handles.
 //!
-//! | kind   | from   | payload | handles (fds, or port descriptors on macOS) |
+//! | kind   | from   | payload | handles (fds, port descriptors on macOS, share handles on Windows) |
 //! |--------|--------|---------|-----|
 //! | hello  | client | the formats it imports, each `fourcc u32, n u32, modifier[n] u64` (none: LINEAR only); `src` = the source to receive, 0 for none; switching drops the frames it holds | |
 //! | hello  | server | its sources as `id u32, n u32, name[n]`; the reply to hello, and again on changes | |
 //! | format | server | [`Format`] | |
-//! | frame  | server | [`Frame`] | one DMA-BUF (macOS: IOSurface port) per plane, then the sync_file if `sync` |
+//! | frame  | server | [`Frame`] | one DMA-BUF (macOS: IOSurface port, Windows: D3D11 texture) per plane, then the sync_file if `sync` |
 //! | done   | client | `buf u32`: the client no longer reads that buffer of source `src` | |
 //! | audio  | server | `ts u64, rate u32, ch u32`, then interleaved f32 | |
 //! | bye    | either | none; from the server `src` = the source that ended, 0 = shutting down | |
 //!
-//! Timestamps are `CLOCK_MONOTONIC` ns on Linux, `CLOCK_UPTIME_RAW` ns on macOS: the clock of OBS's
-//! `os_gettime_ns`. A client holds each frame it gets until it answers `done`; one that holds [`HOLD`]
+//! Timestamps are `CLOCK_MONOTONIC` ns on Linux, `CLOCK_UPTIME_RAW` ns on macOS, `QueryPerformanceCounter` in ns
+//! on Windows: the clock of OBS's `os_gettime_ns`. A client holds each frame it gets until it answers `done`; one that holds [`HOLD`]
 //! frames misses the next ones, so a stalled client pins neither buffers nor handles beyond that, and
 //! resumes with the newest frame. A full socket or queue also just misses the message (the server never
 //! blocks); only a broken connection or a bad message drops a client. A client's sends don't block either:
@@ -29,7 +31,9 @@
 //! Modifiers: every client takes LINEAR. The app exports a source in a modifier all its clients
 //! list ([`Server::modifiers`]) and re-exports when [`Server::poll`] reports a change that alters
 //! that list; each [`Frame`] names its modifier. macOS: frames are AR24 (BGRA) IOSurfaces, modifier 0,
-//! one plane, no sync; clients send no modifiers.
+//! one plane, no sync; clients send no modifiers. Windows: the same with D3D11 textures; a texture opens only on the
+//! GPU it was made on, so `off[..2]` is that adapter's LUID ([`luid`]), and `off[2]` a number no other texture of the
+//! app has: the system may give a share handle's number out again.
 
 #[cfg(target_os = "linux")]
 #[path = "obs_unix.rs"]
@@ -37,16 +41,19 @@ mod wire;
 #[cfg(target_os = "macos")]
 #[path = "obs_mach.rs"]
 mod wire;
+#[cfg(windows)]
+#[path = "obs_win.rs"]
+mod wire;
 
 pub use wire::{Handle, Ref, path};
+#[cfg(windows)]
+pub use wire::{Kmt, KmtRef};
 #[cfg(target_os = "macos")]
 pub use wire::{Port, PortRef};
 
 use std::{
-    ffi::OsStr,
     io,
     mem::{self, size_of, size_of_val},
-    os::unix::ffi::OsStrExt,
     path::Path,
     slice,
     time::Duration,
@@ -61,11 +68,11 @@ pub const AUDIO: u8 = 4;
 pub const BYE: u8 = 5;
 pub const DONE: u8 = 6;
 /// Frames a client may hold, sent and not yet `done`: our plugin's queue of 2, the frame it shows and the one before
-/// until OBS's GPU is done with it. macOS: one more, as on Metal (no fence) a replaced frame goes back two OBS ticks
-/// later, so two wait for that.
-#[cfg(not(target_os = "macos"))]
+/// until OBS's GPU is done with it. macOS and Windows: one more, as without a fence (Metal; Windows: a query that
+/// failed) a replaced frame goes back two OBS ticks later, so two wait for that.
+#[cfg(target_os = "linux")]
 pub const HOLD: usize = 4;
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub const HOLD: usize = 5;
 /// Largest message, header included. Longer audio is split.
 pub const MAX: usize = 65536;
@@ -90,7 +97,7 @@ pub struct Hdr {
     pub magic: u32,
     pub ver: u16,
     pub kind: u8,
-    /// Handles attached: file descriptors, or port descriptors on macOS.
+    /// Handles attached: file descriptors, port descriptors on macOS, share handles on Windows.
     pub fds: u8,
     pub src: u32,
     /// Payload bytes after the header.
@@ -138,6 +145,12 @@ struct Pcm {
     ts: u64,
     rate: u32,
     ch: u32,
+}
+
+/// The LUID of the adapter a Windows frame's texture is on, as `(HighPart << 32) | LowPart`.
+#[cfg(windows)]
+pub fn luid(f: &Frame) -> u64 {
+    (f.off[1] as u64) << 32 | f.off[0] as u64
 }
 
 fn bytes<T: ?Sized>(t: &T) -> &[u8] {
@@ -241,8 +254,8 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listens at `p` (Linux: a socket path, replacing a stale socket; macOS: a Mach service name); fails with
-    /// `AddrInUse` if another server holds it.
+    /// Listens at `p` (Linux: a socket path, replacing a stale socket; macOS: a Mach service name; Windows: a
+    /// pipe's name); fails with `AddrInUse` if another server holds it.
     pub fn bind(p: &Path) -> io::Result<Self> {
         Ok(Self {
             l: wire::Listener::bind(p)?,
@@ -448,9 +461,9 @@ impl Server {
             .any(|c| c.src == id && c.held[..c.n].contains(&buf))
     }
 
-    /// Sends a frame of source `id` with its planes (at most 4; Linux: DMA-BUFs, macOS: IOSurface ports) and the
-    /// sync_file that signals when they are written; returns how many clients got it. Those hold `f.buf` until
-    /// done.
+    /// Sends a frame of source `id` with its planes (at most 4; Linux: DMA-BUFs, macOS: IOSurface ports, Windows:
+    /// textures' share handles) and the sync_file that signals when they are written; returns how many clients got it.
+    /// Those hold `f.buf` until done.
     pub fn frame(
         &mut self,
         id: u32,
@@ -494,7 +507,7 @@ impl Server {
 }
 
 impl Drop for Server {
-    /// Bye to all; then the listener removes the socket file (Linux) or the service (macOS).
+    /// Bye to all; then the listener removes the socket file (Linux), the service (macOS) or the pipe (Windows).
     fn drop(&mut self) {
         self.cast(BYE, 0, &[], &[], &[], None);
     }
@@ -536,7 +549,7 @@ pub struct Client {
 impl Client {
     /// Connects for source `src`, importing the (fourcc, modifiers) in `fmts` besides LINEAR
     /// (e.g. what `gs_query_dmabuf_modifiers_for_format` lists). `WouldBlock` if the server
-    /// doesn't accept connections (a full listen backlog or service queue).
+    /// doesn't accept connections (a full listen backlog or service queue; Windows: every pipe instance taken).
     pub fn connect(p: &Path, src: u32, fmts: &[(u32, &[u64])]) -> io::Result<Self> {
         let mut f = vec![];
         for (fourcc, m) in fmts {
@@ -589,7 +602,7 @@ impl Client {
                     let s = p
                         .get(8..8 + n as usize)
                         .ok_or_else(|| bad("bad source list"))?;
-                    v.push((id, OsStr::from_bytes(s).to_string_lossy().into_owned()));
+                    v.push((id, String::from_utf8_lossy(s).into_owned()));
                     p = &p[8 + n as usize..];
                 }
                 Msg::Hello(v)
