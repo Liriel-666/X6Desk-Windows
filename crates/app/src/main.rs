@@ -3541,6 +3541,46 @@ fn gpu_flag(a: &mut Vec<OsString>) -> Result<Option<String>, String> {
     }
 }
 
+/// How the window is started, for `--help` and after a wrong option.
+const USAGE: &str = "\
+usage: x5desk [--gpu <number or part of the name>] [--] [<recording, project or folder>]
+       x5desk --gpu list             the GPUs, with what they decode and encode
+       x5desk --x6-status [--watch]  an Insta360 X6's status over USB
+       x5desk mcp --help             the MCP server for AI agents";
+
+/// What the window's arguments ask for.
+#[derive(Debug, PartialEq)]
+enum Args {
+    /// Open the window, with this file.
+    Open(Option<PathBuf>),
+    Help,
+}
+
+/// The window's arguments, `--gpu` and the other modes taken out: the first file, and no option but `--help`; behind
+/// `--` everything is a file.
+fn window_args(a: &[OsString]) -> Result<Args, String> {
+    let (mut file, mut i, mut files) = (None, 0, false);
+    while let Some(x) = a.get(i) {
+        i += 1;
+        let b = x.as_encoded_bytes();
+        if files || !b.starts_with(b"-") {
+            file.get_or_insert_with(|| PathBuf::from(x));
+        } else if b == b"--" {
+            files = true
+        } else if b == b"--help" || b == b"-h" {
+            return Ok(Args::Help);
+        } else if cfg!(target_os = "macos") && b.starts_with(b"-psn_") {
+            // an old macOS launching the bundle passes its process serial number
+        } else if cfg!(target_os = "macos") && (b.starts_with(b"-Apple") || b.starts_with(b"-NS")) {
+            // a preference for this start, which AppKit reads itself, and its value
+            i += 1
+        } else {
+            return Err(format!("unknown option {}", x.to_string_lossy()));
+        }
+    }
+    Ok(Args::Open(file))
+}
+
 fn main() -> eframe::Result {
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "--x6-status") {
@@ -3579,6 +3619,17 @@ fn main() -> eframe::Result {
         }
         std::process::exit(code)
     }
+    let file = match window_args(&args) {
+        Ok(Args::Open(f)) => f,
+        Ok(Args::Help) => {
+            println!("{USAGE}");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("x5desk: {e}\n{USAGE}");
+            std::process::exit(2)
+        }
+    };
     // what the window inherited (an AppImage runtime's keepalive pipe), before it opens anything: its children keep
     // that, nothing else of the window's (`child::stdio_only`)
     child::inherit();
@@ -3588,10 +3639,6 @@ fn main() -> eframe::Result {
         finder::watch();
         menu::mac::prepare()
     }
-    let file = args.first().map(PathBuf::from);
-    // an old macOS launching the bundle passes its process serial number
-    #[cfg(target_os = "macos")]
-    let file = file.filter(|f| !f.as_os_str().as_encoded_bytes().starts_with(b"-psn_"));
     let test = std::env::var("X5DESK_TEST").ok().map(|s| Test::parse(&s));
     // under the hook a plain Quit's handler says what it did to show the window
     #[cfg(target_os = "macos")]
@@ -4215,6 +4262,36 @@ mod tests {
         assert_eq!(f("mcp"), ok(None, "mcp"));
         for bad in ["--gpu", "a.insv --gpu", "--gpu="] {
             assert!(f(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The window opens a file or nothing: an option it doesn't know is an error, not a file of that name, so no typo
+    /// or `--help` opens the app. `--` lets a file's name start with a dash; macOS's own arguments pass.
+    #[test]
+    fn window_args() {
+        let f = |s: &str| {
+            let a: Vec<_> = s.split_whitespace().map(std::ffi::OsString::from).collect();
+            super::window_args(&a)
+        };
+        let open = |f: Option<&str>| Ok(super::Args::Open(f.map(Into::into)));
+        assert_eq!(f(""), open(None));
+        assert_eq!(f("a.insv"), open(Some("a.insv")));
+        assert_eq!(f("a.insv b.insv"), open(Some("a.insv")));
+        assert_eq!(f("--"), open(None));
+        assert_eq!(f("-- -a.insv"), open(Some("-a.insv")));
+        for h in ["--help", "-h", "a.insv --help"] {
+            assert_eq!(f(h), Ok(super::Args::Help), "{h}");
+        }
+        for bad in ["--version", "-x", "--gpus", "a.insv --play", "-"] {
+            let o = bad.split_whitespace().last().unwrap();
+            assert_eq!(f(bad), Err(format!("unknown option {o}")), "{bad}");
+        }
+        // Launch Services' process serial number, and a preference as AppKit and `open --args` pass it
+        let mac = ["-psn_0_12345", "-ApplePersistenceIgnoreState YES"];
+        for m in mac {
+            let ok = cfg!(target_os = "macos");
+            assert_eq!(f(m) == open(None), ok, "{m}");
+            assert_eq!(f(&format!("{m} a.insv")) == open(Some("a.insv")), ok, "{m}");
         }
     }
 
