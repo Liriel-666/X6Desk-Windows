@@ -34,11 +34,9 @@ pub fn mmss(t: f64) -> String {
 
 /// The side panel at the right, full height under the bar, scrolling; its sections go in `add`.
 pub fn side(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let w = if ui.available_width() >= 1100.0 {
-        300.0
-    } else {
-        272.0
-    };
+    // Keep the controls column inside the window and leave room for the picture on narrower layouts.
+    let available = ui.available_width();
+    let w = (available * 0.30).clamp(220.0, 300.0).min(available * 0.45);
     egui::Panel::right("viewer side")
         .resizable(false)
         .exact_size(w)
