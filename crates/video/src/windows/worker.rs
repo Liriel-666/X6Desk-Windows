@@ -1,9 +1,24 @@
 //! Dedicated Media Foundation decoder worker. COM/MFT objects never cross threads.
-use super::mf::{self, AdapterMftSession, MfOutputSample, MfOutputStatus};
+use super::mf::{self, AdapterMftSession, MfOutputStatus};
 use crate::pic::Codec;
 use std::{sync::mpsc::{self, Sender, SyncSender}, thread::{self, JoinHandle}};
+/// Backend-neutral decoded frame returned by a Windows codec worker.
+/// Timestamps use the shared 100-ns time base; pixel data is tightly packed NV12/P010.
+#[derive(Debug)]
+pub(crate) struct DecodedFrame {
+    pub timestamp_100ns: i64,
+    pub data: Vec<u8>,
+}
+
+/// Backend-neutral encoded access unit returned by a Windows codec worker.
+#[derive(Debug)]
+pub(crate) struct EncodedPacket {
+    pub timestamp_100ns: i64,
+    pub data: Vec<u8>,
+}
+
 pub(crate) struct DecoderWorker { tx: Sender<Command>, thread: Option<JoinHandle<()>> }
-enum Command { Submit { data: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<MfOutputSample>, String>> }, Flush { reply: SyncSender<Result<(), String>> }, Drain { reply: SyncSender<Result<Vec<MfOutputSample>, String>> }, Stop }
+enum Command { Submit { data: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<DecodedFrame>, String>> }, Flush { reply: SyncSender<Result<(), String>> }, Drain { reply: SyncSender<Result<Vec<MfOutputSample>, String>> }, Stop }
 impl DecoderWorker {
     pub(crate) fn new(adapter: wgpu::AdapterInfo, codec: Codec, width: u32, height: u32, deep: bool) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel(); let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -49,7 +64,7 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                     session.submit_access_unit(0, &data, timestamp, duration)?;
                     let mut samples = Vec::new();
                     loop { match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
-                        MfOutputStatus::Sample(sample) => samples.push(sample),
+                        MfOutputStatus::Sample(sample) => samples.push(DecodedFrame { timestamp_100ns: sample.timestamp_100ns, data: sample.data }),
                         MfOutputStatus::NeedMoreInput => break,
                         MfOutputStatus::StreamChange => *output_info = session.renegotiate_video_decoder_output(0, output_subtype, width, height)?,
                     }}
@@ -85,7 +100,7 @@ pub(crate) struct EncoderWorker {
     thread: Option<JoinHandle<()>>,
 }
 enum EncoderCommand {
-    Submit { frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool, reply: SyncSender<Result<Vec<mf::MfEncodedSample>, String>> },
+    Submit { frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool, reply: SyncSender<Result<Vec<EncodedPacket>, String>> },
     Drain { reply: SyncSender<Result<Vec<mf::MfEncodedSample>, String>> },
     Stop,
 }
@@ -151,7 +166,7 @@ fn encoder_worker_loop(
                     session.submit_video_frame(0, &frame, timestamp, duration, force_keyframe)?;
                     let mut samples = Vec::new();
                     while let Some(sample) = session.try_read_encoded_output(0, output_info.clone())? {
-                        samples.push(sample);
+                        samples.push(EncodedPacket { timestamp_100ns: sample.timestamp_100ns, data: sample.data });
                     }
                     Ok(samples)
                 })();
