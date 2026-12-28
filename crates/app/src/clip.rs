@@ -102,9 +102,8 @@ fn skipped(m: &Mp4, tr: &Track, n: usize) -> Result<Vec<usize>, String> {
     let mut ty = |s: usize| -> Result<u8, String> {
         m.read(&tr.samples[s], &mut buf)
             .map_err(|e| e.to_string())?;
-        let mut au = [&[][..]; 64];
-        let c = nals(&buf, *nal as usize, &mut au);
-        let au = au[..c].iter().copied().filter(|n| n.len() > 2);
+        let au = nals(&buf, *nal as usize)?;
+        let au = au.iter().copied().filter(|n| n.len() > 2);
         if h265 {
             return Ok(au
                 .map(video::h265::nal_type)
@@ -343,17 +342,32 @@ fn free<R: std::ops::Deref<Target = Ring>>(g: &Gpu, rings: &[R], r: [u64; 2]) {
     }
 }
 
-/// Splits a sample's length-prefixed NAL units (`n`-byte lengths) into `out`; returns how many.
-fn nals<'a>(mut b: &'a [u8], n: usize, out: &mut [&'a [u8]]) -> usize {
-    let mut c = 0;
-    while b.len() > n && c < out.len() {
-        let l = b[..n].iter().fold(0usize, |a, &x| a << 8 | x as usize);
-        let Some(x) = b.get(n..n + l) else { break };
-        out[c] = x;
-        c += 1;
-        b = &b[n + l..];
+/// Splits an MP4 sample's length-prefixed NAL units without silently truncating
+/// access units that contain more than an arbitrary fixed number of NALs.
+fn nals<'a>(mut b: &'a [u8], n: usize) -> Result<Vec<&'a [u8]>, String> {
+    if !(1..=4).contains(&n) {
+        return Err(format!("invalid NAL length field size: {n}"));
     }
-    c
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        if b.len() < n {
+            return Err(format!("truncated NAL length field ({} bytes remain, need {n})", b.len()));
+        }
+        let len = b[..n].iter().fold(0usize, |a, &x| (a << 8) | x as usize);
+        if len == 0 {
+            return Err("zero-length NAL unit".into());
+        }
+        let end = n.checked_add(len)
+            .ok_or_else(|| "NAL length overflow".to_string())?;
+        let nal = b.get(n..end)
+            .ok_or_else(|| format!("NAL length {len} exceeds sample payload ({} bytes remain)", b.len() - n))?;
+        out.push(nal);
+        b = &b[end..];
+    }
+    if out.is_empty() {
+        return Err("empty MP4 access unit".into());
+    }
+    Ok(out)
 }
 
 /// The media thread: decodes every stream's sample `pos` (of `ns`) into its decoder, queues the frames in
@@ -483,14 +497,20 @@ fn run(
                 ok = false;
                 continue;
             }
-            let mut au = [&[][..]; 64];
-            let c = nals(&buf, nal[i], &mut au);
+            let au = match nals(&buf, nal[i]) {
+                Ok(au) => au,
+                Err(error) => {
+                    fail(format!("MP4 sample {pos} has invalid NAL framing: {error}"));
+                    ok = false;
+                    continue;
+                }
+            };
             let track = &mp4s[fi].tracks[ti];
             loop {
                 #[cfg(target_os = "windows")]
-                let decoded = decs[i].decode_timed(g, &au[..c], s.pts, s.dur, track.timescale);
+                let decoded = decs[i].decode_timed(g, &au, s.pts, s.dur, track.timescale);
                 #[cfg(not(target_os = "windows"))]
-                let decoded = decs[i].decode(g, &au[..c]);
+                let decoded = decs[i].decode(g, &au);
                 match decoded {
                     Ok(x) => {
                         f[i] = x;
@@ -632,10 +652,29 @@ pub(crate) mod tests {
 
     #[test]
     fn nal_split() {
-        let b = [0, 0, 0, 2, 0xa, 0xb, 0, 0, 0, 1, 0xc, 0, 0, 0, 9];
-        let mut o = [&[][..]; 4];
-        assert_eq!(nals(&b, 4, &mut o), 2);
-        assert_eq!((o[0], o[1]), (&[0xa, 0xb][..], &[0xc][..]));
+        let b = [0, 0, 0, 2, 0xa, 0xb, 0, 0, 0, 1, 0xc];
+        assert_eq!(nals(&b, 4).unwrap(), [&[0xa, 0xb][..], &[0xc][..]]);
+    }
+
+    #[test]
+    fn nal_split_handles_large_access_units() {
+        let mut b = Vec::new();
+        for i in 0..96u8 {
+            b.extend_from_slice(&[0, 0, 0, 1, i]);
+        }
+        let units = nals(&b, 4).unwrap();
+        assert_eq!(units.len(), 96);
+        assert_eq!(units[0], &[0][..]);
+        assert_eq!(units[95], &[95][..]);
+    }
+
+    #[test]
+    fn nal_split_rejects_malformed_samples() {
+        assert!(nals(&[0, 0, 0], 4).is_err());
+        assert!(nals(&[0, 0, 0, 0], 4).is_err());
+        assert!(nals(&[0, 0, 0, 3, 0xaa], 4).is_err());
+        assert!(nals(&[0xaa], 0).is_err());
+        assert!(nals(&[], 4).is_err());
     }
 
     /// The frames UI frames take from a queue the decoder keeps 3 frames ahead (as measured), over 2 minutes of
