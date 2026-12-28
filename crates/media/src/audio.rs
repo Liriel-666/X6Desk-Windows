@@ -87,7 +87,10 @@ pub struct Conv {
 impl Conv {
     /// `ch` to `och` channels: the same, or one to two and back.
     pub fn new(rate: u32, ch: u16, out: u32, och: u16) -> io::Result<Conv> {
-        if ch != och && (ch.min(och), ch.max(och)) != (1, 2) {
+        // X6 360° Audio is first-order AmbiX (W, Y, Z, X), not a
+        // conventional 4-channel speaker layout. Decode it to a front-facing
+        // stereo pair instead of asking the output device to play four channels.
+        if ch != och && (ch.min(och), ch.max(och)) != (1, 2) && (ch, och) != (4, 2) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!("{ch} channels to {och}"),
@@ -115,7 +118,8 @@ impl Conv {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = dev;
-        Conv::new(rate, ch, rate, ch)
+        let och = if ch == 4 { 2 } else { ch };
+        Conv::new(rate, ch, rate, och)
     }
 
     /// The most samples [`Conv::run`] appends for `n` source frames.
@@ -149,9 +153,20 @@ impl Conv {
     }
 
     fn map(&self, out: &mut Vec<f32>) {
-        match self.ch {
-            1 => out.extend(self.tmp.chunks_exact(2).map(|f| 0.5 * (f[0] + f[1]))),
-            _ => out.extend(self.tmp.iter().flat_map(|&v| [v, v])),
+        match (self.rs.ch, self.ch) {
+            // First-order AmbiX in ACN/SN3D order W, Y, Z, X. Two
+            // virtual cardioids at ±45° facing the camera's forward (+X).
+            // A generic channel-layout downmix is incorrect here: it can
+            // cancel anti-phase components and produce a strongly unbalanced image.
+            (4, 2) => out.extend(self.tmp.chunks_exact(4).flat_map(|s| {
+                let [w, y, _z, x] = [s[0], s[1], s[2], s[3]];
+                let side = 0.353_553_4 * y;
+                let front = 0.5 * (w + x);
+                [front + side, front - side]
+            })),
+            (2, 1) => out.extend(self.tmp.chunks_exact(2).map(|f| 0.5 * (f[0] + f[1]))),
+            (1, 2) => out.extend(self.tmp.iter().flat_map(|&v| [v, v])),
+            _ => out.extend(self.tmp.iter().copied()),
         }
     }
 }
@@ -640,6 +655,22 @@ mod tests {
             r.len()
         );
         (ours, r)
+    }
+
+    #[test]
+    fn ambix_front_stereo_decode() {
+        let mut cv = Conv::new(48000, 4, 48000, 2).unwrap();
+        let mut out = vec![];
+        // W alone is centred; +Y is left; +X is forward and centred.
+        cv.run(&[1.0, 0.0, 0.0, 0.0], &mut out);
+        assert_eq!(out, [0.5, 0.5]);
+        out.clear();
+        cv.run(&[0.0, 1.0, 0.0, 0.0], &mut out);
+        assert!((out[0] - 0.353_553_4).abs() < 1e-6);
+        assert!((out[1] + 0.353_553_4).abs() < 1e-6);
+        out.clear();
+        cv.run(&[0.0, 0.0, 0.0, 1.0], &mut out);
+        assert_eq!(out, [0.5, 0.5]);
     }
 
     #[test]
