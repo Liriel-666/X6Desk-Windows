@@ -53,7 +53,7 @@ pub struct Packet {
     pub nals: Vec<Range<usize>>,
     pub frame: u64,
     pub pts: i64,
-    /// Equal to `pts`: there is no reordering.
+    /// Decode timestamp; equal to `pts` when the encoder does not reorder pictures.
     pub dts: i64,
     /// IDR
     pub key: bool,
