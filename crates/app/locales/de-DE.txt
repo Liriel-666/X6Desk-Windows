@@ -1813,3 +1813,6 @@
 
 < Pause after the current export finishes, or start waiting exports
 > Nach dem aktuellen Export pausieren oder wartende Exporte starten
+
+< AI seam on paused frames
+> KI-Nahtkorrektur bei angehaltenem Video
