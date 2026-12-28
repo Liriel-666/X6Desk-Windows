@@ -7129,7 +7129,8 @@ mod tests {
         let quiet = |x: &[String]| {
             !has(x, "In OBS, check Allow Transparency") && !has(x, "Sound doesn't go")
         };
-        assert_eq!(x.iter().filter(|v| *v == BG_NAME).count(), 1, "{x:#?}");
+        // one label: AccessKit has its node and its text run
+        assert_eq!(x.iter().filter(|v| *v == BG_NAME).count(), 2, "{x:#?}");
         // switched off: no note
         l.set.sy = false;
         let x = texts(&mut l);
