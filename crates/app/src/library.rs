@@ -563,13 +563,17 @@ impl Library {
         // the nested panel would cover the side column and give the picture the wrong available size.
         let pic = if let Some(p) = &self.player {
             Some(p.lock().unwrap().ui(ui, rs))
+        } else if let Some(m) = &mut self.movie {
+            // Movie lays out its own embedded picture, controls and inspector. It must
+            // use the Library's existing central area, not create a nested CentralPanel.
+            m.ui(ui, rs);
+            None
         } else {
+            // Photo still uses the shared viewer side/central panels.
             egui::CentralPanel::no_frame()
                 .show(ui, |ui| {
                     if let Some(p) = &mut self.photo {
                         p.ui(ui, rs);
-                    } else if let Some(m) = &mut self.movie {
-                        m.ui(ui, rs);
                     }
                     None
                 })
