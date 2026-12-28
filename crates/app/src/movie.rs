@@ -177,7 +177,7 @@ impl Movie {
         Ok(movie)
     }
 
-    fn sphere(&self) -> {
+    fn sphere(&self) -> bool {
         self.rgba.width() == 2 * self.rgba.height()
     }
 
