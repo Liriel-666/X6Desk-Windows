@@ -65,8 +65,7 @@ X5Desk is a personal project. It is not affiliated with, endorsed by or supporte
   the Library with thumbnails and resumable downloads (listed in Activity), import from the card. On Linux the X5's
   Webcam Mode works as a source as well.
 - **Stream.** Send the player or the live preview (on Linux also the webcam picture) to an RTMP server, to OBS (a source
-  plugin, on Linux and on macOS, whose view source can leave out or blur the background behind the person it follows; on
-  macOS also a Syphon output for OBS's Syphon Client source and VJ apps) or, on Linux, to other apps as a PipeWire
+  plugin, whose view source can leave out or blur the background behind the person it follows; on macOS also a Syphon output for OBS's Syphon Client source and VJ apps) or, on Linux, to other apps as a PipeWire
   camera, with one Go live; the view can follow a person, in a recording or on the live camera.
 - **Export.** H.265 (8 or 10 bit) and H.264, as 360 video with spherical metadata or flat along the view, with the
   options above. Every Export… opens a sheet over what you're looking at: presets or your own size, codec and rate,
@@ -127,8 +126,8 @@ run with on a real X5 are marked untested in the app. `ARCHITECTURE.md` describe
 - Windows 10 or later is experimental. It needs a GPU driver with Vulkan Video (tried on an NVIDIA RTX 3080, driver
   621.47): playback, export and the camera's album and live preview work. Over Wi-Fi the camera needs no driver; over
   USB its app mode needs Windows' WinUSB driver bound to it once, which Zadig does (see "Windows" below); its U-disk
-  mode needs none. Not done: Webcam Mode, PipeWire and OBS output, the virtual camera and waking the camera over
-  Bluetooth. See "Windows port" in `TODO.md`.
+  mode needs none. The OBS source is written but has not run on Windows yet. Not done: Webcam Mode, the PipeWire
+  camera's counterpart (a virtual camera) and waking the camera over Bluetooth. See "Windows port" in `TODO.md`.
 
 ## Install
 
@@ -222,7 +221,8 @@ The OBS source plugin is built separately and is not part of the release archive
 version 2 or later (`crates/obs/LICENSE`), as OBS requires of its plugins: `cargo build --release --locked -p
 obs` makes `target/release/libx5desk_obs.so`, which OBS loads as
 `~/.config/obs-studio/plugins/x5desk-obs/bin/64bit/x5desk-obs.so`. On macOS it is a bundle, `x5desk-obs.plugin`,
-which X5Desk.app carries and copies into OBS (macOS, below).
+which X5Desk.app carries and copies into OBS (macOS, below); on Windows a DLL that X5Desk copies there too (Windows,
+below).
 
 `cargo test --workspace` runs the tests. Those that need footage read X5 recordings of your own from the folder named
 by `X5_SAMPLES` and skip without it; the repository contains no footage. On macOS crate obs's `layout` test, which
@@ -358,6 +358,21 @@ terminal's Ctrl-C doesn't reach: the test passes a Ctrl-C (or SIGTERM) on to it,
 Windows is experimental and has no download yet: build it from source as above (the Linux packages aside), with Rust's
 MSVC toolchain, which needs Visual Studio's Build Tools and the Windows SDK. The camera works over Wi-Fi without a
 driver, or over USB once Windows' WinUSB driver is bound to it.
+
+### OBS
+
+This part has not run on Windows yet. `cargo build --release --locked -p obs` makes `target\release\x5desk_obs.dll`,
+which a X5Desk built beside it finds; a X5Desk shipped to others carries it as `x5desk-obs.dll` beside `x5desk.exe`. On
+the Stream place the **OBS source** card says whether OBS has that build; **Install in OBS** copies it to
+`C:\ProgramData\obs-studio\plugins\x5desk-obs\bin\64bit\x5desk-obs.dll`, where OBS (32 or later, 64-bit) looks for
+every user's plugins. That needs no administrator rights, unless an administrator or another user put a copy there
+before. A portable OBS looks only in its own folder: copy the DLL into its `obs-plugins\64bit` as `x5desk-obs.dll`.
+Restart OBS, switch the card on and Go live; in OBS add **X5 Camera (X5Desk)** and pick `360` or `view`.
+
+Frames reach OBS as shared Direct3D 11 textures without a copy through the CPU, with the Player's sound. OBS has to draw
+with Direct3D 11 (its default) on the GPU X5Desk runs on: with two GPUs, give both programs the same one in Windows'
+Settings › System › Display › Graphics, or start X5Desk with `--gpu`. Otherwise the source stays empty and its
+properties and OBS's log say why.
 
 ### The camera over Wi-Fi
 
