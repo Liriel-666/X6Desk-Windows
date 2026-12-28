@@ -1175,7 +1175,7 @@
 > {file}: Der automatische Schnitt benötigt die Originaldatei
 
 < These views are for {mode} stabilization, the timeline has another: set it in Reframe first
-> Diese Ansichten verwenden die Stabilisierung {mode}; die Zeitleiste nutzt eine andere. Stelle sie zuerst unter „Neu кадrieren“ ein.
+> Diese Ansichten verwenden die Stabilisierung {mode}; die Zeitleiste nutzt eine andere. Stelle sie zuerst unter „Neuausrichtung“ ein.
 
 < {file}: stabilization: {e}
 > {file}: Stabilisierung: {e}
