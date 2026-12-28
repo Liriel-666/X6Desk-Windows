@@ -1017,6 +1017,11 @@ impl Exp {
 impl Drop for Exp {
     /// Cancels everything and waits for the running job to stop (it removes its partial file).
     fn drop(&mut self) {
+        {
+            let (lock, wake) = &*self.paused;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            wake.notify_all();
+        }
         for i in &self.items {
             i.stop.store(true, Relaxed);
         }
