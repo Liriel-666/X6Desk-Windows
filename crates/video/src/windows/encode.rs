@@ -420,6 +420,26 @@ fn split_annex_b(data: &[u8], out: &mut Vec<std::ops::Range<usize>>) {
     }
 }
 
+/// Split an access unit into NAL ranges. Media Foundation encoders can expose
+/// either Annex-B start codes or four-byte big-endian length prefixes. The
+/// latter is normalized here; MP4 packet assembly always emits Annex-B.
+fn split_access_unit(data: &[u8], out: &mut Vec<std::ops::Range<usize>>) -> bool {
+    split_annex_b(data, out);
+    if !out.is_empty() { return true; }
+    out.clear();
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let Some(header) = data.get(offset..offset.saturating_add(4)) else { out.clear(); return false; };
+        let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        offset += 4;
+        let Some(end) = offset.checked_add(length) else { out.clear(); return false; };
+        if length == 0 || end > data.len() { out.clear(); return false; }
+        out.push(offset..end);
+        offset = end;
+    }
+    !out.is_empty()
+}
+
 /// Whether an Annex-B access unit contains an H.264 IDR or HEVC IRAP picture.
 fn has_random_access_nal(codec: Codec, data: &[u8], nals: &[std::ops::Range<usize>]) -> bool {
     nals.iter().any(|r| {
@@ -520,9 +540,8 @@ impl Encoder {
     fn accept_samples(&mut self, samples: Vec<super::mf::MfEncodedSample>) -> Result<()> {
         for sample in samples {
             let mut ranges = Vec::new();
-            split_annex_b(&sample.data, &mut ranges);
-            if ranges.is_empty() {
-                return Err(Error::Gpu("Media Foundation encoder returned data without Annex-B NAL units".into()));
+            if !split_access_unit(&sample.data, &mut ranges) {
+                return Err(Error::Gpu("Media Foundation encoder returned an invalid NAL access unit (expected Annex-B or four-byte length prefixes)".into()));
             }
             let mut packet = Packet::default();
             let mut key = false;
@@ -593,7 +612,7 @@ impl Encoder {
 
 #[cfg(test)]
 mod annex_b_tests {
-    use super::{has_random_access_nal, split_annex_b};
+    use super::{has_random_access_nal, split_access_unit, split_annex_b};
     use crate::pic::Codec;
 
     #[test]
@@ -603,6 +622,23 @@ mod annex_b_tests {
         split_annex_b(&data, &mut nals);
         assert_eq!(nals.iter().map(|r| data[r.clone()].to_vec()).collect::<Vec<_>>(),
             vec![vec![0x67,1], vec![0x68,2], vec![0x65,3]]);
+    }
+
+    #[test]
+    fn parses_four_byte_length_prefixed_access_units() {
+        let data = [0, 0, 0, 2, 0x67, 1, 0, 0, 0, 3, 0x65, 2, 3];
+        let mut nals = Vec::new();
+        assert!(split_access_unit(&data, &mut nals));
+        assert_eq!(nals.iter().map(|r| data[r.clone()].to_vec()).collect::<Vec<_>>(), vec![vec![0x67, 1], vec![0x65, 2, 3]]);
+    }
+
+    #[test]
+    fn rejects_truncated_or_zero_length_prefixed_nals() {
+        let mut nals = Vec::new();
+        assert!(!split_access_unit(&[0, 0, 0, 4, 0x65], &mut nals));
+        assert!(nals.is_empty());
+        assert!(!split_access_unit(&[0, 0, 0, 0], &mut nals));
+        assert!(nals.is_empty());
     }
 
     #[test]
