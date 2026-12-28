@@ -1225,7 +1225,6 @@ impl Player {
             (p.blur, p.plates) = (t.blur, t.plates);
             p.auto = t.autoedit.is_some();
             p.vol = t.vol.unwrap_or(p.vol).clamp(0.0, 1.0);
-            p.audio.cmd(Cmd::Vol(p.vol));
             if let Some(e) = t.eye() {
                 (p.eye, p.view) = (e, e.view());
             }
@@ -1253,6 +1252,7 @@ impl Player {
                 p.play();
             }
         }
+        p.audio.cmd(Cmd::Vol(p.vol));
         Ok(p)
     }
 
