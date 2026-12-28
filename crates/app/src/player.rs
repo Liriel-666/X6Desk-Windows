@@ -1915,6 +1915,7 @@ impl Player {
                 },
             );
         });
+        picture
     }
 
     /// Under the picture: the seek bar with the highlight marks and the tracking band, the transport row.
