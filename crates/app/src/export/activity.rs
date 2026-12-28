@@ -15,6 +15,7 @@ pub(crate) fn status(st: &St, before: Option<&str>) -> (Option<f32>, String, Str
             let s = before.map_or(t("next").into(), |b| tr!("after {b}", b));
             (None, t("Queued").into(), s, false)
         }
+        St::Preparing => (Some(0.0), t("Preparing export…").into(), String::new(), false),
         St::Pass(k, n, w) => (
             f(*k, *n),
             tr!("Finding {what}", what = t(w)),
@@ -41,7 +42,7 @@ pub(crate) fn status(st: &St, before: Option<&str>) -> (Option<f32>, String, Str
 /// A job's group: running 0, waiting 1, finished 2.
 fn group(s: &St) -> usize {
     match s {
-        St::Pass(..) | St::Run(_) => 0,
+        St::Preparing | St::Pass(..) | St::Run(_) => 0,
         St::Queued => 1,
         _ => 2,
     }
@@ -131,7 +132,7 @@ impl Exp {
                 why = Some(it.note()).filter(|n| !n.is_empty());
             }
             let acts = match st {
-                St::Queued | St::Pass(..) | St::Run(_) => vec![Act::Cancel],
+                St::Queued | St::Preparing | St::Pass(..) | St::Run(_) => vec![Act::Cancel],
                 St::Done(..) => vec![Act::Show, Act::Open],
                 _ if it.again.is_some() => vec![Act::Retry, Act::Remove],
                 _ => vec![Act::Remove],
