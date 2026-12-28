@@ -36,7 +36,7 @@ use windows::{
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateAlignedMemoryBuffer, MFMediaType_Video,
         MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_AVG_BITRATE,
-        MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFVideoFormat_H264, MFVideoFormat_HEVC,
+        MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_MAX_KEYFRAME_SPACING, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010, MFT_OUTPUT_STREAM_INFO,
         MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_E_NO_MORE_TYPES,
     },
@@ -329,8 +329,12 @@ impl AdapterMftSession {
         frame_rate_num: u32,
         frame_rate_den: u32,
         bitrate: u32,
+        gop: u32,
     ) -> Result<MFT_OUTPUT_STREAM_INFO, String> {
         validate_video_format(width, height, frame_rate_num, frame_rate_den)?;
+        if gop == 0 {
+            return Err("encoder GOP length must be positive".into());
+        }
         if bitrate == 0 {
             return Err("video encoder bitrate must be positive".into());
         }
@@ -342,6 +346,10 @@ impl AdapterMftSession {
         )?;
         unsafe { output_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate) }
             .map_err(|e| format!("setting encoder average bitrate failed: {e}"))?;
+        // Media Foundation treats this as the maximum keyframe interval; the
+        // sample-level request below handles exact scene/GOP boundaries.
+        unsafe { output_type.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, gop) }
+            .map_err(|e| format!("setting encoder maximum keyframe spacing failed: {e}"))?;
         unsafe { self.session.transform.SetInputType(0, &input_type, 0) }
             .map_err(|e| format!("encoder SetInputType ({input_subtype:?}) failed: {e}"))?;
         unsafe { self.session.transform.SetOutputType(0, &output_type, 0) }
@@ -358,6 +366,7 @@ impl AdapterMftSession {
         frame: &[u8],
         timestamp_100ns: i64,
         duration_100ns: i64,
+        force_keyframe: bool,
     ) -> Result<(), String> {
         if frame.is_empty() || duration_100ns <= 0 {
             return Err("encoder frame must be non-empty and have a positive duration".into());
@@ -377,6 +386,13 @@ impl AdapterMftSession {
             .map_err(|e| format!("setting encoder input timestamp failed: {e}"))?;
         unsafe { sample.SetSampleDuration(duration_100ns) }
             .map_err(|e| format!("setting encoder input duration failed: {e}"))?;
+        if force_keyframe {
+            // MF forced-keyframe data-unit extension: BOOL TRUE on this input sample.
+            const FORCE_KEYFRAME: windows::core::GUID =
+                windows::core::GUID::from_u128(0xf72a3c6f6eb44ebcb19209ad9759e828);
+            unsafe { sample.SetUINT32(&FORCE_KEYFRAME, 1) }
+                .map_err(|e| format!("requesting an encoder keyframe failed: {e}"))?;
+        }
         unsafe { self.session.transform.ProcessInput(stream_id, &sample, 0) }
             .map_err(|e| format!("encoder ProcessInput failed: {e}"))
     }
@@ -956,6 +972,7 @@ pub(crate) fn activate_video_encoder_for_adapter(
     frame_rate_num: u32,
     frame_rate_den: u32,
     bitrate: u32,
+    gop: u32,
 ) -> Result<(AdapterMftSession, MFT_OUTPUT_STREAM_INFO), String> {
     if deep && codec != crate::pic::Codec::H265 {
         return Err("10-bit Media Foundation encoding is supported only for HEVC".into());
@@ -974,7 +991,7 @@ pub(crate) fn activate_video_encoder_for_adapter(
     )?;
     let output_info = session.configure_video_encoder(
         input_subtype, output_subtype, width, height,
-        frame_rate_num, frame_rate_den, bitrate,
+        frame_rate_num, frame_rate_den, bitrate, gop,
     )?;
     session.begin_streaming()?;
     eprintln!(
