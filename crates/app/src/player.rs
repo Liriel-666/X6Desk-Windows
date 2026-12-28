@@ -1189,7 +1189,8 @@ impl Player {
             raft_off: false,
             snap: None,
             pano: None,
-            flow: true,
+            // Optical-flow seam refinement is expensive during playback; keep it opt-in on Windows.
+            flow: !cfg!(windows),
             seam: None,
             stats: Stats::new(),
             show_stats: false,
