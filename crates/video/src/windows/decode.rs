@@ -7,7 +7,7 @@ use crate::{
     Gpu,
     pic::{Codec, St, OUT as MIN_OUT},
 };
-use super::worker::DecoderWorker;
+use super::worker::{DecodedFrame, DecoderWorker};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Deref,
