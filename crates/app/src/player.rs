@@ -1877,19 +1877,50 @@ impl Player {
                 self.play()
             }
         }
-        // a frame, with Shift a second
         match (left || right, shift) {
             (true, true) => self.hop(if left { -1.0 } else { 1.0 }),
             (true, false) => self.step(if left { -1 } else { 1 }),
             _ => {}
         }
-        viewer::side(ui, |ui| self.side(ui));
-        egui::Panel::bottom("controls")
-            .frame(viewer::under())
-            .show(ui, |ui| self.controls(ui));
-        egui::CentralPanel::no_frame()
-            .show(ui, |ui| self.viewer(ui, rs))
-            .inner
+
+        // Library::ui is already inside the app's central area. Allocate the
+        // inspector and viewer as siblings so the viewer can never paint over
+        // the right-hand settings column.
+        let available = ui.available_size();
+        let side_w = (available.x * 0.28)
+            .clamp(260.0, 360.0)
+            .min((available.x - 320.0).max(0.0));
+        let mut picture = ui.max_rect();
+        ui.horizontal(|ui| {
+            let main_w = (ui.available_width() - side_w).max(1.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(main_w, available.y),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.with_layout(
+                        egui::Layout::bottom_up(egui::Align::Min),
+                        |ui| {
+                            viewer::under().show(ui, |ui| self.controls(ui));
+                            picture = self.viewer(ui, rs);
+                        },
+                    );
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(side_w, available.y),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(crate::theme::PANEL)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink(false)
+                                .show(ui, |ui| self.side(ui));
+                        });
+                },
+            );
+        });
+        picture
     }
 
     /// Under the picture: the seek bar with the highlight marks and the tracking band, the transport row.
