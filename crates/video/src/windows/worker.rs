@@ -17,6 +17,17 @@ pub(crate) struct EncodedPacket {
     pub data: Vec<u8>,
 }
 
+pub(crate) trait DecoderBackend {
+    fn flush(&self) -> Result<(), String>;
+    fn drain(&self) -> Result<Vec<DecodedFrame>, String>;
+    fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<DecodedFrame>, String>;
+}
+
+pub(crate) trait EncoderBackend {
+    fn submit(&self, frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool) -> Result<Vec<EncodedPacket>, String>;
+    fn drain(&self) -> Result<Vec<EncodedPacket>, String>;
+}
+
 pub(crate) struct DecoderWorker { tx: Sender<Command>, thread: Option<JoinHandle<()>> }
 enum Command { Submit { data: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<DecodedFrame>, String>> }, Flush { reply: SyncSender<Result<(), String>> }, Drain { reply: SyncSender<Result<Vec<DecodedFrame>, String>> }, Stop }
 impl DecoderWorker {
@@ -187,4 +198,19 @@ fn encoder_worker_loop(
         }
     }
     let _ = session.end_streaming();
+}
+
+impl DecoderBackend for DecoderWorker {
+    fn flush(&self) -> Result<(), String> { DecoderWorker::flush(self) }
+    fn drain(&self) -> Result<Vec<DecodedFrame>, String> { DecoderWorker::drain(self) }
+    fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<DecodedFrame>, String> {
+        DecoderWorker::submit(self, data, timestamp, duration)
+    }
+}
+
+impl EncoderBackend for EncoderWorker {
+    fn submit(&self, frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool) -> Result<Vec<EncodedPacket>, String> {
+        EncoderWorker::submit(self, frame, timestamp, duration, force_keyframe)
+    }
+    fn drain(&self) -> Result<Vec<EncodedPacket>, String> { EncoderWorker::drain(self) }
 }
