@@ -77,3 +77,98 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
     }
     let _ = session.end_streaming();
 }
+
+/// Dedicated Media Foundation encoder worker. All COM/MFT interfaces are
+/// created, used and dropped on this thread; only owned byte vectors cross it.
+pub(crate) struct EncoderWorker {
+    tx: Sender<EncoderCommand>,
+    thread: Option<JoinHandle<()>>,
+}
+enum EncoderCommand {
+    Submit { frame: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<mf::MfEncodedSample>, String>> },
+    Drain { reply: SyncSender<Result<Vec<mf::MfEncodedSample>, String>> },
+    Stop,
+}
+impl EncoderWorker {
+    pub(crate) fn new(
+        adapter: wgpu::AdapterInfo,
+        codec: Codec,
+        width: u32,
+        height: u32,
+        deep: bool,
+        frame_rate: [u32; 2],
+        bitrate: u32,
+    ) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new().name("X6Desk Media Foundation encoder".into()).spawn(move || {
+            let initialized = mf::activate_video_encoder_for_adapter(
+                &adapter, codec, width, height, deep, frame_rate[0], frame_rate[1], bitrate,
+            );
+            let (session, output_info) = match initialized {
+                Ok(value) => { if ready_tx.send(Ok(())).is_err() { return; } value }
+                Err(error) => { let _ = ready_tx.send(Err(error)); return; }
+            };
+            encoder_worker_loop(session, output_info, rx);
+        }).map_err(|e| format!("could not start Media Foundation encoder worker: {e}"))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self { tx, thread: Some(thread) }),
+            Ok(Err(error)) => { let _ = thread.join(); Err(error) }
+            Err(error) => { let _ = thread.join(); Err(format!("Media Foundation encoder worker exited during startup: {error}")) }
+        }
+    }
+
+    pub(crate) fn submit(&self, frame: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<mf::MfEncodedSample>, String> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.tx.send(EncoderCommand::Submit { frame, timestamp, duration, reply: reply_tx })
+            .map_err(|e| format!("Media Foundation encoder worker is unavailable: {e}"))?;
+        reply_rx.recv().map_err(|e| format!("Media Foundation encoder worker dropped its response: {e}"))?
+    }
+
+    pub(crate) fn drain(&self) -> Result<Vec<mf::MfEncodedSample>, String> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.tx.send(EncoderCommand::Drain { reply: reply_tx })
+            .map_err(|e| format!("Media Foundation encoder worker is unavailable: {e}"))?;
+        reply_rx.recv().map_err(|e| format!("Media Foundation encoder worker dropped its drain response: {e}"))?
+    }
+}
+impl Drop for EncoderWorker {
+    fn drop(&mut self) {
+        let _ = self.tx.send(EncoderCommand::Stop);
+        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+    }
+}
+fn encoder_worker_loop(
+    session: AdapterMftSession,
+    output_info: windows::Win32::Media::MediaFoundation::MFT_OUTPUT_STREAM_INFO,
+    rx: mpsc::Receiver<EncoderCommand>,
+) {
+    while let Ok(command) = rx.recv() {
+        match command {
+            EncoderCommand::Submit { frame, timestamp, duration, reply } => {
+                let result = (|| {
+                    session.submit_video_frame(0, &frame, timestamp, duration)?;
+                    let mut samples = Vec::new();
+                    while let Some(sample) = session.try_read_encoded_output(0, output_info)? {
+                        samples.push(sample);
+                    }
+                    Ok(samples)
+                })();
+                let _ = reply.send(result);
+            }
+            EncoderCommand::Drain { reply } => {
+                let result = (|| {
+                    session.drain_stream()?;
+                    let mut samples = Vec::new();
+                    while let Some(sample) = session.try_read_encoded_output(0, output_info)? {
+                        samples.push(sample);
+                    }
+                    Ok(samples)
+                })();
+                let _ = reply.send(result);
+            }
+            EncoderCommand::Stop => break,
+        }
+    }
+    let _ = session.end_streaming();
+}
