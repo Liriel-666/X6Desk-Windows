@@ -124,6 +124,109 @@ impl Input {
         );
         Ok(encoder.finish())
     }
+
+    /// Read one completed NV12/P010 input slot back into tightly packed Y+UV bytes.
+    ///
+    /// This is the conservative first bridge to Media Foundation: D3D12 textures
+    /// are copied through row-pitched staging buffers, then padding is stripped.
+    /// The call waits for the GPU and is intentionally synchronous; a later
+    /// shared-resource path can remove this readback without changing the worker API.
+    pub(crate) fn readback(&self, gpu: &Gpu, frame: u64) -> Result<Vec<u8>> {
+        let [y, uv] = self.planes(frame);
+        let bytes_per_sample = if self.deep { 2usize } else { 1usize };
+        let y_bpp = bytes_per_sample;
+        let uv_bpp = bytes_per_sample * 2;
+        let y_row = (self.w as usize).checked_mul(y_bpp)
+            .ok_or(Error::Bad("encoder luma row size overflow"))?;
+        let uv_row = (self.w as usize / 2).checked_mul(uv_bpp)
+            .ok_or(Error::Bad("encoder chroma row size overflow"))?;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+        let padded = |row: usize| row.checked_add(align - 1)
+            .map(|n| n / align * align)
+            .ok_or(Error::Bad("encoder readback row pitch overflow"));
+        let y_pitch = padded(y_row)?;
+        let uv_pitch = padded(uv_row)?;
+        let y_size = y_pitch.checked_mul(self.h as usize)
+            .ok_or(Error::Bad("encoder luma readback size overflow"))?;
+        let uv_size = uv_pitch.checked_mul((self.h / 2) as usize)
+            .ok_or(Error::Bad("encoder chroma readback size overflow"))?;
+        let y_size_u64 = u64::try_from(y_size).map_err(|_| Error::Bad("encoder luma readback is too large"))?;
+        let uv_size_u64 = u64::try_from(uv_size).map_err(|_| Error::Bad("encoder chroma readback is too large"))?;
+        let y_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("encoder luma readback"),
+            size: y_size_u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let uv_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("encoder chroma readback"),
+            size: uv_size_u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("encoder NV12/P010 readback"),
+        });
+        encoder.copy_texture_to_buffer(
+            y.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &y_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(u32::try_from(y_pitch).map_err(|_| Error::Bad("encoder luma row pitch exceeds u32"))?),
+                    rows_per_image: Some(self.h),
+                },
+            },
+            wgpu::Extent3d { width: self.w, height: self.h, depth_or_array_layers: 1 },
+        );
+        encoder.copy_texture_to_buffer(
+            uv.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &uv_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(u32::try_from(uv_pitch).map_err(|_| Error::Bad("encoder chroma row pitch exceeds u32"))?),
+                    rows_per_image: Some(self.h / 2),
+                },
+            },
+            wgpu::Extent3d { width: self.w / 2, height: self.h / 2, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit([encoder.finish()]);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let y_tx = tx.clone();
+        y_buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = y_tx.send((0u8, result)); });
+        uv_buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send((1u8, result)); });
+        gpu.device.poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| Error::Gpu(format!("waiting for encoder texture readback failed: {e}")))?;
+        let mut mapped = [false; 2];
+        for _ in 0..2 {
+            let (which, result) = rx.recv()
+                .map_err(|e| Error::Gpu(format!("encoder readback callback was lost: {e}")))?;
+            result.map_err(|e| Error::Gpu(format!("mapping encoder staging buffer failed: {e}")))?;
+            mapped[which as usize] = true;
+        }
+        if !mapped.into_iter().all(|v| v) {
+            return Err(Error::Gpu("encoder readback did not map both planes".into()));
+        }
+        let total = y_row.checked_mul(self.h as usize)
+            .and_then(|n| n.checked_add(uv_row.checked_mul((self.h / 2) as usize)?))
+            .ok_or(Error::Bad("encoder packed frame size overflow"))?;
+        let mut packed = Vec::with_capacity(total);
+        for (buffer, pitch, row_bytes, rows) in [
+            (&y_buffer, y_pitch, y_row, self.h as usize),
+            (&uv_buffer, uv_pitch, uv_row, (self.h / 2) as usize),
+        ] {
+            let view = buffer.slice(..).get_mapped_range();
+            for row in 0..rows {
+                let start = row * pitch;
+                packed.extend_from_slice(&view[start..start + row_bytes]);
+            }
+        }
+        y_buffer.unmap();
+        uv_buffer.unmap();
+        Ok(packed)
+    }
 }
 
 /// Validate the byte layout consumed by the WGSL copy shader and return the UV-plane offset.
