@@ -311,7 +311,7 @@ var<workgroup> acc: array<array<vec4f, 4>, 64>;
 fn stats(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wg: vec3u) {
     // Keep 256 samples per workgroup, but let each of 64 lanes accumulate four.
     // This reduces the workgroup reduction state from 256 to 64 lanes.
-    acc[li] = array<vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
+    acc[li] = array(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
     for (var j = 0u; j < 4u; j++) {
         let sample = wg.x * 256u + li * 4u + j;
         let a = radians(300.0 * ((f32(sample / 16u) + 0.5) / 1024.0) - 150.0);
