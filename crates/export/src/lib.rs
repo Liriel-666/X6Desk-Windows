@@ -1574,6 +1574,11 @@ fn mux(
             put(&mut m, Some(&p))?;
         }
     }
+    // Flush delayed hardware-encoder output once the renderer has closed its channel.
+    if end() {
+        return Err(CANCELLED.into());
+    }
+    e.finish().map_err(err)?;
     // the frames in flight, with a look at `stop` between waits
     while got.get() < e.frame {
         if end() {
