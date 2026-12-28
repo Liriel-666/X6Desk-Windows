@@ -217,7 +217,8 @@ impl Input {
             (&y_buffer, y_pitch, y_row, self.h as usize),
             (&uv_buffer, uv_pitch, uv_row, (self.h / 2) as usize),
         ] {
-            let view = buffer.slice(..).get_mapped_range();
+            let view = buffer.slice(..).get_mapped_range()
+                .map_err(|e| Error::Gpu(format!("reading mapped encoder staging buffer failed: {e}")))?;
             for row in 0..rows {
                 let start = row * pitch;
                 packed.extend_from_slice(&view[start..start + row_bytes]);
