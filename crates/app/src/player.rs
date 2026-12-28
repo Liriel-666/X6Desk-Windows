@@ -1050,7 +1050,9 @@ pub struct Player {
     playing: bool,
     looping: bool,
     vol: f32,
-    /// User playback volume is saved; test-hook runs must leave preferences alone.
+    /// Preview render scale, relative to the available display pixels.
+    preview_scale: f32,
+    /// User playback preferences are saved; test-hook runs must leave preferences alone.
     persist_volume: bool,
     pub eye: Eye,
     view: View,
@@ -1180,6 +1182,7 @@ impl Player {
             playing: false,
             looping: false,
             vol: if test.is_some() { 1.0 } else { crate::settings::playback_volume() },
+            preview_scale: if test.is_some() { 1.0 } else { crate::settings::preview_scale() },
             persist_volume: test.is_none(),
             eye: Eye::default(),
             view: Eye::default().view(),
@@ -1965,6 +1968,22 @@ impl Player {
                 }
                 ui.checkbox(&mut self.show_stats, t("Statistics"))
                     .on_hover_text(t("Playback pacing over the picture"));
+                ui.separator();
+                ui.label(t("Preview resolution"));
+                for (scale, label) in [
+                    (1.0, "100 %"),
+                    (0.75, "75 %"),
+                    (0.5, "50 %"),
+                    (0.25, "25 %"),
+                ] {
+                    if ui.radio_value(&mut self.preview_scale, scale, label).changed() {
+                        if self.persist_volume {
+                            crate::settings::save_preview_scale(scale);
+                        }
+                        self.dirty = true;
+                        ui.ctx().request_repaint();
+                    }
+                }
             });
             viewer::full(ui);
         });
@@ -2225,7 +2244,8 @@ impl Player {
         let r = self.eye.fit(rect);
         let live = self.hand(ui, &resp, r);
         let ppp = ui.ctx().pixels_per_point();
-        let size = [r.width(), r.height()].map(|x| ((x * ppp).round() as u32).max(1));
+        let size = [r.width(), r.height()]
+            .map(|x| ((x * ppp * self.preview_scale).round() as u32).max(1));
         if self.fresh || self.dirty || size != self.size {
             self.render(rs, size);
         }
