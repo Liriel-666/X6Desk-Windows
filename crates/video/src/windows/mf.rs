@@ -1018,8 +1018,8 @@ pub(crate) fn activate_video_encoder_for_adapter(
                 info.name, hardware_error
             );
             let software = (|| {
-                let session = activate_software_transform(
-                    MFT_CATEGORY_VIDEO_ENCODER, input, None,
+                let session = activate_local_transform(
+                    info, MFT_CATEGORY_VIDEO_ENCODER, input, None,
                 )?;
                 let output_info = session.configure_video_encoder(
                     input_subtype, output_subtype, width, height,
