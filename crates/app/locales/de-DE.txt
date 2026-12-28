@@ -1816,3 +1816,21 @@
 
 < AI seam on paused frames
 > KI-Nahtkorrektur bei angehaltenem Video
+
+< Done in {t}
+> Fertig in {t}
+
+< Canceled
+> Abgebrochen
+
+< Finding {what}
+> {what} wird gesucht
+
+< {k} of {n} frames
+> {k} von {n} Bildern
+
+< {fps} frames/s · {eta} left
+> {fps} Bilder/s · noch {eta}
+
+< Encoder: {x}
+> Encoder: {x}
