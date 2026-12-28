@@ -1,7 +1,6 @@
 {
   "name": "x6desk-windows-native",
   "version-string": "0.1.0",
-  "builtin-baseline": "5b16b55b2d45d8db0433a00bedbccefbee4aeff1",
   "dependencies": [
     {
       "name": "ffmpeg",
@@ -13,13 +12,6 @@
         "amf",
         "ffmpeg"
       ]
-    }
-  ],
-  "overrides": [
-    {
-      "name": "ffmpeg",
-      "version": "9.0.2",
-      "port-version": 7
     }
   ]
 }
