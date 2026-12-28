@@ -1918,7 +1918,13 @@ impl Player {
                         .show(ui, |ui| {
                             egui::ScrollArea::vertical()
                                 .auto_shrink(false)
+                                // Keep the content clear of egui's overlay scrollbar.
+                                // Without this inset, long labels and right-aligned
+                                // controls can sit underneath the scrollbar thumb.
                                 .show(ui, |ui| {
+                                    let content_w = (side_w - 18.0).max(1.0);
+                                    ui.set_min_width(content_w);
+                                    ui.set_max_width(content_w);
                                     self.side(ui);
                                     viewer::section(ui, true, |ui| {
                                         caps(ui, "Preview resolution");
