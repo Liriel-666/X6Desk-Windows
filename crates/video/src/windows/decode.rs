@@ -7,7 +7,7 @@ use crate::{
     Gpu,
     pic::{Codec, St, OUT as MIN_OUT},
 };
-use super::worker::{DecodedFrame, DecoderWorker};
+use super::worker::{DecodedFrame, DecoderBackend, DecoderWorker};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Deref,
@@ -245,7 +245,7 @@ pub struct Decoder {
     st: St,
     parameter_sets: Vec<Vec<u8>>,
     parameter_sets_pending: bool,
-    worker: DecoderWorker,
+    worker: Box<dyn DecoderBackend>,
     timestamps: TimestampSlots,
     pending_outputs: VecDeque<(u64, Vec<u8>)>,
     pending_frame: Option<u64>,
@@ -319,8 +319,8 @@ impl Decoder {
             ]
         }).collect();
 
-        let worker = DecoderWorker::new(gpu.adapter.get_info(), codec, w, h, deep)
-            .map_err(|e| Error::Gpu(format!("Media Foundation decoder startup: {e}")))?;
+        let worker: Box<dyn DecoderBackend> = Box::new(DecoderWorker::new(gpu.adapter.get_info(), codec, w, h, deep)
+            .map_err(|e| Error::Gpu(format!("Windows decoder startup: {e}")))?);
 
         Ok(Decoder {
             ring: Arc::new(Ring {
