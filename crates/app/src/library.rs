@@ -561,18 +561,19 @@ impl Library {
             });
         // The player owns its right and bottom panels. Do not wrap it in another CentralPanel:
         // the nested panel would cover the side column and give the picture the wrong available size.
-        let pic = match (&self.player, &mut self.photo, &mut self.movie) {
-            (Some(p), ..) => Some(p.lock().unwrap().ui(ui, rs)),
-            _ => egui::CentralPanel::no_frame()
+        let pic = if let Some(p) = &self.player {
+            Some(p.lock().unwrap().ui(ui, rs))
+        } else {
+            egui::CentralPanel::no_frame()
                 .show(ui, |ui| {
-                    match (&mut self.photo, &mut self.movie) {
-                        (Some(p), _) => p.ui(ui, rs),
-                        (_, Some(m)) => m.ui(ui, rs),
-                        _ => {}
+                    if let Some(p) = &mut self.photo {
+                        p.ui(ui, rs);
+                    } else if let Some(m) = &mut self.movie {
+                        m.ui(ui, rs);
                     }
                     None
                 })
-                .inner,
+                .inner
         };
         if let Some(r) = pic {
             self.toast(ui, r)
