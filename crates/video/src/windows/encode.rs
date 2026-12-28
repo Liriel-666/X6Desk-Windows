@@ -7,7 +7,7 @@
 use crate::{
     Error, Result, Gpu,
     pic::Codec,
-    stream::{Cfg, Packet},
+    stream::{Cfg, Packet, Rate},
 };
 use std::sync::{
     Arc, Condvar, Mutex,
@@ -287,6 +287,12 @@ impl Copy {
 fn validate_config(cfg: &Cfg) -> Result<()> {
     if cfg.w == 0 || cfg.h == 0 || cfg.w % 2 != 0 || cfg.h % 2 != 0 {
         return Err(Error::Bad("picture size not even"));
+    }
+    if cfg.fps.contains(&0) || cfg.gop == 0 || cfg.chroma > 5 {
+        return Err(Error::Bad("frame rate, GOP, or chroma location is invalid"));
+    }
+    if cfg.vbv == 0 && !matches!(cfg.rate, Rate::Qp(_)) {
+        return Err(Error::Bad("rate-control buffer must be positive for CBR/VBR"));
     }
     if cfg.deep && cfg.codec != Codec::H265 {
         return Err(Error::Bad("10-bit encode is H.265 only"));
