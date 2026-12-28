@@ -333,7 +333,10 @@ pub fn output() -> Option<cpal::Device> {
 pub fn playback_volume() -> f32 {
     file()
         .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("volume=").and_then(|v| v.parse::<f32>().ok())))
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("volume=").and_then(|v| v.parse::<f32>().ok()))
+        })
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(0.0, 1.0))
         .unwrap_or(1.0)
@@ -341,19 +344,27 @@ pub fn playback_volume() -> f32 {
 
 /// Save the player's volume without disturbing the other preferences.
 pub fn save_playback_volume(volume: f32) {
-    if !volume.is_finite() { return; }
-    let Some(f) = file() else { return };
+    if !volume.is_finite() {
+        return;
+    }
+    let Some(f) = file() else {
+        return;
+    };
     let volume = volume.clamp(0.0, 1.0);
-    let mut lines: Vec<String> = std::fs::read_to_string(&f)
-        .unwrap_or_default()
+    let current = std::fs::read_to_string(&f).unwrap_or_default();
+    let value = format!("volume={volume}");
+    if current.lines().any(|line| line == value) {
+        return;
+    }
+    let mut lines: Vec<String> = current
         .lines()
-        .filter(|l| !l.starts_with("volume="))
+        .filter(|line| !line.starts_with("volume="))
         .map(str::to_owned)
         .collect();
-    let value = format!("volume={volume}");
-    if std::fs::read_to_string(&f).ok().is_some_and(|s| s.lines().any(|l| l == value)) { return; }
     lines.push(value);
-    if let Some(parent) = f.parent() { let _ = std::fs::create_dir_all(parent); }
+    if let Some(parent) = f.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let _ = std::fs::write(f, lines.join("\n") + "\n");
 }
 
