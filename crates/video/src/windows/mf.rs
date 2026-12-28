@@ -1192,7 +1192,10 @@ pub(crate) fn activate_hardware_transform(
 ) -> Result<MftSession, String> {
     let runtime = MediaFoundation::acquire()?;
     let com = ComApartment::mta()?;
-    let flags: MFT_ENUM_FLAG = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+    // The decoder's ProcessInput/ProcessOutput loop is synchronous. Ask MF
+    // explicitly for synchronous hardware MFTs; omitting the execution-model
+    // flags can make valid hardware registrations disappear from enumeration.
+    let flags = MFT_ENUM_FLAG(0x01 | 0x04 | 0x40); // SYNCMFT | HARDWARE | SORTANDFILTER
     let mut activations: *mut Option<IMFActivate> = ptr::null_mut();
     let mut count = 0u32;
     let result = unsafe {
