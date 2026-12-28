@@ -1,31 +1,11 @@
 # x5desk auf Deutsch (de-DE). Links steht der englische Quelltext, rechts die Übersetzung.
 # Platzhalter in geschweiften Klammern bleiben erhalten.
 
-# Hauptnavigation
 < Library
 > Mediathek
 
-< Edit
-> Bearbeiten
-
 < Camera
 > Kamera
-
-< Stream
-> Livestream
-
-< Activity
-> Aktivitäten
-
-< Settings
-> Einstellungen
-
-< Help
-> Hilfe
-
-# Allgemeine Einstellungen
-< General
-> Allgemein
 
 < Language
 > Sprache
@@ -54,10 +34,6 @@
 < Clear
 > Leeren
 
-# Wiedergabe
-< Loop
-> Wiederholen
-
 < Previous frame (←)
 > Vorheriges Einzelbild (←)
 
@@ -76,7 +52,6 @@
 < Volume
 > Lautstärke
 
-# Allgemeine Menüeinträge
 < Open
 > Öffnen
 
@@ -85,9 +60,6 @@
 
 < Cancel
 > Abbrechen
-
-< Save
-> Speichern
 
 < Save as
 > Speichern unter
@@ -107,9 +79,6 @@
 < Next
 > Weiter
 
-< Done
-> Fertig
-
 < Apply
 > Übernehmen
 
@@ -122,7 +91,6 @@
 < No
 > Nein
 
-# Datums- und Zeitnamen
 < Monday
 > Montag
 
@@ -240,7 +208,6 @@
 < PM
 > nachm.
 
-# Einstellungen und Status
 < Settings
 > Einstellungen
 
@@ -264,9 +231,6 @@
 
 < {n} thumbnails, {size}
 > {n} Vorschaubilder, {size}
-
-< measuring…
-> Wird gemessen …
 
 < Thumbnails come from the camera again
 > Vorschaubilder werden erneut von der Kamera geladen
@@ -355,16 +319,6 @@
 < measuring…
 > Messung läuft …
 
-# Player und Mediathek
-< Play / pause (Space)
-> Wiedergabe / Pause (Leertaste)
-
-< No audio
-> Kein Ton
-
-< Seek
-> Wiedergabeposition
-
 < frame {k} of {n}
 > Einzelbild {k} von {n}
 
@@ -404,9 +358,6 @@
 < Untitled
 > Unbenannt
 
-< Not saved yet
-> Noch nicht gespeichert
-
 < New
 > Neu
 
@@ -419,44 +370,17 @@
 < Save as…
 > Speichern unter …
 
-< Undo ({cmd}+Z), {u} steps
-> Rückgängig ({cmd}+Z), {u} Schritte
-
-< Redo ({cmd}+Shift+Z), {r} steps
-> Wiederholen ({cmd}+Umschalt+Z), {r} Schritte
-
-< Project
-> Projekt
-
 < The Export sheet for the timeline, with the preset the viewer frames for
 > Exportdialog für die Zeitleiste mit dem im Viewer ausgewählten Ausgabeprofil
-
-< The timeline is empty
-> Die Zeitleiste ist leer
 
 < The export preset the viewer frames for
 > Das Ausgabeprofil, das auch im Viewer verwendet wird
 
-< Auto edit
-> Automatischer Schnitt
-
 < Its highlights, framed automatically, onto the timeline
 > Markierungen automatisch einrahmen und zur Zeitleiste hinzufügen
 
-< No music
-> Keine Musik
-
-< Music
-> Musik
-
 < Split
 > Teilen
-
-< Split at the playhead (S)
-> Am Abspielkopf teilen (S)
-
-< Delete the selected clip (Del)
-> Ausgewählten Clip löschen (Entf)
 
 < Fit
 > Einpassen
@@ -467,9 +391,6 @@
 < Zoom
 > Zoom
 
-< Drop music here, or Audio › Import…
-> Musik hier ablegen oder über Audio › Importieren … hinzufügen
-
 < Effect preview · click to close
 > Effektvorschau · zum Schließen klicken
 
@@ -479,47 +400,14 @@
 < Drag recordings from Media onto the timeline.
 > Ziehe Aufnahmen aus den Medien auf die Zeitleiste.
 
-< Decoding…
-> Dekodierung …
-
 < View not keyed: press K for a key at {at} ({track})
 > Ansicht ohne Keyframe: K drücken, um bei {at} einen Keyframe zu setzen ({track})
-
-< Reading {file}…
-> {file} wird gelesen …
-
-< Overlay: {e}
-> Überlagerung: {e}
-
-< Look: {e}
-> Look: {e}
-
-< 360 frame
-> 360°-Ansicht
-
-< Whole sphere
-> Gesamte Kugel
 
 < {lens} · Dewarp on
 > {lens} · Entzerrung an
 
 < {lens} · Dewarp off
 > {lens} · Entzerrung aus
-
-< No look
-> Kein Look
-
-< Wind filter and denoise on
-> Windfilter und Rauschunterdrückung aktiv
-
-< Wind filter on
-> Windfilter aktiv
-
-< Voice denoise on
-> Sprach-Rauschunterdrückung aktiv
-
-< Freeze {n} s
-> {n} s Standbild
 
 < In point in the recording: drag, or click to type
 > Startpunkt der Aufnahme: ziehen oder anklicken und eingeben
@@ -548,14 +436,8 @@
 < Color
 > Farbe
 
-< Audio
-> Audio
-
 < Overlays
 > Überlagerungen
-# Kamera und Aufnahme
-< Connecting…
-> Verbindung wird hergestellt …
 
 < X5 found
 > X5 erkannt
@@ -583,9 +465,6 @@
 
 < Recording {t}
 > Aufnahme {t}
-
-< From the X5
-> Von der X5
 
 < From the X5 over USB
 > Von der X5 über USB
@@ -629,7 +508,6 @@
 < Type FORMAT to confirm.
 > Zur Bestätigung FORMAT eingeben.
 
-# Aktivität und Hilfe
 < Nothing running · downloads, exports and agents' jobs
 > Keine aktiven Vorgänge · Downloads, Exporte und Agentenaufträge
 
@@ -651,7 +529,6 @@
 < Every place's keys: Keyboard and mouse
 > Tastenkürzel aller Bereiche: Tastatur und Maus
 
-# Editor und Projekt
 < Project
 > Projekt
 
@@ -766,7 +643,6 @@
 < Voice denoise on
 > Sprach-Rauschunterdrückung aktiv
 
-# Export
 < Change…
 > Ändern…
 
@@ -785,7 +661,6 @@
 < An effect's job runs once: export the effect again
 > Ein Effektauftrag wird nur einmal ausgeführt: Exportiere den Effekt erneut.
 
-# Livestream und Webcam
 < Stream
 > Livestream
 
@@ -846,7 +721,6 @@
 < The X5 as a USB webcam, with its microphone
 > Die X5 als USB-Webcam mit Mikrofon
 
-# Player und Bildansicht
 < Play / pause (Space)
 > Wiedergabe / Pause (Leertaste)
 
@@ -886,7 +760,6 @@
 < Seek
 > Wiedergabeposition
 
-# Häufige Schaltflächen
 < Previous
 > Zurück
 
@@ -931,7 +804,7 @@
 
 < Hide
 > Ausblenden
-# Kamera: Status, Speicher und Übertragung
+
 < {r} running · downloads, exports and agents' jobs
 > {r} aktiv · Downloads, Exporte und Agentenaufträge
 
@@ -1079,7 +952,6 @@
 < resumes where it stopped
 > Setzt an der unterbrochenen Stelle fort
 
-# Aufnahme und Webcam
 < No picture from the camera for {s} s: this is its last one
 > Seit {s} s kein neues Kamerabild: Dies ist das letzte Bild.
 
@@ -1143,9 +1015,6 @@
 < idle
 > Inaktiv
 
-< no block for this lens setting
-> Kein Block für diese Objektiveinstellung
-
 < Untested: the switch to this mode has not run on an X5 yet; its request is unit-tested
 > Ungetestet: Der Wechsel in diesen Modus wurde mit einer X5 noch nicht ausgeführt; die Anforderung ist durch Unit-Tests geprüft.
 
@@ -1161,7 +1030,6 @@
 < Stream, on the rail, sends it
 > Livestream sendet es über die Seitenleiste
 
-# Editor: Schnitt, Keyframes und Geschwindigkeit
 < {file}: no full-resolution file
 > {file}: Keine Datei in voller Auflösung
 
@@ -1390,7 +1258,6 @@
 < px
 > px
 
-# Export und Datenschutz
 < {file}: no full-resolution file to export
 > {file}: Keine Datei in voller Auflösung zum Exportieren
 
@@ -1466,7 +1333,6 @@
 < privacy blur: recordings in a file per lens are not supported yet
 > Datenschutz-Unschärfe: Aufnahmen mit einer Datei pro Objektiv werden noch nicht unterstützt
 
-# Livestream, OBS und Audio
 < encoder: {x}
 > Encoder: {x}
 
@@ -1638,12 +1504,8 @@
 < H.264 encoder: not one SPS and one PPS
 > H.264-Encoder: Kein einzelner SPS- und PPS-Datensatz
 
-# Fotos und Player-Status
 < No stabilization: {e}
 > Keine Stabilisierung: {e}
-
-< Stabilizing: {stage}…
-> Stabilisierung läuft: {stage} …
 
 < Blurred: {what}
 > Unkenntlich gemacht: {what}
@@ -1797,3 +1659,144 @@
 
 < no block for this lens setting
 > Kein Block für diese Objektiveinstellung
+
+< {n} MB
+> {n} MB
+
+< {n} GB
+> {n} GB
+
+< {via} · firmware {firmware} · {c}
+> {via} · Firmware {firmware} · {c}
+
+<  · {n} photos fit
+>  · Platz für {n} Fotos
+
+<  · {left} fit at this resolution
+>  · Bei dieser Auflösung passen noch {left}
+
+<  untested
+>  nicht getestet
+
+<  · gain {g}
+>  · Verstärkung {g}
+
+< The effects work on X5 videos with both lenses in one file
+> Die Effekte funktionieren mit X5-Videos, bei denen beide Objektive in einer Datei enthalten sind.
+
+< decoder: {e}
+> Decoder: {e}
+
+< frame at {ms} ms: {e}
+> Bild bei {ms} ms: {e}
+
+< {version}, license {id}
+> {version}, Lizenz {id}
+
+< Hide {name}: source and data
+> {name} ausblenden: Quelltext und Daten
+
+< Show {name}: source and data
+> {name} anzeigen: Quelltext und Daten
+
+< {name} license text
+> Lizenztext von {name}
+
+< {name} is an editing preset
+> {name} ist eine Schnittvoreinstellung
+
+< {name} is a pass on the frames
+> {name} ist ein Verarbeitungsschritt für die Einzelbilder
+
+< {t} s on the left
+> {t} s links
+
+< {t} s on the right
+> {t} s rechts
+
+< The camera held still: it turned {d}° over the range (gyro).
+> Die Kamera stand still: Über den Bereich hat sie sich laut Gyroskop um {d}° gedreht.
+
+< Subject: the tracking run, {n} frames from frame {k}.
+> Motiv: Tracking-Lauf, {n} Einzelbilder ab Bild {k}.
+
+< {n} vehicles overtaking close by (auto framing): the range is the chosen one's pass.
+> {n} Fahrzeuge überholen in der Nähe (automatische Bildführung): Der Bereich zeigt das Überholmanöver des ausgewählten Fahrzeugs.
+
+< Track a subject in the player first
+> Verfolge zuerst ein Motiv im Player
+
+< Select a clip on the timeline first.
+> Wähle zuerst einen Clip in der Zeitleiste aus.
+
+< no track
+> Keine Spur
+
+< Auto framing found no vehicle overtaking close by
+> Die automatische Bildführung hat kein nah vorbeifahrendes Fahrzeug gefunden
+
+< no auto framing
+> Keine automatische Bildführung
+
+< nothing to preview
+> Nichts in der Vorschau
+
+< Range
+> Bereich
+
+< From, in the recording
+> Von, in der Aufnahme
+
+< To, in the recording
+> Bis, in der Aufnahme
+
+< The clip's span of its recording
+> Zeitbereich des Clips in der Aufnahme
+
+< Lag by
+> Verzögerung um
+
+< 360 picture
+> 360°-Bild
+
+< The vehicle to follow
+> Zu verfolgendes Fahrzeug
+
+< No gyro record: whether the camera held still is unknown.
+> Keine Gyroskopdaten: Ob die Kamera stillstand, ist unbekannt.
+
+< Checking the gyro…
+> Gyroskopdaten werden geprüft …
+
+< Follow a subject first (Reframe), or track one in the Viewer
+> Folge zuerst einem Motiv (Neuausrichtung) oder verfolge eines im Viewer
+
+< Auto framing found no vehicle overtaking close by in this recording
+> Die automatische Bildführung hat in dieser Aufnahme kein nah vorbeifahrendes Fahrzeug gefunden
+
+< The Export sheet for the effect alone
+> Exportdialog nur für diesen Effekt
+
+< Its clips onto the end of the timeline
+> Seine Clips ans Ende der Zeitleiste anhängen
+
+< Its clips in place of the selected clip
+> Seine Clips anstelle des ausgewählten Clips einsetzen
+
+< Replaying {file}
+> {file} wird wiedergegeben
+
+< rtmp://host/app
+> rtmp://host/app
+
+<  kbit/s
+>  kbit/s
+
+< {via} · {level}%
+> {via} · {level} %
+
+< No wgpu renderer.
+> Kein wgpu-Renderer verfügbar.
+
+< The whole frame flat, 360° across and 180° high, centered where the view looks
+> Das gesamte Bild flach dargestellt, 360° breit und 180° hoch, zentriert auf die Blickrichtung.
