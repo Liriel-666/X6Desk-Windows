@@ -1335,7 +1335,7 @@ fn released(log: &Path, r: &str) {
     );
     let bad: Vec<&str> = l
         .lines()
-        .filter(|x| x.contains("glFenceSync failed") || x.contains("a GL fence failed"))
+        .filter(|x| x.contains("no OBS's GL fence made") || x.contains("OBS's GL fence failed"))
         .collect();
     assert!(bad.is_empty(), "OBS's GL fences failed: {bad:?}");
 }
