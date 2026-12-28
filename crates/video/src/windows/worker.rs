@@ -18,7 +18,7 @@ pub(crate) struct EncodedPacket {
 }
 
 pub(crate) struct DecoderWorker { tx: Sender<Command>, thread: Option<JoinHandle<()>> }
-enum Command { Submit { data: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<DecodedFrame>, String>> }, Flush { reply: SyncSender<Result<(), String>> }, Drain { reply: SyncSender<Result<Vec<MfOutputSample>, String>> }, Stop }
+enum Command { Submit { data: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<DecodedFrame>, String>> }, Flush { reply: SyncSender<Result<(), String>> }, Drain { reply: SyncSender<Result<Vec<DecodedFrame>, String>> }, Stop }
 impl DecoderWorker {
     pub(crate) fn new(adapter: wgpu::AdapterInfo, codec: Codec, width: u32, height: u32, deep: bool) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel(); let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -41,12 +41,12 @@ impl DecoderWorker {
         self.tx.send(Command::Flush { reply: reply_tx }).map_err(|e| format!("Media Foundation decoder worker is unavailable: {e}"))?;
         reply_rx.recv().map_err(|e| format!("Media Foundation decoder worker dropped its flush response: {e}"))?
     }
-    pub(crate) fn drain(&self) -> Result<Vec<MfOutputSample>, String> {
+    pub(crate) fn drain(&self) -> Result<Vec<DecodedFrame>, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx.send(Command::Drain { reply: reply_tx }).map_err(|e| format!("Media Foundation decoder worker is unavailable: {e}"))?;
         reply_rx.recv().map_err(|e| format!("Media Foundation decoder worker dropped its drain response: {e}"))?
     }
-    pub(crate) fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<MfOutputSample>, String> {
+    pub(crate) fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<DecodedFrame>, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx.send(Command::Submit { data, timestamp, duration, reply: reply_tx }).map_err(|e| format!("Media Foundation decoder worker is unavailable: {e}"))?;
         reply_rx.recv().map_err(|e| format!("Media Foundation decoder worker dropped its response: {e}"))?
@@ -78,7 +78,7 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                     let mut samples = Vec::new();
                     loop {
                         match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
-                            MfOutputStatus::Sample(sample) => samples.push(sample),
+                            MfOutputStatus::Sample(sample) => samples.push(DecodedFrame { timestamp_100ns: sample.timestamp_100ns, data: sample.data }),
                             MfOutputStatus::NeedMoreInput => break,
                             MfOutputStatus::StreamChange => *output_info = session.renegotiate_video_decoder_output(0, output_subtype, width, height)?,
                         }
@@ -101,7 +101,7 @@ pub(crate) struct EncoderWorker {
 }
 enum EncoderCommand {
     Submit { frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool, reply: SyncSender<Result<Vec<EncodedPacket>, String>> },
-    Drain { reply: SyncSender<Result<Vec<mf::MfEncodedSample>, String>> },
+    Drain { reply: SyncSender<Result<Vec<EncodedPacket>, String>> },
     Stop,
 }
 impl EncoderWorker {
@@ -134,14 +134,14 @@ impl EncoderWorker {
         }
     }
 
-    pub(crate) fn submit(&self, frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool) -> Result<Vec<mf::MfEncodedSample>, String> {
+    pub(crate) fn submit(&self, frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool) -> Result<Vec<EncodedPacket>, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx.send(EncoderCommand::Submit { frame, timestamp, duration, force_keyframe, reply: reply_tx })
             .map_err(|e| format!("Media Foundation encoder worker is unavailable: {e}"))?;
         reply_rx.recv().map_err(|e| format!("Media Foundation encoder worker dropped its response: {e}"))?
     }
 
-    pub(crate) fn drain(&self) -> Result<Vec<mf::MfEncodedSample>, String> {
+    pub(crate) fn drain(&self) -> Result<Vec<EncodedPacket>, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx.send(EncoderCommand::Drain { reply: reply_tx })
             .map_err(|e| format!("Media Foundation encoder worker is unavailable: {e}"))?;
@@ -177,7 +177,7 @@ fn encoder_worker_loop(
                     session.drain_stream()?;
                     let mut samples = Vec::new();
                     while let Some(sample) = session.try_read_encoded_output(0, output_info.clone())? {
-                        samples.push(sample);
+                        samples.push(EncodedPacket { timestamp_100ns: sample.timestamp_100ns, data: sample.data });
                     }
                     Ok(samples)
                 })();
