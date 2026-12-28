@@ -24,14 +24,14 @@ The Windows target and the camera-format port are separate tasks. The current st
 - The Windows workflow checks out Git LFS assets because TinyCLIP's ONNX models are LFS-backed; the X6 calibration parser tests run as part of the CI job. The model weights are embedded during compilation.
 - The RAFT model cache is now platform-neutral for its lock and directory handling; Linux-only cache permission tests remain gated.
 - The discrete AMD Radeon is preferred automatically; the Intel integrated adapter can be selected as an alternative.
-- Media Foundation hardware-transform discovery runs on a dedicated COM MTA worker; a D3D11 device-manager factory for the selected adapter and an apartment-bound MFT activation helper are present. Actual decoder/encoder sessions and frame-surface interop are not connected yet.
-- Media Foundation hardware-transform discovery is implemented, but the decoder and encoder session pipelines are not connected yet. Windows Decoder/Ring and Encoder/Input compatibility APIs exist; decode and encoded-packet output are not operational.
-- The Windows decoder currently reports an explicit not-yet-connected error instead of returning fake frames; the encoder does not yet emit H.264/H.265 packets.
-- Insta360 X6 `.insv` playback, gyro stabilization, stitching, export,
-  and GPU interoperability still require implementation and tests on actual X6 recordings.
+- Media Foundation hardware-transform discovery and encoder activation run on a dedicated COM MTA worker, with the D3D11 device manager bound to the selected DXGI adapter.
+- The Windows H.264/HEVC export encoder is now connected to the export-facing API: NV12/P010 frames are read back from D3D12 staging buffers, submitted to Media Foundation, drained at end of stream, and converted into the packet format consumed by the MP4 muxer. The video track is created after parameter sets arrive. GOP spacing and per-frame keyframe requests are forwarded to Media Foundation.
+- This is a first functional integration, not yet validated on real Windows hardware. Hardware MFT availability, Annex-B output, rate-control behavior, frame reordering and actual MP4 playback must still be tested on Intel and AMD systems. The current QP mode is only a bitrate approximation; exact constant-QP behavior is not implemented.
+- The Windows hardware decoder is still not connected to the playback pipeline and continues to report an explicit unsupported/not-connected error rather than returning fake frames.
+- Insta360 X6 `.insv` playback, gyro stabilization, X6 lens geometry, stitching, and end-to-end export remain unverified on actual X6 recordings. A successful Windows build does not establish X6 camera compatibility.
 - The read-only `x5desk.exe --x6-status [--watch]` command can query an X6 in USB Android App mode for model, firmware, battery, storage and capture state. It does not change settings or start capture. Full camera control and live USB preview are not part of this Windows target yet.
 
-The CI ZIP, if produced, is a development artifact, not a claim that all editing features work. The Windows app still needs compile verification. Even if it builds, the codec session and packet pipelines are incomplete, so the ZIP is not yet a usable X6 video editor.
+The CI ZIP is a development artifact, not a claim that all editing features work. The encoder path now compiles and is wired into the export pipeline, but it still needs real-device encode/decode validation before the ZIP can be considered a usable X6 video editor.
 
 ## Troubleshooting
 
