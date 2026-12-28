@@ -484,6 +484,8 @@ pub(crate) fn backed(b: Option<Bg>) -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 pub enum St {
     Queued,
+    /// the worker has taken the job but has not reported frame progress yet
+    Preparing,
     /// a pass before the frames (privacy, the forward view's analysis): frames done of all, what it finds
     Pass(usize, usize, &'static str),
     Run(export::Progress),
@@ -1070,6 +1072,8 @@ fn worker(
             t.it.set(St::Cancelled);
             continue;
         }
+        t.it.set(St::Preparing);
+        ctx.request_repaint();
         let _a = crate::awake::hold();
         let t0 = Instant::now();
         let r = scoped(&g.device, || match (&t.ed, t.spec.photo) {
