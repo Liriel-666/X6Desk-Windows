@@ -160,7 +160,7 @@ fn encoder_worker_loop(
                 let result = (|| {
                     session.drain_stream()?;
                     let mut samples = Vec::new();
-                    while let Some(sample) = session.try_read_encoded_output(0, output_info)? {
+                    while let Some(sample) = session.try_read_encoded_output(0, output_info.clone())? {
                         samples.push(sample);
                     }
                     Ok(samples)
