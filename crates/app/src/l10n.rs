@@ -17,7 +17,7 @@ use std::{
 };
 
 /// Tag (BCP 47), name in the Settings choice (in its own language), catalog, dates; the first is the source.
-pub const LOCALES: [(&str, &str, &str, Dates); 2] = [
+pub const LOCALES: [(&str, &str, &str, Dates); 3] = [
     (
         "en-US",
         "English (US)",
@@ -42,6 +42,19 @@ pub const LOCALES: [(&str, &str, &str, Dates); 2] = [
             short: "{wd} {day} {mon}, {time}",
             dated: "{wd} {day} {mon} {year}, {time}",
             long: "{weekday} {day} {month} {year}, {secs}",
+        },
+    ),
+    (
+        "de-DE",
+        "Deutsch",
+        include_str!("../locales/de-DE.txt"),
+        Dates {
+            day: "{weekday}, {day}. {month} {year}",
+            time: "{hh}:{mm}",
+            secs: "{hh}:{mm}:{ss}",
+            short: "{wd}, {day}. {mon}, {time}",
+            dated: "{wd}, {day}. {mon} {year}, {time}",
+            long: "{weekday}, {day}. {month} {year}, {secs}",
         },
     ),
 ];
