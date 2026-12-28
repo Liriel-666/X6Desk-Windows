@@ -239,3 +239,317 @@
 
 < PM
 > nachm.
+
+# Einstellungen und Status
+< Settings
+> Einstellungen
+
+< Saved as you change them, in {config} · thumbnails and what the library search saw: {cache}
+> Wird bei jeder Änderung gespeichert unter {config} · Vorschaubilder und Suchindex der Mediathek: {cache}
+
+< Dates and times as the language writes them ({example}); sizes are in decimal units (1 MB = 1 000 000 bytes).
+> Datums- und Zeitangaben im Format dieser Sprache ({example}); Größen werden dezimal angegeben (1 MB = 1.000.000 Byte).
+
+< Output
+> Ausgabe
+
+< System default
+> Systemstandard
+
+< In use
+> In Verwendung
+
+< no cache folder
+> Kein Cache-Ordner
+
+< {n} thumbnails, {size}
+> {n} Vorschaubilder, {size}
+
+< measuring…
+> Wird gemessen …
+
+< Thumbnails come from the camera again
+> Vorschaubilder werden erneut von der Kamera geladen
+
+< Folder
+> Ordner
+
+< Over the limit, the least recently used go first.
+> Bei Überschreitung des Limits werden die am längsten nicht verwendeten Einträge zuerst entfernt.
+
+< Fastest GPU, or the next when its device doesn't open
+> Schnellste GPU oder die nächste, falls sich das Gerät nicht öffnen lässt
+
+< now: {name}
+> Aktuell: {name}
+
+< running now
+> Wird gerade verwendet
+
+< did not open at this start
+> Wurde bei diesem Start nicht geöffnet
+
+< lost last time
+> Beim letzten Mal ausgefallen
+
+< not here
+> Nicht verfügbar
+
+< x5desk starts on Automatic while it is missing
+> Solange sie nicht verfügbar ist, startet x5desk mit der automatischen GPU-Auswahl
+
+< A change applies at the next start: the GPU's device opens when x5desk starts.
+> Eine Änderung wird beim nächsten Start übernommen: Das GPU-Gerät wird beim Start von x5desk geöffnet.
+
+< Keep using this one for now
+> Diese GPU vorerst weiterverwenden
+
+< Always use this one
+> Diese GPU immer verwenden
+
+< Try the lost one again
+> Ausgefallene GPU erneut versuchen
+
+< Asks again at the next start.
+> Fragt beim nächsten Start erneut nach.
+
+< Picks it under GPU to use in Settings.
+> Wählt sie unter „Zu verwendende GPU“ in den Einstellungen aus.
+
+< The fastest GPU, or the next when its device doesn't open
+> Die schnellste GPU oder die nächste, falls sich das Gerät nicht öffnen lässt
+
+< The only GPU here: x5desk runs on it again.
+> Dies ist die einzige GPU. x5desk verwendet sie weiterhin.
+
+< It is not here now: x5desk runs on the {run} and asks again at the next start.
+> Sie ist derzeit nicht verfügbar. x5desk verwendet {run} und fragt beim nächsten Start erneut.
+
+< x5desk asks before it runs on it again.
+> x5desk fragt nach, bevor diese GPU erneut verwendet wird.
+
+< The {name} was lost
+> {name} ist ausgefallen
+
+< It is not here now.
+> Sie ist derzeit nicht verfügbar.
+
+< Not reported by this driver
+> Von diesem Treiber nicht gemeldet
+
+< Decode checks
+> Dekodierungsprüfungen
+
+< Adapter
+> Adapter
+
+< Type
+> Typ
+
+< General
+> Allgemein
+
+< none
+> Keine
+
+< measuring…
+> Messung läuft …
+
+# Player und Mediathek
+< Play / pause (Space)
+> Wiedergabe / Pause (Leertaste)
+
+< No audio
+> Kein Ton
+
+< Seek
+> Wiedergabeposition
+
+< frame {k} of {n}
+> Einzelbild {k} von {n}
+
+< {n} highlight mark
+> {n} Markierung
+
+< {n} highlight marks
+> {n} Markierungen
+
+< {marks}: set on the camera while recording; auto edit always keeps them
+> {marks}: während der Aufnahme auf der Kamera gesetzt; der Auto-Schnitt übernimmt sie immer
+
+< Export settings for this file and view
+> Exporteinstellungen für diese Datei und Ansicht
+
+< The proxy alone does not export: open the main file
+> Die Proxy-Datei allein kann nicht exportiert werden. Öffne die Originaldatei.
+
+< Add to edit
+> Zum Schnitt hinzufügen
+
+< Append it to the editor's timeline
+> Am Ende der Zeitleiste im Editor hinzufügen
+
+< The editor takes the main file, not the proxy alone
+> Der Editor benötigt die Originaldatei, nicht nur die Proxy-Datei.
+
+< Export…
+> Exportieren …
+
+< Still saved: {name}
+> Standbild gespeichert: {name}
+
+< The still failed: {e}
+> Standbild konnte nicht gespeichert werden: {e}
+
+< Untitled
+> Unbenannt
+
+< Not saved yet
+> Noch nicht gespeichert
+
+< New
+> Neu
+
+< Open…
+> Öffnen …
+
+< Save
+> Speichern
+
+< Save as…
+> Speichern unter …
+
+< Undo ({cmd}+Z), {u} steps
+> Rückgängig ({cmd}+Z), {u} Schritte
+
+< Redo ({cmd}+Shift+Z), {r} steps
+> Wiederholen ({cmd}+Umschalt+Z), {r} Schritte
+
+< Project
+> Projekt
+
+< The Export sheet for the timeline, with the preset the viewer frames for
+> Exportdialog für die Zeitleiste mit dem im Viewer ausgewählten Ausgabeprofil
+
+< The timeline is empty
+> Die Zeitleiste ist leer
+
+< The export preset the viewer frames for
+> Das Ausgabeprofil, das auch im Viewer verwendet wird
+
+< Auto edit
+> Automatischer Schnitt
+
+< Its highlights, framed automatically, onto the timeline
+> Markierungen automatisch einrahmen und zur Zeitleiste hinzufügen
+
+< No music
+> Keine Musik
+
+< Music
+> Musik
+
+< Split
+> Teilen
+
+< Split at the playhead (S)
+> Am Abspielkopf teilen (S)
+
+< Delete the selected clip (Del)
+> Ausgewählten Clip löschen (Entf)
+
+< Fit
+> Einpassen
+
+< The whole timeline in view
+> Gesamte Zeitleiste anzeigen
+
+< Zoom
+> Zoom
+
+< Drop music here, or Audio › Import…
+> Musik hier ablegen oder über Audio › Importieren … hinzufügen
+
+< Effect preview · click to close
+> Effektvorschau · zum Schließen klicken
+
+< Tracking: drag a box around the subject
+> Verfolgung: Einen Rahmen um das Motiv ziehen
+
+< Drag recordings from Media onto the timeline.
+> Ziehe Aufnahmen aus den Medien auf die Zeitleiste.
+
+< Decoding…
+> Dekodierung …
+
+< View not keyed: press K for a key at {at} ({track})
+> Ansicht ohne Keyframe: K drücken, um bei {at} einen Keyframe zu setzen ({track})
+
+< Reading {file}…
+> {file} wird gelesen …
+
+< Overlay: {e}
+> Überlagerung: {e}
+
+< Look: {e}
+> Look: {e}
+
+< 360 frame
+> 360°-Ansicht
+
+< Whole sphere
+> Gesamte Kugel
+
+< {lens} · Dewarp on
+> {lens} · Entzerrung an
+
+< {lens} · Dewarp off
+> {lens} · Entzerrung aus
+
+< No look
+> Kein Look
+
+< Wind filter and denoise on
+> Windfilter und Rauschunterdrückung aktiv
+
+< Wind filter on
+> Windfilter aktiv
+
+< Voice denoise on
+> Sprach-Rauschunterdrückung aktiv
+
+< Freeze {n} s
+> {n} s Standbild
+
+< In point in the recording: drag, or click to type
+> Startpunkt der Aufnahme: ziehen oder anklicken und eingeben
+
+< Out point in the recording: drag, or click to type
+> Endpunkt der Aufnahme: ziehen oder anklicken und eingeben
+
+< Clip {k} of {n} · {file}
+> Clip {k} von {n} · {file}
+
+< {stem} · on the timeline from {at}, {n} frames
+> {stem} · in der Zeitleiste ab {at}, {n} Einzelbilder
+
+< A freeze frame of source {at}
+> Standbild der Quelle bei {at}
+
+< Drag onto the timeline, or double-click to append it; right-click for Auto edit
+> Auf die Zeitleiste ziehen oder doppelklicken, um es anzuhängen; Rechtsklick für automatischen Schnitt
+
+< MP3, FLAC, WAV, Ogg Vorbis, M4A: it plays under an auto edit's highlights, ducked under their audio, the cuts on its beats
+> MP3, FLAC, WAV, Ogg Vorbis, M4A: läuft unter den Markierungen des automatischen Schnitts, wird bei Originalton abgesenkt und passend zu den Takten geschnitten
+
+< Color, Audio and Overlays
+> Farbe, Audio und Überlagerungen
+
+< Color
+> Farbe
+
+< Audio
+> Audio
+
+< Overlays
+> Überlagerungen
