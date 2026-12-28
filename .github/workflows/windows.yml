@@ -28,6 +28,21 @@ jobs:
         run: rustc -Vv
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+      - name: Install FFmpeg SDK (D3D11VA + AMF)
+        shell: pwsh
+        run: |
+          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $vcpkgRoot) { throw "VCPKG_INSTALLATION_ROOT is not set on this runner" }
+          "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+          vcpkg install --triplet x64-windows
+          $ffmpeg = Join-Path $vcpkgRoot "installed/x64-windows/tools/ffmpeg/ffmpeg.exe"
+          if (-not (Test-Path $ffmpeg)) { throw "vcpkg did not install the FFmpeg diagnostic executable: $ffmpeg" }
+          $hwaccels = (& $ffmpeg -hide_banner -hwaccels 2>&1 | Out-String)
+          if ($hwaccels -notmatch "d3d11va") { throw "FFmpeg build does not expose D3D11VA" }
+          $encoders = (& $ffmpeg -hide_banner -encoders 2>&1 | Out-String)
+          if ($encoders -notmatch "h264_amf") { throw "FFmpeg build does not expose h264_amf" }
+          if ($encoders -notmatch "hevc_amf") { throw "FFmpeg build does not expose hevc_amf" }
+          Write-Host "FFmpeg D3D11VA, H.264 AMF and HEVC AMF are available in the SDK build."
       - name: Test Windows video crate
         run: cargo test --locked -p video --lib
       - name: Test Windows camera link
@@ -53,6 +68,8 @@ jobs:
           Copy-Item target/release/x5desk.exe portable-x6desk/
           Copy-Item README-WINDOWS.md portable-x6desk/README.txt
           Copy-Item LICENSE portable-x6desk/LICENSE.txt
+          $ffmpegBin = Join-Path $env:VCPKG_ROOT "installed/x64-windows/bin"
+          Get-ChildItem -Path $ffmpegBin -Filter *.dll | Copy-Item -Destination portable-x6desk/
           New-Item -ItemType Directory -Force -Path portable-x6desk/licenses | Out-Null
           Get-ChildItem -Path crates -Recurse -File | ForEach-Object {
             $name = $_.Name
