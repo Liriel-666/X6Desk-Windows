@@ -32,7 +32,7 @@ use windows::{
         MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_COMMAND_FLUSH,
         MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
         MFT_MESSAGE_COMMAND_DRAIN,
-        MF_SA_D3D11_AWARE, MF2DBuffer_LockFlags_Read,
+        MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF2DBuffer_LockFlags_Read,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateAlignedMemoryBuffer, MFMediaType_Video,
         MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_AVG_BITRATE,
@@ -1248,7 +1248,24 @@ pub(crate) fn activate_hardware_transform(
         let Some(activation) = slot.take() else { continue; };
         match unsafe { activation.ActivateObject::<IMFTransform>() } {
             Ok(transform) => {
-                // The selected activation was taken out of the array; release all others.
+                // This worker uses the synchronous ProcessInput/ProcessOutput model.
+                // MFTEnumEx can still surface an asynchronous encoder on some driver
+                // stacks; using it without IMFMediaEventGenerator would fail with
+                // MF_E_TRANSFORM_ASYNC_LOCKED (or fail later during streaming).
+                let is_async = unsafe { transform.GetAttributes() }
+                    .ok()
+                    .and_then(|attributes| unsafe {
+                        attributes.GetUINT32(&MF_TRANSFORM_ASYNC).ok()
+                    })
+                    .unwrap_or(0) != 0;
+                if is_async {
+                    failures.push("skipped asynchronous hardware MFT: encoder worker currently supports synchronous MFTs only".to_string());
+                    drop(transform);
+                    let _ = unsafe { activation.ShutdownObject() };
+                    continue;
+                }
+
+                // Keep the first compatible synchronous activation; release all others.
                 free_activations(activations, count);
                 return Ok(MftSession {
                     transform,
