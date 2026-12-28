@@ -342,23 +342,33 @@ pub fn playback_volume() -> f32 {
         .unwrap_or(1.0)
 }
 
-/// Save the player's volume without disturbing the other preferences.
-pub fn save_playback_volume(volume: f32) {
-    if !volume.is_finite() {
+/// Read the preview render scale, from native size down to one quarter.
+pub fn preview_scale() -> f32 {
+    file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("preview_scale=").and_then(|v| v.parse::<f32>().ok())))
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.25, 1.0))
+        .unwrap_or(1.0)
+}
+
+/// Save a finite scalar preference without disturbing the other preferences.
+fn save_scalar(key: &str, value: f32, min: f32, max: f32) {
+    if !value.is_finite() {
         return;
     }
     let Some(f) = file() else {
         return;
     };
-    let volume = volume.clamp(0.0, 1.0);
+    let value = format!("{key}={}", value.clamp(min, max));
+    let prefix = format!("{key}=");
     let current = std::fs::read_to_string(&f).unwrap_or_default();
-    let value = format!("volume={volume}");
     if current.lines().any(|line| line == value) {
         return;
     }
     let mut lines: Vec<String> = current
         .lines()
-        .filter(|line| !line.starts_with("volume="))
+        .filter(|line| !line.starts_with(&prefix))
         .map(str::to_owned)
         .collect();
     lines.push(value);
@@ -366,6 +376,16 @@ pub fn save_playback_volume(volume: f32) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(f, lines.join("\n") + "\n");
+}
+
+/// Save the player's volume independently of the per-clip and editor mixer levels.
+pub fn save_playback_volume(volume: f32) {
+    save_scalar("volume", volume, 0.0, 1.0);
+}
+
+/// Save the player's preview render scale.
+pub fn save_preview_scale(scale: f32) {
+    save_scalar("preview_scale", scale, 0.25, 1.0);
 }
 
 /// The user's settings file, `<config>/x5desk/settings`.
@@ -568,6 +588,15 @@ impl Prefs {
     pub fn save(&self) {
         let Some(f) = &self.file else { return };
         let mut s = String::new();
+        // These player preferences are updated independently while the app is running.
+        // Preserve their latest values when the main Settings page rewrites the file.
+        let current = std::fs::read_to_string(f).unwrap_or_default();
+        for key in ["volume", "preview_scale"] {
+            let prefix = format!("{key}=");
+            if let Some(value) = current.lines().rev().find_map(|line| line.strip_prefix(&prefix)) {
+                s += &format!("{key}={value}\n");
+            }
+        }
         for (k, v) in [
             ("preset", self.preset.clone()),
             ("audio", self.audio.clone()),
