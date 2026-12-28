@@ -558,9 +558,13 @@ impl Encoder {
             if self.params.is_empty() {
                 return Err(Error::Gpu("Media Foundation encoder did not provide the codec parameter sets required for MP4".into()));
             }
+            // Input timestamps are quantized to 100-ns units. Round when
+            // mapping them back to frame ticks so rates such as 30000/1001 do
+            // not map every few frames to the preceding frame.
+            let frame_scale = 10_000_000i128 * i128::from(self.cfg.fps[1]);
             let frame_pts = i64::try_from(
-                i128::from(sample.timestamp_100ns) * i128::from(self.cfg.fps[0])
-                    / (10_000_000i128 * i128::from(self.cfg.fps[1])),
+                (i128::from(sample.timestamp_100ns) * i128::from(self.cfg.fps[0])
+                    + frame_scale / 2) / frame_scale,
             ).map_err(|_| Error::Bad("encoded timestamp overflow"))?;
             if frame_pts < 0 {
                 return Err(Error::Gpu("Media Foundation encoder returned a negative presentation timestamp".into()));
