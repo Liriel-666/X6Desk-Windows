@@ -559,16 +559,21 @@ impl Library {
                     ui.colored_label(ui.visuals().error_fg_color, e);
                 }
             });
-        let pic = egui::CentralPanel::no_frame().show(ui, |ui| {
-            match (&self.player, &mut self.photo, &mut self.movie) {
-                (Some(p), ..) => return Some(p.lock().unwrap().ui(ui, rs)),
-                (_, Some(p), _) => p.ui(ui, rs),
-                (.., Some(m)) => m.ui(ui, rs),
-                _ => {}
-            }
-            None
-        });
-        if let Some(r) = pic.inner {
+        // The player owns its right and bottom panels. Do not wrap it in another CentralPanel:
+        // the nested panel would cover the side column and give the picture the wrong available size.
+        let pic = match (&self.player, &mut self.photo, &mut self.movie) {
+            (Some(p), ..) => Some(p.lock().unwrap().ui(ui, rs)),
+            _ => egui::CentralPanel::no_frame()
+                .show(ui, |ui| {
+                    match (&mut self.photo, &mut self.movie) {
+                        (Some(p), _) => p.ui(ui, rs),
+                        (_, Some(m)) => m.ui(ui, rs),
+                        _ => {}
+                    }
+                })
+                .inner,
+        };
+        if let Some(r) = pic {
             self.toast(ui, r)
         }
     }
