@@ -33,6 +33,10 @@ pub struct Input {
     freed: Condvar,
     key: AtomicBool,
     copy: Copy,
+    /// Reused per-slot staging buffers; allocating multi-megabyte buffers per frame
+    /// made long high-resolution exports needlessly expensive.
+    staging: Vec<[wgpu::Buffer; 2]>,
+    pitches: [u32; 2],
 }
 
 impl Input {
@@ -45,6 +49,37 @@ impl Input {
         } else {
             (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
         };
+        let bytes_per_sample = if cfg.deep { 2usize } else { 1usize };
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+        let padded = |row: usize| row.checked_add(align - 1)
+            .map(|n| n / align * align)
+            .ok_or(Error::Bad("encoder readback row pitch overflow"));
+        let y_pitch = padded(cfg.w as usize * bytes_per_sample)?;
+        let uv_pitch = padded(cfg.w as usize * bytes_per_sample)?;
+        let y_size = u64::try_from(y_pitch.checked_mul(cfg.h as usize)
+            .ok_or(Error::Bad("encoder luma readback size overflow"))?)
+            .map_err(|_| Error::Bad("encoder luma readback is too large"))?;
+        let uv_size = u64::try_from(uv_pitch.checked_mul((cfg.h / 2) as usize)
+            .ok_or(Error::Bad("encoder chroma readback size overflow"))?)
+            .map_err(|_| Error::Bad("encoder chroma readback is too large"))?;
+        let pitches = [
+            u32::try_from(y_pitch).map_err(|_| Error::Bad("encoder luma row pitch exceeds u32"))?,
+            u32::try_from(uv_pitch).map_err(|_| Error::Bad("encoder chroma row pitch exceeds u32"))?,
+        ];
+        let staging = (0..SLOTS).map(|_| [
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("reusable encoder luma readback"),
+                size: y_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("reusable encoder chroma readback"),
+                size: uv_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+        ]).collect();
         let tex = (0..SLOTS).map(|_| [
             gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Windows encoder luma"),
@@ -67,6 +102,7 @@ impl Input {
             tex, deep: cfg.deep, w: cfg.w, h: cfg.h,
             filled: Mutex::new(0), done: Mutex::new(0), freed: Condvar::new(),
             key: AtomicBool::new(false), copy: Copy::new(&gpu.device),
+            staging, pitches,
         }))
     }
 
@@ -143,30 +179,11 @@ impl Input {
             .ok_or(Error::Bad("encoder luma row size overflow"))?;
         let uv_row = (self.w as usize / 2).checked_mul(uv_bpp)
             .ok_or(Error::Bad("encoder chroma row size overflow"))?;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
-        let padded = |row: usize| row.checked_add(align - 1)
-            .map(|n| n / align * align)
-            .ok_or(Error::Bad("encoder readback row pitch overflow"));
-        let y_pitch = padded(y_row)?;
-        let uv_pitch = padded(uv_row)?;
-        let y_size = y_pitch.checked_mul(self.h as usize)
-            .ok_or(Error::Bad("encoder luma readback size overflow"))?;
-        let uv_size = uv_pitch.checked_mul((self.h / 2) as usize)
-            .ok_or(Error::Bad("encoder chroma readback size overflow"))?;
-        let y_size_u64 = u64::try_from(y_size).map_err(|_| Error::Bad("encoder luma readback is too large"))?;
-        let uv_size_u64 = u64::try_from(uv_size).map_err(|_| Error::Bad("encoder chroma readback is too large"))?;
-        let y_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("encoder luma readback"),
-            size: y_size_u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let uv_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("encoder chroma readback"),
-            size: uv_size_u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let y_pitch = self.pitches[0] as usize;
+        let uv_pitch = self.pitches[1] as usize;
+        let slot = (frame % SLOTS as u64) as usize;
+        let y_buffer = &self.staging[slot][0];
+        let uv_buffer = &self.staging[slot][1];
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("encoder NV12/P010 readback"),
         });
@@ -176,7 +193,7 @@ impl Input {
                 buffer: &y_buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(u32::try_from(y_pitch).map_err(|_| Error::Bad("encoder luma row pitch exceeds u32"))?),
+                    bytes_per_row: Some(self.pitches[0]),
                     rows_per_image: Some(self.h),
                 },
             },
@@ -188,7 +205,7 @@ impl Input {
                 buffer: &uv_buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(u32::try_from(uv_pitch).map_err(|_| Error::Bad("encoder chroma row pitch exceeds u32"))?),
+                    bytes_per_row: Some(self.pitches[1]),
                     rows_per_image: Some(self.h / 2),
                 },
             },
