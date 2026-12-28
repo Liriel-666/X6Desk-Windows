@@ -833,8 +833,19 @@ pub(crate) fn activate_video_decoder_for_adapter(
         Ok::<_, String>((session, output_info))
     })();
     match hardware {
-        Ok((session, output_info)) => Ok((session, output_info, output_subtype)),
+        Ok((session, output_info)) => {
+            eprintln!(
+                "x5desk: Media Foundation decoder: hardware MFT selected on {} for {} {}x{}{}",
+                info.name, if codec == crate::pic::Codec::H265 { "HEVC" } else { "H.264" },
+                width, height, if deep { " P010" } else { " NV12" }
+            );
+            Ok((session, output_info, output_subtype))
+        }
         Err(hardware_error) => {
+            eprintln!(
+                "x5desk: Media Foundation decoder: hardware path unavailable on {} ({hardware_error}); trying software MFT",
+                info.name
+            );
             let session = activate_software_transform(
                 MFT_CATEGORY_VIDEO_DECODER, input, None,
             ).map_err(|software_error| format!(

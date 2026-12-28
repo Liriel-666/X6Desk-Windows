@@ -15,7 +15,7 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const OUT: usize = MIN_OUT;
@@ -398,6 +398,7 @@ impl Decoder {
         duration: u32,
         timescale: u32,
     ) -> Result<u64> {
+        let started = Instant::now();
         let timestamp_100ns = ticks_to_100ns(pts, timescale)?;
         let duration_100ns = ticks_to_100ns(i64::from(duration), timescale)?;
         if duration_100ns <= 0 {
@@ -430,6 +431,14 @@ impl Decoder {
         if let Err(error) = self.flush_pending_outputs(gpu) {
             if matches!(&error, Error::Full) { self.pending_frame = Some(frame); }
             return Err(error);
+        }
+        self.took += started.elapsed();
+        if frame > 0 && frame % 120 == 119 {
+            eprintln!(
+                "x5desk: Media Foundation decode: {} frames submitted, {:.1} ms/frame average (including output copy/upload)",
+                frame + 1,
+                self.took.as_secs_f64() * 1000.0 / (frame + 1) as f64
+            );
         }
         self.frame = self.frame.checked_add(1).ok_or(Error::Bad("decoded frame index overflow"))?;
         Ok(frame)
