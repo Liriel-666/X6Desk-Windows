@@ -9,8 +9,9 @@ use crate::{
     pic::Codec,
     stream::{Cfg, Packet, Rate},
 };
-use std::sync::{
-    Arc, Condvar, Mutex,
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering::Relaxed},
 };
 
@@ -444,50 +445,123 @@ fn validate_config(cfg: &Cfg) -> Result<()> {
     Ok(())
 }
 
-/// A Windows encoder shell. It owns the same producer-facing surfaces as the
-/// other backends; packet generation is withheld until the MF transform worker
-/// is connected, rather than returning invalid H.264/HEVC output.
+/// Windows Media Foundation encoder connected to the export-facing API.
 pub struct Encoder {
     pub input: Arc<Input>,
+    /// Codec parameter sets collected from the first encoder access unit.
     pub params: Vec<Vec<u8>>,
     pub levels: u32,
     pub frame: u64,
     cfg: Cfg,
+    worker: super::worker::EncoderWorker,
+    packets: VecDeque<Packet>,
+    next_packet: u64,
 }
 
 impl Encoder {
-    pub fn new(_gpu: &Gpu, cfg: &Cfg) -> Result<Encoder> {
+    pub fn new(gpu: &Gpu, cfg: &Cfg) -> Result<Encoder> {
         validate_config(cfg)?;
-        // Probe platform transform presence. The MFT worker must be created
-        // and drained on a dedicated COM MTA thread; this shell intentionally
-        // refuses to create a nonfunctional Encoder.
-        let support = super::mf::hardware_codecs()
-            .map_err(|e| Error::Gpu(format!("Media Foundation encoder discovery: {e}")))?;
-        let present = match (cfg.codec, cfg.deep) {
-            (Codec::H264, false) => support.h264_encode,
-            (Codec::H264, true) => false,
-            (Codec::H265, false) => support.h265_encode,
-            (Codec::H265, true) => support.h265_p010_encode,
+        let bitrate = match cfg.rate {
+            Rate::Cbr(rate) | Rate::Vbr(rate, _) => rate,
+            Rate::Qp(_) => {
+                let pixels = u64::from(cfg.w) * u64::from(cfg.h);
+                (pixels.saturating_mul(u64::from(cfg.fps[0])).saturating_mul(3)
+                    / u64::from(cfg.fps[1]).max(1)).clamp(2_000_000, 80_000_000)
+            }
         };
-        let codec = match (cfg.codec, cfg.deep) {
-            (Codec::H264, _) => "H.264",
-            (Codec::H265, false) => "H.265 Main",
-            (Codec::H265, true) => "H.265/P010",
-        };
-        if !present {
-            return Err(Error::Gpu(format!("no Windows hardware {codec} encoder transform is registered")));
+        let bitrate = u32::try_from(bitrate)
+            .map_err(|_| Error::Bad("Media Foundation bitrate exceeds 32-bit range"))?;
+        let worker = super::worker::EncoderWorker::new(
+            gpu.adapter.get_info(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate,
+        ).map_err(|e| Error::Gpu(format!("Media Foundation encoder: {e}")))?;
+        let input = Input::new(gpu, cfg)?;
+        eprintln!(
+            "x5desk: Windows Media Foundation {} encoder ready on {} ({}x{})",
+            if cfg.codec == Codec::H265 { "HEVC" } else { "H.264" },
+            gpu.adapter.get_info().name, cfg.w, cfg.h
+        );
+        Ok(Encoder {
+            input, params: Vec::new(), levels: 1, frame: 0, cfg: *cfg,
+            worker, packets: VecDeque::new(), next_packet: 0,
+        })
+    }
+
+    pub fn encode(&mut self, gpu: &Gpu, pts: i64) -> Result<u64> {
+        let frame = self.frame;
+        if frame >= self.input.filled() {
+            return Err(Error::Bad("encode of a frame not released"));
         }
-        Err(Error::Gpu(format!(
-            "Windows Media Foundation {codec} encoder is detected, but its frame-submission and packet-drain worker is not connected yet"
-        )))
+        let bytes = self.input.readback(gpu, frame)?;
+        self.input.mark_done(frame);
+        let scale = 10_000_000i128 * i128::from(self.cfg.fps[1]);
+        let timestamp = i64::try_from(i128::from(pts) * scale / i128::from(self.cfg.fps[0]))
+            .map_err(|_| Error::Bad("encoder timestamp overflow"))?;
+        let duration = i64::try_from(scale / i128::from(self.cfg.fps[0]))
+            .map_err(|_| Error::Bad("encoder frame duration overflow"))?;
+        let samples = self.worker.submit(bytes, timestamp, duration)
+            .map_err(|e| Error::Gpu(format!("Media Foundation frame submission: {e}")))?;
+        for sample in samples {
+            let mut ranges = Vec::new();
+            split_annex_b(&sample.data, &mut ranges);
+            if ranges.is_empty() {
+                return Err(Error::Gpu("Media Foundation encoder returned data without Annex-B NAL units".into()));
+            }
+            let mut packet = Packet::default();
+            let mut key = false;
+            for range in ranges {
+                let nal = &sample.data[range];
+                let Some(&first) = nal.first() else { continue };
+                let kind = match self.cfg.codec {
+                    Codec::H264 => first & 0x1f,
+                    Codec::H265 => (first >> 1) & 0x3f,
+                };
+                let parameter_set = match self.cfg.codec {
+                    Codec::H264 => matches!(kind, 7 | 8),
+                    Codec::H265 => matches!(kind, 32 | 33 | 34),
+                };
+                if parameter_set {
+                    if !self.params.iter().any(|existing| existing == nal) {
+                        self.params.push(nal.to_vec());
+                    }
+                    continue;
+                }
+                packet.data.extend_from_slice(&[0, 0, 0, 1]);
+                let start = packet.data.len();
+                packet.data.extend_from_slice(nal);
+                packet.nals.push(start..packet.data.len());
+                key |= match self.cfg.codec {
+                    Codec::H264 => kind == 5,
+                    Codec::H265 => (16..=21).contains(&kind),
+                };
+            }
+            if packet.nals.is_empty() {
+                continue;
+            }
+            if self.params.is_empty() {
+                return Err(Error::Gpu("Media Foundation encoder did not provide the codec parameter sets required for MP4".into()));
+            }
+            let frame_pts = i64::try_from(
+                i128::from(sample.timestamp_100ns) * i128::from(self.cfg.fps[0])
+                    / (10_000_000i128 * i128::from(self.cfg.fps[1])),
+            ).map_err(|_| Error::Bad("encoded timestamp overflow"))?;
+            if frame_pts < 0 {
+                return Err(Error::Gpu("Media Foundation encoder returned a negative presentation timestamp".into()));
+            }
+            packet.frame = frame_pts as u64;
+            packet.pts = frame_pts;
+            packet.dts = frame_pts;
+            packet.key = key;
+            self.packets.push_back(packet);
+        }
+        self.frame += 1;
+        Ok(frame)
     }
 
-    pub fn encode(&mut self, _gpu: &Gpu, _pts: i64) -> Result<u64> {
-        Err(Error::Gpu("Windows Media Foundation encoder worker is not connected".into()))
-    }
-
-    pub fn packet(&mut self, _packet: &mut Packet, _timeout_ns: u64) -> Result<bool> {
-        Ok(false)
+    pub fn packet(&mut self, packet: &mut Packet, _timeout_ns: u64) -> Result<bool> {
+        let Some(next) = self.packets.pop_front() else { return Ok(false) };
+        *packet = next;
+        self.next_packet += 1;
+        Ok(true)
     }
 
     pub fn invalidate(&self) {}
