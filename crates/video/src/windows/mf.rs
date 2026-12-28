@@ -1089,7 +1089,9 @@ pub(crate) fn activate_video_decoder_for_adapter(
     // a 4K NV12 decoder surface. Avoid this hardware path for 4K+ on AMD and use
     // a local MFT without a D3D11 manager, so output stays in system memory.
     // Retrying Lock2DSize on the removed device cannot recover the decoder.
-    let hardware = if info.vendor == 0x1002 && width >= 3840 && height >= 2160 {
+    let is_amd_vega = info.vendor == 0x1002
+        && info.name.to_ascii_lowercase().contains("vega");
+    let hardware = if is_amd_vega && width >= 3840 && height >= 2160 {
         Err("AMD 4K hardware decode disabled: known D3D11 decoder device-loss workaround".to_string())
     } else {
         (|| {
