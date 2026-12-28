@@ -144,6 +144,19 @@ impl D3D11Manager {
         self.manager.as_raw() as usize
     }
 
+    /// Query the exact D3D11 device used by this MF session after a GPU-surface
+    /// operation fails. DXGI_ERROR_DEVICE_REMOVED alone does not identify why
+    /// the device was lost; GetDeviceRemovedReason can provide the driver reason.
+    pub(crate) fn device_removed_reason(&self) -> String {
+        match unsafe { self._device.GetDeviceRemovedReason() } {
+            Ok(()) => "S_OK (device reports no removal reason)".to_string(),
+            Err(error) => format!(
+                "HRESULT 0x{:08X} ({error})",
+                error.code().0 as u32
+            ),
+        }
+    }
+
     /// Bind this manager only when the transform explicitly advertises
     /// MF_SA_D3D11_AWARE. Windows requires the message before media types are
     /// negotiated; non-D3D-aware transforms must not receive it.
@@ -663,9 +676,21 @@ impl AdapterMftSession {
         }
         let buffer = unsafe { sample.GetBufferByIndex(0) }
             .map_err(|e| format!("decoded sample buffer lookup failed: {e}"))?;
-        let data = copy_nv12_p010_from_2d_buffer(
+        let data = match copy_nv12_p010_from_2d_buffer(
             &buffer, width, height, bytes_per_sample,
-        )?;
+        ) {
+            Ok(data) => data,
+            Err(error) if error.contains("IMF2DBuffer2::Lock2DSize failed") => {
+                let device_reason = self._device_manager.as_ref()
+                    .map(D3D11Manager::device_removed_reason)
+                    .unwrap_or_else(|| "no D3D11 device manager is attached to this MFT".to_string());
+                return Err(format!(
+                    "{error}; D3D11 GetDeviceRemovedReason: {device_reason};                      output={}x{}, bytes_per_sample={}, stream_id={stream_id}, d3d11_aware={}",
+                    width, height, bytes_per_sample, self.d3d11_aware
+                ));
+            }
+            Err(error) => return Err(error),
+        };
         Ok(MfOutputStatus::Sample(MfOutputSample { timestamp_100ns, data }))
     }
 
