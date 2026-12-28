@@ -1014,7 +1014,7 @@ pub(crate) fn activate_video_encoder_for_adapter(
         }
         Err(hardware_error) => {
             eprintln!(
-                "x5desk: Media Foundation hardware encoder unavailable on {}: {}; trying software MFT",
+                "x5desk: Media Foundation hardware encoder unavailable on {}: {}; trying a local MFT with D3D11 GPU binding",
                 info.name, hardware_error
             );
             let software = (|| {
@@ -1084,7 +1084,7 @@ pub(crate) fn activate_video_decoder_for_adapter(
                 "x5desk: Media Foundation decoder: hardware path unavailable on {} ({hardware_error}); trying software MFT",
                 info.name
             );
-            let session = activate_software_transform(
+            let session = activate_local_transform(
                 info, MFT_CATEGORY_VIDEO_DECODER, input, None,
             ).map_err(|software_error| format!(
                 "hardware decoder unavailable ({hardware_error}); fallback decoder unavailable ({software_error})"
@@ -1116,7 +1116,7 @@ pub(crate) fn activate_video_decoder_for_adapter(
 /// device manager whenever the transform advertises D3D11 awareness. Windows'
 /// inbox H.264/HEVC decoder MFTs can use the GPU this way even when they are
 /// not registered with MFT_ENUM_FLAG_HARDWARE.
-fn activate_software_transform(
+fn activate_local_transform(
     info: &wgpu::AdapterInfo,
     category: windows::core::GUID,
     input: MFT_REGISTER_TYPE_INFO,
@@ -1140,11 +1140,11 @@ fn activate_software_transform(
     };
     if let Err(error) = result {
         free_activations(activations, count);
-        return Err(format!("software MFTEnumEx failed: {error}"));
+        return Err(format!("local MFTEnumEx failed: {error}"));
     }
     if activations.is_null() || count == 0 {
         free_activations(activations, count);
-        return Err("no matching software/local Media Foundation transform is registered".into());
+        return Err("no matching local Media Foundation transform is registered".into());
     }
     let mut failures = Vec::new();
     for index in 0..count as usize {
@@ -1177,7 +1177,7 @@ fn activate_software_transform(
     }
     free_activations(activations, count);
     Err(format!(
-        "could not activate a software Media Foundation transform: {}",
+        "could not activate a local Media Foundation transform: {}",
         if failures.is_empty() { "no activation object was returned".to_string() } else { failures.join("; ") }
     ))
 }
