@@ -685,7 +685,7 @@ impl AdapterMftSession {
                     .map(D3D11Manager::device_removed_reason)
                     .unwrap_or_else(|| "no D3D11 device manager is attached to this MFT".to_string());
                 return Err(format!(
-                    "{error}; D3D11 GetDeviceRemovedReason: {device_reason};                      output={}x{}, bytes_per_sample={}, stream_id={stream_id}, d3d11_aware={}",
+                    "{error}; D3D11 GetDeviceRemovedReason: {device_reason}; output={}x{}, bytes_per_sample={}, stream_id={stream_id}, d3d11_aware={}",
                     width, height, bytes_per_sample, self.d3d11_aware
                 ));
             }
