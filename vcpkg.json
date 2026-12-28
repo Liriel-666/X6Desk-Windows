@@ -13,5 +13,13 @@
         "ffmpeg"
       ]
     }
+  ],
+  "builtin-baseline": "d4482280f57e6bd76281d62d2ae5ead9f0597e7b",
+  "overrides": [
+    {
+      "name": "ffmpeg",
+      "version": "9.0.2",
+      "port-version": 7
+    }
   ]
 }
