@@ -931,3 +931,869 @@
 
 < Hide
 > Ausblenden
+# Kamera: Status, Speicher und Übertragung
+< {r} running · downloads, exports and agents' jobs
+> {r} aktiv · Downloads, Exporte und Agentenaufträge
+
+< {w} waiting · downloads, exports and agents' jobs
+> {w} wartend · Downloads, Exporte und Agentenaufträge
+
+< {r} running · {w} waiting · downloads, exports and agents' jobs
+> {r} aktiv · {w} wartend · Downloads, Exporte und Agentenaufträge
+
+< {free} free of {size}
+> {free} von {size} frei
+
+< {size} free
+> {size} frei
+
+< Its free space is unknown
+> Freier Speicherplatz unbekannt
+
+< {s} s from this computer
+> {s} s Abweichung zu diesem Computer
+
+< {free} free of {total}
+> {free} von {total} frei
+
+< {model} · firmware {firmware}
+> {model} · Firmware {firmware}
+
+< Connecting… no answer for {s} s (gives up at 30 s)
+> Verbindung läuft … keine Antwort seit {s} s (Abbruch nach 30 s)
+
+< Camera in U-disk mode: the Library shows its card; {app}
+> Kamera im USB-Laufwerksmodus: Die Mediathek zeigt ihre Karte; {app}
+
+< Camera in U-disk mode: pick its card in the Library; {app}
+> Kamera im USB-Laufwerksmodus: Wähle ihre Karte in der Mediathek; {app}
+
+< Camera in U-disk mode (or starting): its card shows in the Library once mounted; {app}
+> Kamera im USB-Laufwerksmodus (oder beim Start): Ihre Karte erscheint nach dem Einbinden in der Mediathek; {app}
+
+< clock {skew}
+> Uhrzeitabweichung {skew}
+
+< no answer for {s} s (gives up at 30 s)
+> Keine Antwort seit {s} s (Abbruch nach 30 s)
+
+< on USB in app mode · {auto}
+> Per USB im App-Modus · {auto}
+
+< not on USB · {auto}
+> Nicht per USB verbunden · {auto}
+
+< {l} % · charging
+> {l} % · wird geladen
+
+< {l} %
+> {l} %
+
+< SD card: {state}
+> SD-Karte: {state}
+
+< {n} photos left
+> Noch Platz für {n} Fotos
+
+< {t} h of video left
+> Noch Platz für {t} Stunden Video
+
+< Hot · {c} °C
+> Heiß · {c} °C
+
+< {from} · {files} → {folder}
+> {from} · {files} → {folder}
+
+< {name} folder
+> Ordner {name}
+
+< {done} of {total}
+> {done} von {total}
+
+< {rate} MB/s · about {eta} left
+> {rate} MB/s · noch etwa {eta}
+
+< after {b}
+> nach {b}
+
+< Failed at {done} of {total}
+> Bei {done} von {total} fehlgeschlagen
+
+< Stopped at {done} of {total}
+> Bei {done} von {total} angehalten
+
+< {not} of them are not downloaded.
+> Davon sind {not} noch nicht heruntergeladen.
+
+< Set the camera clock to this computer's: {s}, {tz} (UTC{off})?
+> Kamerauhr auf die Zeit dieses Computers setzen: {s}, {tz} (UTC{off})?
+
+< in sync with this computer
+> Mit diesem Computer synchronisiert
+
+< choose Android App on its USB menu for the full features (settings, capture, live preview)
+> Wähle im USB-Menü der Kamera „Android App“ für alle Funktionen (Einstellungen, Aufnahme, Live-Vorschau).
+
+< Insta360 X6 on USB in app mode: this window does not connect to an X6 yet; use --x6-status to read its status
+> Insta360 X6 per USB im App-Modus: Dieses Fenster verbindet sich noch nicht mit einer X6; verwende --x6-status, um ihren Status auszulesen.
+
+< Insta360 camera in another USB mode: choose Android App on its USB menu
+> Insta360-Kamera in einem anderen USB-Modus: Wähle im USB-Menü „Android App“.
+
+< No camera: the Library shows a card; connect the X5 by USB in app mode
+> Keine Kamera: Die Mediathek zeigt eine Speicherkarte; verbinde die X5 per USB im App-Modus.
+
+< No camera: connect the X5 by USB in app mode
+> Keine Kamera: Verbinde die X5 per USB im App-Modus.
+
+< clock set to this computer's
+> Uhrzeit auf diesen Computer eingestellt
+
+< asking the camera…
+> Kamera wird abgefragt …
+
+< on USB in U-disk mode
+> Per USB im Laufwerksmodus
+
+< on USB in another mode
+> Per USB in einem anderen Modus
+
+< X6 on USB in app mode · status available
+> X6 per USB im App-Modus · Status verfügbar
+
+< The X5 is on USB in app mode: connect for its live preview, modes and settings.
+> Die X5 ist per USB im App-Modus verbunden: Verbinde sie für Live-Vorschau, Modi und Einstellungen.
+
+< unknown
+> Unbekannt
+
+< not reported by the camera
+> Von der Kamera nicht gemeldet
+
+< Set the camera clock and time zone to this computer's
+> Kamerauhr und Zeitzone auf diesen Computer einstellen
+
+< next
+> Weiter
+
+< resumes where it stopped
+> Setzt an der unterbrochenen Stelle fort
+
+# Aufnahme und Webcam
+< No picture from the camera for {s} s: this is its last one
+> Seit {s} s kein neues Kamerabild: Dies ist das letzte Bild.
+
+< {w} × {h} · {fps} fps
+> {w} × {h} · {fps} Bilder/s
+
+< replaying {file}
+> {file} wird wiedergegeben
+
+< Replaying {file}.
+> {file} wird wiedergegeben.
+
+< {n}, from the camera
+> {n}, von der Kamera
+
+< version {v}, {b}
+> Version {v}, {b}
+
+< /CONF has no mode {m}
+> /CONF enthält keinen Modus {m}
+
+< More settings of this mode ({n})
+> Weitere Einstellungen dieses Modus ({n})
+
+< More modes ({n})
+> Weitere Modi ({n})
+
+< · {n} photos fit
+> · Platz für {n} Fotos
+
+< · {left} fit at this resolution
+> · Bei dieser Auflösung passen noch {left}
+
+< Photo in {s} s · Space bar
+> Foto in {s} s · Leertaste
+
+< Space bar{fit}
+> Leertaste{fit}
+
+< Stop {what}
+> {what} stoppen
+
+< {t} · Space bar
+> {t} · Leertaste
+
+< Start {what}
+> {what} starten
+
+< Waiting for the camera's calibration…
+> Warte auf die Kamerakalibrierung …
+
+< Waiting for the camera's picture…
+> Warte auf ein Kamerabild …
+
+< Waiting for the Webcam Mode's picture…
+> Warte auf das Bild im Webcam-Modus …
+
+< Webcam Mode
+> Webcam-Modus
+
+< idle
+> Inaktiv
+
+< no block for this lens setting
+> Kein Block für diese Objektiveinstellung
+
+< Untested: the switch to this mode has not run on an X5 yet; its request is unit-tested
+> Ungetestet: Der Wechsel in diesen Modus wurde mit einer X5 noch nicht ausgeführt; die Anforderung ist durch Unit-Tests geprüft.
+
+< untested
+> Ungetestet
+
+< Dewarp
+> Entzerrung
+
+< Streamed by this app
+> Von dieser App gestreamt
+
+< Stream, on the rail, sends it
+> Livestream sendet es über die Seitenleiste
+
+# Editor: Schnitt, Keyframes und Geschwindigkeit
+< {file}: no full-resolution file
+> {file}: Keine Datei in voller Auflösung
+
+< {w}: the clip changed while it was tracked
+> {w}: Der Clip wurde während des Trackings geändert
+
+< {w}: too short a track for keys
+> {w}: Die Tracking-Spur ist für Keyframes zu kurz
+
+< {file}: auto edit needs the main file
+> {file}: Der automatische Schnitt benötigt die Originaldatei
+
+< These views are for {mode} stabilization, the timeline has another: set it in Reframe first
+> Diese Ansichten verwenden die Stabilisierung {mode}; die Zeitleiste nutzt eine andere. Stelle sie zuerst unter „Neu кадrieren“ ein.
+
+< {file}: stabilization: {e}
+> {file}: Stabilisierung: {e}
+
+< RAFT stitch: {e}
+> RAFT-Stitching: {e}
+
+< {at} · {fps} fps
+> {at} · {fps} Bilder/s
+
+< {file}
+> {file}
+
+< Freeze {n} s · {tag}
+> {n} s Standbild · {tag}
+
+< {v}× at source {at}
+> {v}× bei Quellposition {at}
+
+< gain {g} at source {at}
+> Verstärkung {g} bei Quellposition {at}
+
+< · gain {g}
+> · Verstärkung {g}
+
+< Clip {k} of {total}
+> Clip {k} von {total}
+
+< {n} s
+> {n} s
+
+< , on key {k}
+> , auf Keyframe {k}
+
+< , after key {n}
+> , nach Keyframe {n}
+
+< , between keys {i} and {j}
+> , zwischen Keyframes {i} und {j}
+
+< Playhead at {at}{place}
+> Abspielkopf bei {at}{place}
+
+< {lens} · yaw {y}°
+> {lens} · Gierwinkel {y}°
+
+< no clip
+> Kein Clip
+
+< no frame
+> Kein Bild
+
+< no main file
+> Keine Originaldatei
+
+< Auto framing keys a perspective or Panini view (not the 360 frame)
+> Die automatische Bildführung setzt Keyframes für Perspektiv- oder Panini-Ansichten, nicht für das 360°-Gesamtbild.
+
+< Auto framing: no clip at the playhead
+> Automatische Bildführung: Kein Clip am Abspielkopf
+
+< Auto framing frames clips that play forwards
+> Die automatische Bildführung funktioniert mit vorwärts abgespielten Clips.
+
+< no file
+> Keine Datei
+
+< Reversed clips do not export yet.
+> Rückwärts abgespielte Clips können noch nicht exportiert werden.
+
+< These views are for another stabilization than the timeline's
+> Diese Ansichten verwenden eine andere Stabilisierung als die Zeitleiste.
+
+< no IMU record to stabilize with
+> Keine IMU-Aufzeichnung zur Stabilisierung vorhanden
+
+< X5 video
+> X5-Video
+
+< x5desk project
+> x5desk-Projekt
+
+< PNG
+> PNG
+
+< Cube LUT
+> Cube-LUT
+
+< for 
+> für 
+
+< · reframed
+> · neu kadriert
+
+< · ducked
+> · abgesenkt
+
+< Its speed throughout (a ramp: keys below)
+> Geschwindigkeit über den gesamten Clip (Rampe: Keyframes unten)
+
+< Up to twice the speed over the clip's middle half, and back
+> In der mittleren Hälfte des Clips bis zur doppelten Geschwindigkeit und wieder zurück
+
+< A speed key at the playhead: keys sit on source time; the speed runs straight between them
+> Geschwindigkeits-Keyframe am Abspielkopf: Keyframes liegen auf der Quellzeit; dazwischen verläuft die Geschwindigkeit linear.
+
+< The playhead is not inside this clip.
+> Der Abspielkopf befindet sich nicht innerhalb dieses Clips.
+
+< Hold the frame at the playhead (how long: right-click Freeze on the timeline)
+> Bild am Abspielkopf halten (Dauer: Rechtsklick auf „Standbild“ in der Zeitleiste)
+
+< Remove the speed keys
+> Geschwindigkeits-Keyframes entfernen
+
+< A copy right after it
+> Eine Kopie direkt dahinter
+
+< Del
+> Entf
+
+< The timeline's keys
+> Keyframes der Zeitleiste
+
+< , no keys yet
+> , noch keine Keyframes
+
+< , before key 1
+> , vor Keyframe 1
+
+< K: the viewer's view as a key
+> K: Ansicht des Viewers als Keyframe speichern
+
+< Delete this key
+> Diesen Keyframe löschen
+
+< The playhead to this key
+> Abspielkopf auf diesen Keyframe setzen
+
+< The easing into the picked key, and new keys'
+> Übergang zum ausgewählten Keyframe und zu neuen Keyframes
+
+< Tracking needs a straight view: Narrow, or Linear with Dewarp
+> Tracking benötigt eine unverzerrte Ansicht: „Narrow“ oder „Linear“ mit Entzerrung.
+
+< Auto framing keys a straight or Wide view, not the 360 frame
+> Die automatische Bildführung setzt Keyframes für eine unverzerrte oder Weitwinkelansicht, nicht für das 360°-Gesamtbild.
+
+< The whole frame flat as the view, 360° across and 180° high
+> Das gesamte Bild flach als Ansicht: 360° breit und 180° hoch
+
+< 1 stereographic (tiny planet), 0 rectilinear: between them Wide and Linear without Dewarp
+> 1 stereografisch (Tiny Planet), 0 geradlinig: dazwischen Wide und Linear ohne Entzerrung
+
+< How far Wide with Dewarp keeps verticals straight
+> Wie weit Wide mit Entzerrung senkrechte Linien gerade hält
+
+< Orbit's turns
+> Drehungen der Umlaufbahn
+
+< Turns about the vertical
+> Drehungen um die Vertikale
+
+< A fast pan 90° to the right
+> Eine schnelle Schwenkung um 90° nach rechts
+
+< Stabilization from the camera's gyro, for every clip
+> Stabilisierung anhand des Kameragyros für jeden Clip
+
+< σ of the smoothed camera path (0: follow the camera; a lock still levels)
+> σ der geglätteten Kamerabewegung (0: Kamera folgen; eine Sperre nivelliert weiterhin)
+
+< None
+> Keine
+
+< A 1D or 3D LUT (Adobe / Resolve .cube) as this clip's look
+> Eine 1D- oder 3D-LUT (Adobe / Resolve .cube) als Look dieses Clips
+
+< All back to none
+> Alles auf „Keine“ zurücksetzen
+
+< A volume point at the playhead, at the volume there: drag it on the timeline
+> Lautstärkepunkt am Abspielkopf mit der dortigen Lautstärke: Auf der Zeitleiste ziehen
+
+< From silence over half a second
+> Aus Stille innerhalb einer halben Sekunde einblenden
+
+< To silence over half a second
+> Innerhalb einer halben Sekunde auf Stille ausblenden
+
+< No points: the volume above throughout
+> Keine Punkte: Die obige Lautstärke gilt durchgehend
+
+< Where in the music the edit starts: drag, or click to type seconds
+> Startposition des Musikausschnitts: ziehen oder anklicken und Sekunden eingeben
+
+< MP3, FLAC, WAV, Ogg Vorbis, M4A
+> MP3, FLAC, WAV, Ogg Vorbis, M4A
+
+< MP3, FLAC, WAV, Ogg Vorbis, M4A, ducked under the clips
+> MP3, FLAC, WAV, Ogg Vorbis, M4A, unter den Clips automatisch abgesenkt
+
+< A PNG, as a sticker or watermark
+> Eine PNG-Datei als Sticker oder Wasserzeichen
+
+< A disc over the tripod at the bottom of the sphere
+> Eine Scheibe über dem Stativ am unteren Ende der Kugel
+
+< A PNG over the tripod
+> Eine PNG-Datei über dem Stativ
+
+< px
+> px
+
+# Export und Datenschutz
+< {file}: no full-resolution file to export
+> {file}: Keine Datei in voller Auflösung zum Exportieren
+
+< {file}: no video track
+> {file}: Keine Videospur
+
+< {file}: empty video track
+> {file}: Leere Videospur
+
+< H.264 encodes up to {max} px: H.265 for {w} × {h}
+> H.264 kodiert bis zu {max} px: Für {w} × {h} H.265 verwenden
+
+< Video encodes up to {max} px wide
+> Video wird mit einer Breite von bis zu {max} px kodiert
+
+< {file}: the background still is not there
+> {file}: Das Hintergrund-Standbild ist nicht vorhanden
+
+< frame at {t} s, {kind}
+> Bild bei {t} s, {kind}
+
+< {kind} {w} × {h}
+> {kind} {w} × {h}
+
+< {what}, framed automatically
+> {what}, automatisch kadriert
+
+< {what}, following the tracked subject
+> {what}, dem verfolgten Motiv folgend
+
+< {name} (timeline, {n} clips, {dur} s): {what}
+> {name} (Zeitleiste, {n} Clips, {dur} s): {what}
+
+< the subject missing on {n} of {all} frames: background only there
+> Motiv fehlt in {n} von {all} Bildern: Dort ist nur der Hintergrund sichtbar
+
+< {ff} face
+> {ff} Gesicht
+
+< {fp} plate
+> {fp} Kennzeichen
+
+< {ff} face and {fp} plate
+> {ff} Gesicht und {fp} Kennzeichen
+
+< {tf} and {tp}
+> {tf} und {tp}
+
+< {d} detections on {n} frames, {tk} tracks, blurred on {on} of {all} frames
+> {d} Erkennungen in {n} Bildern, {tk} Spuren, unkenntlich gemacht in {on} von {all} Bildern
+
+< {nf} faces blurred
+> {nf} Gesichter unkenntlich gemacht
+
+< {np} plates blurred
+> {np} Kennzeichen unkenntlich gemacht
+
+< {nf} faces and {np} plates blurred
+> {nf} Gesichter und {np} Kennzeichen unkenntlich gemacht
+
+< {file}: the background still is not there ({e})
+> {file}: Das Hintergrund-Standbild fehlt ({e})
+
+< privacy blur: {e}
+> Datenschutz-Unschärfe: {e}
+
+< the export thread is gone
+> Export-Thread nicht mehr verfügbar
+
+< the effect ran already
+> Der Effekt wurde bereits ausgeführt
+
+< privacy blur: recordings in a file per lens are not supported yet
+> Datenschutz-Unschärfe: Aufnahmen mit einer Datei pro Objektiv werden noch nicht unterstützt
+
+# Livestream, OBS und Audio
+< encoder: {x}
+> Encoder: {x}
+
+< {n} fps
+> {n} Bilder/s
+
+< Our OBS plugin (x5desk-obs.so) shows it: the 360° picture or the view, through {path}
+> Unser OBS-Plugin (x5desk-obs.so) zeigt das 360°-Bild oder die Ansicht über {path} an.
+
+< Add "{name}" in OBS; frames stay on the GPU
+> Füge „{name}“ in OBS hinzu; die Bilder bleiben auf der GPU.
+
+< {r} %
+> {r} %
+
+< Video calls see "{name}" as a webcam
+> Videoanrufe erkennen „{name}“ als Webcam.
+
+< node {n}
+> Knoten {n}
+
+< streaming {fmt} {w} × {h}{m} · sent {sent}
+> Streaming {fmt} {w} × {h}{m} · gesendet {sent}
+
+< {node} · {fps} fps · {mode}
+> {node} · {fps} Bilder/s · {mode}
+
+< {w} × {h} 360° · {fps} fps
+> {w} × {h} 360° · {fps} Bilder/s
+
+< {up} · {kbps} kbit/s
+> {up} · {kbps} kbit/s
+
+< an app takes {w} × {h}
+> Eine Anwendung verwendet {w} × {h}
+
+< Live for {t} · no output running
+> Live seit {t} · keine Ausgabe aktiv
+
+< Live for {t} · {what}
+> Live seit {t} · {what}
+
+< {file}, as the Viewer frames it
+> {file}, wie vom Viewer kadriert
+
+< {w} × {h} · {fps} fps from the X5
+> {w} × {h} · {fps} Bilder/s von der X5
+
+< Click someone on the preview ({n} people and animals found)
+> Klicke eine Person in der Vorschau an ({n} Personen und Tiere gefunden)
+
+< Background failed: {e}
+> Hintergrundverarbeitung fehlgeschlagen: {e}
+
+< Audio: the video's sound, {r} Hz.
+> Audio: Videoton, {r} Hz.
+
+< Audio: the X5's microphone, {r} Hz.
+> Audio: Mikrofon der X5, {r} Hz.
+
+< Audio: silent. {why}.
+> Audio: Stille. {why}.
+
+< The stream's is {b} Hz: silence there until it restarts.
+> Der Stream verwendet {b} Hz: Bis zum Neustart bleibt er dort stumm.
+
+< Live · {what}
+> Live · {what}
+
+< Reconnecting · try {n}
+> Verbindung wird erneut hergestellt · Versuch {n}
+
+< OBS socket: {e}
+> OBS-Socket: {e}
+
+< PipeWire: {e}
+> PipeWire: {e}
+
+< H.264 encoder: {e}
+> H.264-Encoder: {e}
+
+< AAC encoder: {e}
+> AAC-Encoder: {e}
+
+< RTMP: {e}
+> RTMP: {e}
+
+< PipeWire frame: {e}
+> PipeWire-Bild: {e}
+
+< encoder input: {e}
+> Encoder-Eingabe: {e}
+
+< encoder: no packet within 1 s
+> Encoder: Kein Paket innerhalb von 1 s
+
+< empty: the URL's last segment
+> Leer: Das letzte Segment der URL fehlt
+
+< kbit/s
+> kbit/s
+
+< Drag or type the video's bitrate
+> Ziehen oder Bitrate des Videos eingeben
+
+< No runtime folder for its socket (XDG_RUNTIME_DIR)
+> Kein Laufzeitordner für den Socket vorhanden (XDG_RUNTIME_DIR)
+
+< The blur's spread, as a share of the frame's height: the same look at every size
+> Ausdehnung der Unschärfe relativ zur Bildhöhe: gleiche Wirkung bei jeder Größe
+
+< registering
+> Registrierung läuft
+
+< no consumer
+> Kein Empfänger
+
+< Play or pause what the Viewer plays
+> Wiedergabe im Viewer starten oder pausieren
+
+< Open a video to follow someone in it.
+> Öffne ein Video, um einer Person darin zu folgen.
+
+< Following needs the main file, not the proxy alone.
+> Die Verfolgung benötigt die Originaldatei, nicht nur die Proxy-Datei.
+
+< Following: the view turns with them, so they stay in frame.
+> Folgen aktiv: Die Ansicht dreht sich mit der Person, damit sie im Bild bleibt.
+
+< Not following: switch it on to turn the view with them.
+> Folgen inaktiv: Aktiviere diese Funktion, damit sich die Ansicht mit der Person dreht.
+
+< Auto framing turns the view (the Viewer's Follow a subject).
+> Die automatische Bildführung dreht die Ansicht (im Viewer: „Motiv folgen“).
+
+< Waiting for the source's picture…
+> Warte auf das Bild der Quelle …
+
+< Webcam Mode's 1920 × 1080 picture is flat: following needs its 360° picture (2880 × 1440).
+> Das Bild des Webcam-Modus mit 1920 × 1080 ist flach: Zum Folgen wird das 360°-Bild (2880 × 1440) benötigt.
+
+< Start the live source to follow someone in it.
+> Starte die Live-Quelle, um einer Person darin zu folgen.
+
+< Lost them: looking for them again. Pick someone else to follow another person.
+> Motiv verloren: Suche erneut. Wähle ein anderes Motiv, um einer anderen Person zu folgen.
+
+< Starting: the person network loads…
+> Startet: Das Personennetzwerk wird geladen …
+
+< Audio: none until the source runs.
+> Audio: Keines, bis die Quelle läuft.
+
+< Audio: silent for this source. The X5's microphone comes with Webcam Mode.
+> Audio: Diese Quelle ist stumm. Das Mikrofon der X5 ist im Webcam-Modus verfügbar.
+
+< Audio: silent, the video has no sound.
+> Audio: Stumm, das Video enthält keinen Ton.
+
+< Audio: silent, a replayed capture has no sound.
+> Audio: Stumm, eine wiedergegebene Aufnahme enthält keinen Ton.
+
+< Audio: silent until the microphone starts.
+> Audio: Stumm, bis das Mikrofon startet.
+
+< no RTMP URL
+> Keine RTMP-URL
+
+< H.264 encoder: not one SPS and one PPS
+> H.264-Encoder: Kein einzelner SPS- und PPS-Datensatz
+
+# Fotos und Player-Status
+< No stabilization: {e}
+> Keine Stabilisierung: {e}
+
+< Stabilizing: {stage}…
+> Stabilisierung läuft: {stage} …
+
+< Blurred: {what}
+> Unkenntlich gemacht: {what}
+
+< Blurred: {faces}, {plates}
+> Unkenntlich gemacht: {faces}, {plates}
+
+< Finding {what}…
+> Suche {what} …
+
+< Pause to pick a subject{drag}
+> Pausieren, um ein Motiv auszuwählen{drag}
+
+< Click a subject ({n} people and animals found){drag}
+> Motiv anklicken ({n} Personen und Tiere gefunden){drag}
+
+< Finding people and animals…{drag}
+> Personen und Tiere werden gesucht …{drag}
+
+< nothing to play
+> Nichts zur Wiedergabe
+
+< no lens calibration in the trailer
+> Keine Objektivkalibrierung in den Metadaten
+
+< no frame shown yet
+> Noch kein Bild angezeigt
+
+< RAFT seam: the GPU can't keep up while playing
+> RAFT-Nahtkorrektur: Die GPU ist während der Wiedergabe zu langsam
+
+< Tracking: no person or animal there
+> Tracking: Dort befindet sich keine Person und kein Tier
+
+< Tracking: draw the box in Narrow, or Linear with Dewarp
+> Tracking: Zeichne den Rahmen in „Narrow“ oder „Linear“ mit Entzerrung.
+
+< Auto edit needs the main file
+> Der automatische Schnitt benötigt die Originaldatei.
+
+< Stabilization from the camera's gyro
+> Stabilisierung anhand des Kameragyros
+
+< Forget the tracked subject
+> Verfolgtes Motiv vergessen
+
+< Tracking: following the subject
+> Tracking: Motiv wird verfolgt
+
+< Auto framing: following
+> Automatische Bildführung: Motiv wird verfolgt
+
+< Auto framing needs the main file
+> Die automatische Bildführung benötigt die Originaldatei.
+
+< Pause on a frame to see it blurred
+> Halte bei einem Bild an, um die Unschärfe zu sehen.
+
+< (redone from {m} memory)
+> (aus {m} Speicher erneut erstellt)
+
+< x5desk runs on the {run} from now on: it is the GPU to use below.
+> x5desk verwendet ab jetzt {run}: Diese GPU ist unten auszuwählen.
+
+< x5desk runs on the {run} for now and asks again at the next start.
+> x5desk verwendet vorerst {run} und fragt beim nächsten Start erneut.
+
+< decodes {d}
+> dekodiert {d}
+
+< encodes {e}
+> kodiert {e}
+
+< Applies at the next start, when the GPU's device opens. Until then x5desk stays on the {name}.
+> Wird beim nächsten Start übernommen, wenn das GPU-Gerät geöffnet wird. Bis dahin bleibt x5desk bei {name}.
+
+< {when} · driver {driver}
+> {when} · Treiber {driver}
+
+< Restarts x5desk on the {name}.
+> Startet x5desk mit {name} neu.
+
+< did not open at this start: on Automatic
+> Wurde bei diesem Start nicht geöffnet: automatische Auswahl aktiv
+
+< x5desk mcp enable and disable set the same
+> x5desk-mcp: Aktivieren und Deaktivieren setzen denselben Status
+
+< Agent folder
+> Agentenordner
+
+< Agents read
+> Agenten lesen
+
+< Add x5desk to an agent
+> x5desk zu einem Agenten hinzufügen
+
+< Highlight mark, {at}
+> Markierung hervorheben, {at}
+
+< yaw {yaw}° · pitch {pitch}°
+> Gierwinkel {yaw}° · Neigung {pitch}°
+
+< No sound from the X5's microphone ({m})
+> Kein Ton vom Mikrofon der X5 ({m})
+
+< MJPEG: {e}
+> MJPEG: {e}
+
+< Webcam Mode: {e}
+> Webcam-Modus: {e}
+
+< {file}: no JPEG
+> {file}: Kein JPEG
+
+< Webcam Mode: UVC capture is Linux only
+> Webcam-Modus: UVC-Aufnahme ist nur unter Linux verfügbar
+
+< {w} × {h} is not a 360 photo (2:1)
+> {w} × {h} ist kein 360°-Foto (2:1)
+
+< not a 360 photo (Insta360 file category {c})
+> Kein 360°-Foto (Insta360-Dateikategorie {c})
+
+< {w} × {h}: larger than the GPU's {max} px textures
+> {w} × {h}: Größer als die Texturen der GPU mit {max} px
+
+< Shown as it is: {n}
+> Unverändert angezeigt: {n}
+
+< an unstitched dual-fisheye photo (the camera's stitching was off): photo stitching is not supported yet
+> Ein ungestitchtes Dual-Fisheye-Foto (Stitching der Kamera war deaktiviert): Foto-Stitching wird noch nicht unterstützt.
+
+< no Insta360 trailer ({e})
+> Keine Insta360-Metadaten ({e})
+
+< proxy: {e}
+> Proxy: {e}
+
+< RAFT seam: {e}
+> RAFT-Nahtkorrektur: {e}
+
+< Blur preview: {e}
+> Unschärfevorschau: {e}
+
+< Tracking: {e}
+> Tracking: {e}
+
+< Stabilizing: {stage}…
+> Stabilisierung läuft: {stage} …
+
+< no block for this lens setting
+> Kein Block für diese Objektiveinstellung
