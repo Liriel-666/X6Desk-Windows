@@ -1465,12 +1465,25 @@ fn mux(
     let io = |e: std::io::Error| format!("{}: {e}", part.display());
     let end = || stop.load(Relaxed) || quit.load(Relaxed);
     let mut m = Mux::new(f.try_clone().map_err(io)?).map_err(io)?;
-    let ps = e.params.clone();
-    let codec = match c.codec {
-        Codec::H265 => mp4::Codec::Hevc { ps, nal: 4 },
-        Codec::H264 => mp4::Codec::Avc { ps, nal: 4 },
-    };
-    let v = m.track(codec, c.fps[0], c.w, c.h, sph).map_err(io)?;
+    // Media Foundation may only expose VPS/SPS/PPS with its first encoded
+    // access unit. Add the video track lazily, before writing the first sample.
+    let v = Cell::new(None::<usize>);
+    macro_rules! ensure_video_track {
+        () => {
+            if v.get().is_none() {
+                let ps = e.params.clone();
+                if ps.is_empty() {
+                    return Err("encoder produced no codec parameter sets for the MP4 video track".into());
+                }
+                let codec = match c.codec {
+                    Codec::H265 => mp4::Codec::Hevc { ps, nal: 4 },
+                    Codec::H264 => mp4::Codec::Avc { ps, nal: 4 },
+                };
+                let track = m.track(codec, c.fps[0], c.w, c.h, sph).map_err(io)?;
+                v.set(Some(track));
+            }
+        };
+    }
     let a = match &au {
         Some(Sound::Copy(a)) => Some(m.track(a.codec.clone(), a.ts, 0, 0, false)),
         Some(Sound::Mix(x)) => Some(m.track(
@@ -1502,7 +1515,8 @@ fn mux(
         if let Some(p) = p {
             b.clear();
             p.prefixed(&mut b);
-            m.write(v, &b, p.dts * d, p.pts * d, d as u32, p.key)
+            let track = v.get().ok_or("MP4 video track was not initialized")?;
+            m.write(track, &b, p.dts * d, p.pts * d, d as u32, p.key)
                 .map_err(io)?;
             vend = vend.max((p.pts + 1) * d);
             got.set(got.get() + 1);
@@ -1546,6 +1560,7 @@ fn mux(
                 Ok(_) => break,
                 Err(video::Error::Full) => {
                     if e.packet(&mut p, 50_000_000).map_err(err)? {
+                        ensure_video_track!();
                         put(&mut m, Some(&p))?;
                     } else if end() {
                         return Err(CANCELLED.into());
@@ -1555,6 +1570,7 @@ fn mux(
             }
         }
         while e.packet(&mut p, 0).map_err(err)? {
+            ensure_video_track!();
             put(&mut m, Some(&p))?;
         }
     }
@@ -1564,6 +1580,7 @@ fn mux(
             return Err(CANCELLED.into());
         }
         if e.packet(&mut p, 50_000_000).map_err(err)? {
+            ensure_video_track!();
             put(&mut m, Some(&p))?;
         }
     }
