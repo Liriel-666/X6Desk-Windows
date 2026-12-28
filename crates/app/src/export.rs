@@ -33,7 +33,7 @@ use media::{
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc,
     },
@@ -623,6 +623,8 @@ pub struct Exp {
     speed: Vec<(Key, f64)>,
     tx: mpsc::Sender<Task>,
     th: Option<thread::JoinHandle<()>>,
+    /// Whether the worker waits before starting the next queued export.
+    paused: Arc<(Mutex<bool>, Condvar)>,
     dlg: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// the background still's file dialog, while open (the sheet takes its answer)
     idlg: Option<mpsc::Receiver<Option<PathBuf>>>,
@@ -642,8 +644,9 @@ impl Exp {
         log: bool,
     ) -> Exp {
         let (tx, rx) = mpsc::channel();
-        let (g, cx, c) = (g.clone(), cx.clone(), ctx.clone());
-        let th = crate::gpu::spawn("export", move || worker(g, cx, c, rx)).expect("export thread");
+        let paused = Arc::new((Mutex::new(false), Condvar::new()));
+        let (g, cx, c, gate) = (g.clone(), cx.clone(), ctx.clone(), paused.clone());
+        let th = crate::gpu::spawn("export", move || worker(g, cx, c, rx, gate)).expect("export thread");
         Exp {
             ctx: ctx.clone(),
             src: None,
@@ -658,6 +661,7 @@ impl Exp {
             speed: vec![],
             tx,
             th: Some(th),
+            paused,
             dlg: None,
             idlg: None,
             err: None,
@@ -698,6 +702,21 @@ impl Exp {
         n.map_or(self.idle(), |n| {
             self.items.iter().filter(|i| i.over()).count() >= n
         })
+    }
+
+    /// Whether the export queue is paused (the current render, if any, finishes).
+    pub fn paused(&self) -> bool {
+        *self.paused.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Pauses or resumes the queue between jobs.
+    pub fn toggle_paused(&self) {
+        let (lock, wake) = &*self.paused;
+        let mut paused = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *paused = !*paused;
+        if !*paused {
+            wake.notify_all();
+        }
     }
 
     /// The jobs running or waiting.
@@ -1028,9 +1047,18 @@ struct Keep {
     fx: Option<fx::Ctx>,
 }
 
-fn worker(g: Arc<Gpu>, cx: Ctx, ctx: egui::Context, rx: mpsc::Receiver<Task>) {
+fn worker(
+    g: Arc<Gpu>,
+    cx: Ctx,
+    ctx: egui::Context,
+    rx: mpsc::Receiver<Task>,
+    paused: Arc<(Mutex<bool>, Condvar)>,
+) {
     let mut k = Keep::default();
     for t in rx {
+        let (lock, wake) = &*paused;
+        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        drop(wake.wait_while(state, |paused| *paused).unwrap_or_else(|e| e.into_inner()));
         if t.it.stop.load(Relaxed) {
             t.it.set(St::Cancelled);
             continue;
