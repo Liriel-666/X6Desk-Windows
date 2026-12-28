@@ -1,0 +1,241 @@
+# x5desk auf Deutsch (de-DE). Links steht der englische Quelltext, rechts die Übersetzung.
+# Platzhalter in geschweiften Klammern bleiben erhalten.
+
+# Hauptnavigation
+< Library
+> Mediathek
+
+< Edit
+> Bearbeiten
+
+< Camera
+> Kamera
+
+< Stream
+> Livestream
+
+< Activity
+> Aktivitäten
+
+< Settings
+> Einstellungen
+
+< Help
+> Hilfe
+
+# Allgemeine Einstellungen
+< General
+> Allgemein
+
+< Language
+> Sprache
+
+< System
+> Systemstandard
+
+< The system's language where x5desk has it, else English (US)
+> Die Systemsprache, sofern x5desk sie unterstützt, sonst Englisch (USA)
+
+< Download folder
+> Download-Ordner
+
+< GPU to use
+> Zu verwendende GPU
+
+< Automatic
+> Automatisch
+
+< Audio output
+> Audioausgabe
+
+< Thumbnails
+> Vorschaubilder
+
+< Clear
+> Leeren
+
+# Wiedergabe
+< Loop
+> Wiederholen
+
+< Previous frame (←)
+> Vorheriges Einzelbild (←)
+
+< Next frame (→)
+> Nächstes Einzelbild (→)
+
+< Playback: the proxy, flow seams while playing, statistics
+> Wiedergabe: Proxy, optischer Fluss während der Wiedergabe, Statistiken
+
+< Play the proxy (.lrv)
+> Proxy-Datei (.lrv) wiedergeben
+
+< Play the .lrv proxy; it plays by itself when the full resolution falls behind
+> Die .lrv-Proxy-Datei wiedergeben; sie übernimmt, wenn die volle Auflösung nicht schnell genug dekodiert wird
+
+< Volume
+> Lautstärke
+
+# Allgemeine Menüeinträge
+< Open
+> Öffnen
+
+< Close
+> Schließen
+
+< Cancel
+> Abbrechen
+
+< Save
+> Speichern
+
+< Save as
+> Speichern unter
+
+< Delete
+> Löschen
+
+< Rename
+> Umbenennen
+
+< Search
+> Suchen
+
+< Back
+> Zurück
+
+< Next
+> Weiter
+
+< Done
+> Fertig
+
+< Apply
+> Übernehmen
+
+< Reset
+> Zurücksetzen
+
+< Yes
+> Ja
+
+< No
+> Nein
+
+# Datums- und Zeitnamen
+< Monday
+> Montag
+
+< Tuesday
+> Dienstag
+
+< Wednesday
+> Mittwoch
+
+< Thursday
+> Donnerstag
+
+< Friday
+> Freitag
+
+< Saturday
+> Samstag
+
+< Sunday
+> Sonntag
+
+< Mon
+> Mo
+
+< Tue
+> Di
+
+< Wed
+> Mi
+
+< Thu
+> Do
+
+< Fri
+> Fr
+
+< Sat
+> Sa
+
+< Sun
+> So
+
+< January
+> Januar
+
+< February
+> Februar
+
+< March
+> März
+
+< April
+> April
+
+< May
+> Mai
+
+< June
+> Juni
+
+< July
+> Juli
+
+< August
+> August
+
+< September
+> September
+
+< October
+> Oktober
+
+< November
+> November
+
+< December
+> Dezember
+
+< Jan
+> Jan
+
+< Feb
+> Feb
+
+< Mar
+> Mär
+
+< Apr
+> Apr
+
+< Jun
+> Jun
+
+< Jul
+> Jul
+
+< Aug
+> Aug
+
+< Sep
+> Sep
+
+< Oct
+> Okt
+
+< Nov
+> Nov
+
+< Dec
+> Dez
+
+< AM
+> vorm.
+
+< PM
+> nachm.
