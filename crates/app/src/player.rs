@@ -1910,12 +1910,28 @@ impl Player {
                 egui::vec2(side_w, available.y),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
+                    ui.set_max_width(side_w);
+                    ui.set_min_width(0.0);
                     egui::Frame::new()
                         .fill(crate::theme::PANEL)
                         .show(ui, |ui| {
                             egui::ScrollArea::vertical()
                                 .auto_shrink(false)
-                                .show(ui, |ui| self.side(ui));
+                                .show(ui, |ui| {
+                                    self.side(ui);
+                                    viewer::section(ui, true, |ui| {
+                                        caps(ui, "Preview resolution");
+                                        for (scale, label) in [(1.0, "100 %"), (0.75, "75 %"), (0.5, "50 %"), (0.25, "25 %")] {
+                                            if ui.radio_value(&mut self.preview_scale, scale, label).changed() {
+                                                if self.persist_volume {
+                                                    crate::settings::save_preview_scale(scale);
+                                                }
+                                                self.dirty = true;
+                                                ui.ctx().request_repaint();
+                                            }
+                                        }
+                                    });
+                                });
                         });
                 },
             );
