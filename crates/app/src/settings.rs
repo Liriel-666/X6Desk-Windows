@@ -57,6 +57,8 @@ pub struct Prefs {
     pub lang: Option<usize>,
     /// the GPU to use from the next start (`wgpu::AdapterInfo::name`); None: Automatic
     pub gpu: Option<String>,
+    /// Windows Media Foundation export encoder preference: auto, intel, amd, software.
+    pub encoder: String,
     file: Option<PathBuf>,
     /// a test hook's (`prefs=`): no thumbnail cache, as without a file
     hook: bool,
@@ -529,6 +531,7 @@ impl Prefs {
             dest: None,
             lang: None,
             gpu: None,
+            encoder: "auto".into(),
             file,
             hook: false,
         };
@@ -546,6 +549,7 @@ impl Prefs {
                 Some(("export_dest", v)) => p.dest = Some(v.into()),
                 Some(("lang", v)) => p.lang = l10n::find(v),
                 Some(("gpu", v)) => p.gpu = Some(v.into()).filter(|v: &String| !v.is_empty()),
+                Some(("encoder", v)) if ["auto", "intel", "amd", "software"].contains(&v) => p.encoder = v.into(),
                 _ => {}
             }
         }
@@ -609,6 +613,7 @@ impl Prefs {
             ),
             ("lang", self.lang.map(|i| l10n::LOCALES[i].0.into())),
             ("gpu", self.gpu.clone()),
+            ("encoder", Some(self.encoder.clone())),
         ] {
             if let Some(v) = v {
                 s += &format!("{k}={v}\n");
@@ -1534,7 +1539,26 @@ impl Settings {
                 .vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.label(RichText::new(t("GPU to use")).font(semibold(13.0)));
-                    self.gpus(ui)
+                    self.gpus(ui);
+                    #[cfg(target_os = "windows")]
+                    {
+                        rule(ui);
+                        ui.label(RichText::new(t("Export encoder")).font(semibold(13.0)));
+                        let choices = [
+                            ("auto", "Automatic"),
+                            ("intel", "Intel Quick Sync"),
+                            ("amd", "AMD Radeon"),
+                            ("software", "Software (CPU)"),
+                        ];
+                        let items: Vec<String> = choices.iter().map(|(_, name)| t(name).to_string()).collect();
+                        let at = choices.iter().position(|(key, _)| *key == self.p.encoder).unwrap_or(0);
+                        let width = ui.available_width();
+                        if let Some(i) = menu(ui, width, 32.0, &items[at], &items, Some(at), None) {
+                            self.p.encoder = choices[i].0.into();
+                            self.p.save();
+                        }
+                        note(ui, "Selects the encoder used for video export. Automatic lets X6Desk choose; changing this does not change the GPU used for rendering.");
+                    }
                 })
                 .response
                 .rect;
