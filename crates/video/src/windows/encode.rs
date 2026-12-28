@@ -1,9 +1,9 @@
 //! Windows encoder API compatible with export and live-output producers.
 //!
 //! The input planes and the wgpu buffer-to-NV12/P010 copy are shared with the
-//! render/stitch pipeline. Media Foundation H.264/HEVC output is not marked as
-//! available until the async MFT drain, parameter-set extraction and packet
-//! timestamp path are connected.
+//! render/stitch pipeline. Frames are read back from D3D12 and submitted to a
+//! dedicated Media Foundation MTA worker; access units are converted to the
+//! packet contract shared by the MP4 muxer.
 use crate::{
     Error, Result, Gpu,
     pic::Codec,
@@ -11,8 +11,10 @@ use crate::{
 };
 use std::{
     collections::VecDeque,
-    sync::{Arc, Condvar, Mutex,
-    atomic::{AtomicBool, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Condvar, Mutex,
+    },
 };
 
 pub const SLOTS: usize = 4;
