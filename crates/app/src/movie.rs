@@ -30,6 +30,8 @@ pub struct Movie {
     /// an audio track plays; its volume
     sound: bool,
     vol: f32,
+    /// Preview render scale, shared with the INSV player.
+    preview_scale: f32,
     held: Option<Pic>,
     /// a seek target not shown yet; resume the audio once it is
     want: Option<usize>,
@@ -152,6 +154,7 @@ impl Movie {
             a_off,
             sound,
             vol: 1.0,
+            preview_scale: crate::settings::preview_scale(),
             held: None,
             want: None,
             resume: false,
@@ -378,7 +381,7 @@ impl Movie {
                                     }
                                     let ppp = ui.ctx().pixels_per_point();
                                     let size = [r.width(), r.height()]
-                                        .map(|x| ((x * ppp).round() as u32).max(1));
+                                        .map(|x| ((x * ppp * self.preview_scale).round() as u32).max(1));
                                     if let Some(p) = self.held
                                         && (self.fresh || self.dirty || (sphere && size != self.size))
                                     {
@@ -447,10 +450,12 @@ impl Movie {
                 egui::vec2(side_w, available.y),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
+                    ui.set_max_width(side_w);
+                    ui.set_min_width(0.0);
                     egui::Frame::new().fill(crate::theme::PANEL).show(ui, |ui| {
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            viewer::section(ui, true, |ui| match sphere {
+                            viewer::section(ui, false, |ui| match sphere {
                                 true => self.dirty |= viewer::view(ui, &mut self.eye, &mut self.view),
                                 false => {
                                     caps(ui, "View");
@@ -461,6 +466,16 @@ impl Movie {
                                         h
                                     );
                                     viewer::text(ui, &s, 12.0, QUIET);
+                                }
+                            });
+                            viewer::section(ui, true, |ui| {
+                                caps(ui, "Preview resolution");
+                                for (scale, label) in [(1.0, "100 %"), (0.75, "75 %"), (0.5, "50 %"), (0.25, "25 %")] {
+                                    if ui.radio_value(&mut self.preview_scale, scale, label).changed() {
+                                        crate::settings::save_preview_scale(scale);
+                                        self.dirty = true;
+                                        ui.ctx().request_repaint();
+                                    }
                                 }
                             });
                         });
