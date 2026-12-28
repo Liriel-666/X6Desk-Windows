@@ -554,7 +554,7 @@ impl Encoder {
         self.accept_samples(samples)
     }
 
-    fn accept_samples(&mut self, samples: Vec<super::mf::MfEncodedSample>) -> Result<()> {
+    fn accept_samples(&mut self, samples: Vec<super::worker::EncodedPacket>) -> Result<()> {
         for sample in samples {
             let mut ranges = Vec::new();
             if !split_access_unit(&sample.data, &mut ranges) {
