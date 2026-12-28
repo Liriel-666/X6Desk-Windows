@@ -510,8 +510,11 @@ impl Library {
         let stem = (f.as_ref().and_then(|f| f.file_stem()))
             .map_or(String::new(), |s| s.to_string_lossy().into());
         let sub = f.map_or(String::new(), |f| self.about(&f, video, len, dim));
-        egui::Panel::top("lib bar")
-            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 12)))
+        // This is embedded inside the app's existing CentralPanel. Use a frame,
+        // not another top-level egui Panel: nested panels can consume the parent
+        // area's layout and leave the actual player with almost no height.
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(20, 12))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if browse::back(ui) {
