@@ -141,7 +141,7 @@ impl Movie {
             })
             .collect();
         let eye = eye.unwrap_or_default();
-        Ok(Movie {
+        let mut movie = Movie {
             g: g.clone(),
             path: p.to_path_buf(),
             pano: cx.pano(&rv),
@@ -169,10 +169,15 @@ impl Movie {
             fresh: false,
             dirty: true,
             err: None,
-        })
+        };
+        // Match the INSV player: explicitly request frame zero on open.
+        // Without this, the MP4 decoder has no held frame while paused and
+        // the registered preview texture stays black until Play or Seek.
+        movie.seek(0);
+        Ok(movie)
     }
 
-    fn sphere(&self) -> bool {
+    fn sphere(&self) -> {
         self.rgba.width() == 2 * self.rgba.height()
     }
 
