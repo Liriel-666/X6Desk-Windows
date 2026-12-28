@@ -570,6 +570,7 @@ impl Library {
                         (_, Some(m)) => m.ui(ui, rs),
                         _ => {}
                     }
+                    None
                 })
                 .inner,
         };
