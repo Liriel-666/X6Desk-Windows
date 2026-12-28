@@ -294,128 +294,164 @@ impl Movie {
             self.step(if left { -1 } else { 1 });
         }
         let sphere = self.sphere();
-        viewer::side(ui, |ui| {
-            viewer::section(ui, true, |ui| match sphere {
-                true => self.dirty |= viewer::view(ui, &mut self.eye, &mut self.view),
-                false => {
-                    caps(ui, "View");
-                    let [w, h] = [self.rgba.width(), self.rgba.height()];
-                    let s = tr!(
-                        "A flat video ({w} × {h}, not 2:1): it shows as it is.",
-                        w,
-                        h
-                    );
-                    viewer::text(ui, &s, 12.0, QUIET);
-                }
-            })
-        });
-        egui::Panel::bottom("movie controls")
-            .frame(viewer::under())
-            .show(ui, |ui| {
-                let (n, end) = (self.v.times.len(), self.v.end);
-                let k = self.want.or(self.held.map(|p| p.k)).unwrap_or(0);
-                if let (Some(t), ..) = viewer::seek(ui, self.v.times[k], end, &[]) {
-                    let j = clip::frame_at(&self.v.times, t);
-                    if j != k {
-                        self.seek(j);
-                    }
-                }
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if viewer::play(ui, self.playing) {
-                        self.play(!self.playing);
-                    }
-                    if viewer::ghost(ui, viewer::PREV, "Previous frame (←)", false).clicked() {
-                        self.step(-1);
-                    }
-                    if viewer::ghost(ui, viewer::NEXT, "Next frame (→)", false).clicked() {
-                        self.step(1);
-                    }
-                    viewer::timecode(ui, self.v.times[k], end);
-                    viewer::frames(ui, k, n);
-                    viewer::right(ui, viewer::quiet_w(ui, "Loop") + 114.0 + 34.0 + 16.0);
-                    if viewer::quiet(ui, Some(viewer::LOOP), "Loop", self.looping).clicked() {
-                        self.looping = !self.looping;
-                    }
-                    let mut v = self.vol;
-                    if viewer::volume(ui, &mut v, self.sound) {
-                        self.vol(v);
-                    }
-                    viewer::full(ui);
-                });
-            });
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            let (rect, resp) =
-                ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-            let r = match sphere {
-                true => self.eye.fit(rect),
-                false => {
-                    let (w, h) = (self.rgba.width() as f32, self.rgba.height() as f32);
-                    let s = (rect.width() / w).min(rect.height() / h);
-                    egui::Rect::from_center_size(rect.center(), egui::vec2(w * s, h * s))
-                }
-            };
-            if sphere {
-                self.dirty |= self.eye.steer(ui, &resp, r, &mut self.view);
-            }
-            let ppp = ui.ctx().pixels_per_point();
-            let size = [r.width(), r.height()].map(|x| ((x * ppp).round() as u32).max(1));
-            if let Some(p) = self.held
-                && (self.fresh || self.dirty || (sphere && size != self.size))
-            {
-                let g = &self.g;
-                let mut e = g.device.create_command_encoder(&Default::default());
-                if self.fresh {
-                    self.yuv(&mut e, &p);
-                }
-                if sphere {
-                    Tgt::fit(&mut self.tgt, g, rs, size);
-                    let t = self.tgt.as_ref().unwrap();
-                    self.pv
-                        .render(&mut e, &t.view, size, &self.view, &self.pano);
-                }
-                if self.fresh {
-                    self.v.acquire(g, &p);
-                }
-                g.queue.submit([e.finish()]);
-                (self.fresh, self.dirty, self.size) = (false, false, size);
-            }
-            let id = match sphere {
-                true => self.tgt.as_ref().map(|t| t.id),
-                false => Some(
-                    self.flat
-                        .get_or_insert_with(|| {
-                            let id = rs.renderer.write().register_native_texture(
-                                &self.g.device,
-                                &self.rv,
-                                wgpu::FilterMode::Linear,
+        // Movie is embedded in the Library just like the INSV player. Avoid egui global
+        // panels here: nested Side/Bottom/Central panels overlap the Library's root panel.
+        let available = ui.available_size();
+        let side_w = (available.x * 0.30)
+            .clamp(220.0, 300.0)
+            .min((available.x - 240.0).max(0.0));
+        ui.horizontal(|ui| {
+            let height = ui.available_height();
+            ui.allocate_ui_with_layout(
+                egui::vec2(side_w, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::Frame::new().fill(crate::theme::PANEL).show(ui, |ui| {
+                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            viewer::section(ui, true, |ui| match sphere {
+                                true => self.dirty |= viewer::view(ui, &mut self.eye, &mut self.view),
+                                false => {
+                                    caps(ui, "View");
+                                    let [w, h] = [self.rgba.width(), self.rgba.height()];
+                                    let s = tr!(
+                                        "A flat video ({w} × {h}, not 2:1): it shows as it is.",
+                                        w,
+                                        h
+                                    );
+                                    viewer::text(ui, &s, 12.0, QUIET);
+                                }
+                            });
+                        });
+                    });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                ui.available_size(),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.with_layout(
+                        egui::Layout::bottom_up(egui::Align::Min),
+                        |ui| {
+                            viewer::under().show(ui, |ui| {
+                                let (n, end) = (self.v.times.len(), self.v.end);
+                                let k = self.want.or(self.held.map(|p| p.k)).unwrap_or(0);
+                                if let (Some(t), ..) = viewer::seek(ui, self.v.times[k], end, &[]) {
+                                    let j = clip::frame_at(&self.v.times, t);
+                                    if j != k {
+                                        self.seek(j);
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if viewer::play(ui, self.playing) {
+                                        self.play(!self.playing);
+                                    }
+                                    if viewer::ghost(ui, viewer::PREV, "Previous frame (←)", false).clicked() {
+                                        self.step(-1);
+                                    }
+                                    if viewer::ghost(ui, viewer::NEXT, "Next frame (→)", false).clicked() {
+                                        self.step(1);
+                                    }
+                                    viewer::timecode(ui, self.v.times[k], end);
+                                    viewer::frames(ui, k, n);
+                                    viewer::right(ui, viewer::quiet_w(ui, "Loop") + 114.0 + 34.0 + 16.0);
+                                    if viewer::quiet(ui, Some(viewer::LOOP), "Loop", self.looping).clicked() {
+                                        self.looping = !self.looping;
+                                    }
+                                    let mut v = self.vol;
+                                    if viewer::volume(ui, &mut v, self.sound) {
+                                        self.vol(v);
+                                    }
+                                    viewer::full(ui);
+                                });
+                            });
+                            ui.allocate_ui_with_layout(
+                                ui.available_size(),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        ui.available_size(),
+                                        egui::Sense::click_and_drag(),
+                                    );
+                                    let r = match sphere {
+                                        true => self.eye.fit(rect),
+                                        false => {
+                                            let (w, h) = (self.rgba.width() as f32, self.rgba.height() as f32);
+                                            let s = (rect.width() / w).min(rect.height() / h);
+                                            egui::Rect::from_center_size(rect.center(), egui::vec2(w * s, h * s))
+                                        }
+                                    };
+                                    if sphere {
+                                        self.dirty |= self.eye.steer(ui, &resp, r, &mut self.view);
+                                    }
+                                    let ppp = ui.ctx().pixels_per_point();
+                                    let size = [r.width(), r.height()]
+                                        .map(|x| ((x * ppp).round() as u32).max(1));
+                                    if let Some(p) = self.held
+                                        && (self.fresh || self.dirty || (sphere && size != self.size))
+                                    {
+                                        let g = &self.g;
+                                        let mut e = g.device.create_command_encoder(&Default::default());
+                                        if self.fresh {
+                                            self.yuv(&mut e, &p);
+                                        }
+                                        if sphere {
+                                            Tgt::fit(&mut self.tgt, g, rs, size);
+                                            let t = self.tgt.as_ref().unwrap();
+                                            self.pv.render(&mut e, &t.view, size, &self.view, &self.pano);
+                                        }
+                                        if self.fresh {
+                                            self.v.acquire(g, &p);
+                                        }
+                                        g.queue.submit([e.finish()]);
+                                        (self.fresh, self.dirty, self.size) = (false, false, size);
+                                    }
+                                    let id = match sphere {
+                                        true => self.tgt.as_ref().map(|t| t.id),
+                                        false => Some(
+                                            self.flat
+                                                .get_or_insert_with(|| {
+                                                    let id = rs.renderer.write().register_native_texture(
+                                                        &self.g.device,
+                                                        &self.rv,
+                                                        wgpu::FilterMode::Linear,
+                                                    );
+                                                    (id, rs.clone())
+                                                })
+                                                .0,
+                                        ),
+                                    };
+                                    let p = ui.painter_at(rect);
+                                    p.rect_filled(rect, 0.0, crate::theme::VIDEO);
+                                    if let Some(id) = id {
+                                        let uv = egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        );
+                                        p.image(id, r, uv, egui::Color32::WHITE);
+                                    }
+                                    let mut lines = vec![];
+                                    if self.held.is_none() || self.want.is_some() {
+                                        lines.push(t("Decoding…").to_string());
+                                    }
+                                    lines.extend(self.err.clone());
+                                    if !sphere {
+                                        return viewer::chips(&p, rect, &[], &lines);
+                                    }
+                                    viewer::chips(&p, rect, &[self.eye.name()], &lines);
+                                    viewer::hint(&p, rect, "Drag to look around · scroll to zoom");
+                                    viewer::compass(&p, rect, &self.view);
+                                    if viewer::flip(ui, rect, &mut self.eye, &mut self.view) {
+                                        self.dirty = true;
+                                        ui.ctx().request_repaint();
+                                    }
+                                },
                             );
-                            (id, rs.clone())
-                        })
-                        .0,
-                ),
-            };
-            let p = ui.painter_at(rect);
-            p.rect_filled(rect, 0.0, crate::theme::VIDEO);
-            if let Some(id) = id {
-                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                p.image(id, r, uv, egui::Color32::WHITE);
-            }
-            let mut lines = vec![];
-            if self.held.is_none() || self.want.is_some() {
-                lines.push(t("Decoding…").to_string());
-            }
-            lines.extend(self.err.clone());
-            if !sphere {
-                return viewer::chips(&p, rect, &[], &lines);
-            }
-            viewer::chips(&p, rect, &[self.eye.name()], &lines);
-            viewer::hint(&p, rect, "Drag to look around · scroll to zoom");
-            viewer::compass(&p, rect, &self.view);
-            if viewer::flip(ui, rect, &mut self.eye, &mut self.view) {
-                self.dirty = true;
-                ui.ctx().request_repaint();
-            }
+                        },
+                    );
+                },
+            );
         });
     }
 }
@@ -631,3 +667,7 @@ mod tests {
         assert_eq!((shown(&m), m.err.as_deref()), (199, None));
     }
 }
+    }
+}
+
+impl Drop for Movie
