@@ -284,6 +284,46 @@ impl Copy {
     }
 }
 
+/// Split an Annex-B access unit into NAL ranges without start codes or trailing zero bytes.
+fn split_annex_b(data: &[u8], out: &mut Vec<std::ops::Range<usize>>) {
+    out.clear();
+    let mut i = 0usize;
+    let mut start = None;
+    while i + 2 < data.len() {
+        let prefix = if i + 3 < data.len() && data[i..i + 4] == [0, 0, 0, 1] {
+            4
+        } else if data[i..i + 3] == [0, 0, 1] {
+            3
+        } else {
+            i += 1;
+            continue;
+        };
+        if let Some(s) = start {
+            let mut end = i;
+            while end > s && data[end - 1] == 0 { end -= 1; }
+            if end > s { out.push(s..end); }
+        }
+        start = Some(i + prefix);
+        i += prefix;
+    }
+    if let Some(s) = start {
+        let mut end = data.len();
+        while end > s && data[end - 1] == 0 { end -= 1; }
+        if end > s { out.push(s..end); }
+    }
+}
+
+/// Whether an Annex-B access unit contains an H.264 IDR or HEVC IRAP picture.
+fn has_random_access_nal(codec: Codec, data: &[u8], nals: &[std::ops::Range<usize>]) -> bool {
+    nals.iter().any(|r| {
+        let Some(&first) = data.get(r.start) else { return false; };
+        match codec {
+            Codec::H264 => first & 0x1f == 5,
+            Codec::H265 => (first >> 1) & 0x3f >= 16 && (first >> 1) & 0x3f <= 21,
+        }
+    })
+}
+
 fn validate_config(cfg: &Cfg) -> Result<()> {
     if cfg.w == 0 || cfg.h == 0 || cfg.w % 2 != 0 || cfg.h % 2 != 0 {
         return Err(Error::Bad("picture size not even"));
@@ -347,4 +387,30 @@ impl Encoder {
     }
 
     pub fn invalidate(&self) {}
+}
+
+#[cfg(test)]
+mod annex_b_tests {
+    use super::{has_random_access_nal, split_annex_b};
+    use crate::pic::Codec;
+
+    #[test]
+    fn splits_three_and_four_byte_prefixes_and_trims_padding() {
+        let data = [0,0,0,1,0x67,1,0,0,1,0x68,2,0,0,0,1,0x65,3,0,0];
+        let mut nals = Vec::new();
+        split_annex_b(&data, &mut nals);
+        assert_eq!(nals.iter().map(|r| data[r.clone()].to_vec()).collect::<Vec<_>>(),
+            vec![vec![0x67,1], vec![0x68,2], vec![0x65,3]]);
+    }
+
+    #[test]
+    fn identifies_h264_idr_and_hevc_irap() {
+        let h264 = [0,0,1,0x65,0x88];
+        let hevc = [0,0,0,1, (19u8 << 1), 1];
+        let mut nals = Vec::new();
+        split_annex_b(&h264, &mut nals);
+        assert!(has_random_access_nal(Codec::H264, &h264, &nals));
+        split_annex_b(&hevc, &mut nals);
+        assert!(has_random_access_nal(Codec::H265, &hevc, &nals));
+    }
 }
