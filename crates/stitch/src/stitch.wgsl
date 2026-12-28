@@ -305,21 +305,29 @@ fn belt(@builtin(global_invocation_id) id: vec3u) {
 // Colour statistics over the overlap band: S frame, a along the seam (0 = zenith) over ±150° (the nadir holds the
 // camera's own body and the stick), e across over ±5°; 64 groups × 256 samples. Samples count where both lenses are
 // fully inside their masks and neither is clipped or black.
-var<workgroup> acc: array<array<vec4f, 4>, 256>;
+var<workgroup> acc: array<array<vec4f, 4>, 64>;
 
-@compute @workgroup_size(256)
-fn stats(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) li: u32,
-         @builtin(workgroup_id) wg: vec3u) {
-    let a = radians(300.0 * ((f32(id.x / 16u) + 0.5) / 1024.0) - 150.0);
-    let e = radians(10.0 * ((f32(id.x % 16u) + 0.5) / 16.0) - 5.0);
-    let w = body(vec3f(sin(e), -sin(a) * cos(e), cos(a) * cos(e)));
-    let p = look(0u, w);
-    let q = look(1u, w);
-    let c0 = raw(0u, p);
-    let c1 = raw(1u, q);
-    let n = f32(p.z >= 1.0 && q.z >= 1.0 && all(max(c0, c1) < vec3f(0.98)) && all(min(c0, c1) > vec3f(0.02)));
-    acc[li] = array(vec4f(c0 * n, n), vec4f(c0 * c0 * n, 0.0), vec4f(c1 * n, 0.0), vec4f(c1 * c1 * n, 0.0));
-    for (var k = 128u; k > 0u; k >>= 1u) {
+@compute @workgroup_size(64)
+fn stats(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wg: vec3u) {
+    // Keep 256 samples per workgroup, but let each of 64 lanes accumulate four.
+    // This reduces the workgroup reduction state from 256 to 64 lanes.
+    acc[li] = array<vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
+    for (var j = 0u; j < 4u; j++) {
+        let sample = wg.x * 256u + li * 4u + j;
+        let a = radians(300.0 * ((f32(sample / 16u) + 0.5) / 1024.0) - 150.0);
+        let e = radians(10.0 * ((f32(sample % 16u) + 0.5) / 16.0) - 5.0);
+        let w = body(vec3f(sin(e), -sin(a) * cos(e), cos(a) * cos(e)));
+        let p = look(0u, w);
+        let q = look(1u, w);
+        let c0 = raw(0u, p);
+        let c1 = raw(1u, q);
+        let n = f32(p.z >= 1.0 && q.z >= 1.0 && all(max(c0, c1) < vec3f(0.98)) && all(min(c0, c1) > vec3f(0.02)));
+        acc[li][0] += vec4f(c0 * n, n);
+        acc[li][1] += vec4f(c0 * c0 * n, 0.0);
+        acc[li][2] += vec4f(c1 * n, 0.0);
+        acc[li][3] += vec4f(c1 * c1 * n, 0.0);
+    }
+    for (var k = 32u; k > 0u; k >>= 1u) {
         workgroupBarrier();
         if li < k {
             for (var i = 0u; i < 4u; i++) { acc[li][i] += acc[li + k][i]; }
