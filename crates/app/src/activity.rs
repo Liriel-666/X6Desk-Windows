@@ -187,6 +187,7 @@ impl Activity {
         let gs = groups(&rows, self.show);
         let over = gs.iter().any(|g| g.0 >= 2);
         let mut clear = false;
+        let mut queue_toggle = false;
         egui::Panel::top("activity head")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 14)))
             .show(ui, |ui| {
@@ -203,6 +204,12 @@ impl Activity {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
+                        if self.show.is_none() || self.show == Some(Kind::Export) {
+                            queue_toggle = ui
+                                .button(t(if exp.paused() { "Start queue" } else { "Pause queue" }))
+                                .on_hover_text(t("Pause after the current export finishes, or start waiting exports"))
+                                .clicked();
+                        }
                         clear = btn(ui, None, "Clear finished", false, false, None, over)
                             .on_hover_text(t(
                                 "Take the finished jobs shown off the list (a stopped or failed download stays until \
@@ -222,6 +229,9 @@ impl Activity {
                     ui.colored_label(DANGER, e);
                 }
             });
+        if queue_toggle {
+            exp.toggle_paused();
+        }
         if clear {
             let all = self.show.is_none();
             if all || self.show == Some(Kind::Download) {
