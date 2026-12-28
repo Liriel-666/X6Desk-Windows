@@ -34,11 +34,8 @@ jobs:
           $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
           if (-not $vcpkgRoot) { throw "VCPKG_INSTALLATION_ROOT is not set on this runner" }
           "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
-          # GitHub-hosted runners may ship a shallow vcpkg checkout. Fetch the
-          # manifest baseline explicitly so vcpkg can read versions/baseline.json.
-          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
-          git -C $vcpkgRoot fetch --no-tags origin $baseline
-          if ($LASTEXITCODE -ne 0) { throw "Could not fetch vcpkg baseline $baseline" }
+          # Use the runner's checked-out vcpkg ports in classic manifest resolution.
+          # A pinned historical baseline can be incompatible with newer transitive port manifests.
           vcpkg install --triplet x64-windows
           $ffmpeg = Join-Path $vcpkgRoot "installed/x64-windows/tools/ffmpeg/ffmpeg.exe"
           if (-not (Test-Path $ffmpeg)) { throw "vcpkg did not install the FFmpeg diagnostic executable: $ffmpeg" }
