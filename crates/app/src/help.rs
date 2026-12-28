@@ -1754,8 +1754,8 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         assert_eq!(LIBS[0].2, "BSD-3-Clause AND BSD-2-Clause");
-        // the OBS plugin X5Desk carries (macOS, Windows): built from crate obs (the column names the crate), the GPL, its full
-        // text, where its source is
+        // the OBS plugin X5Desk carries (macOS, Windows): built from crate obs (the column names the crate), the GPL,
+        // its full text, where its source is
         #[cfg(any(target_os = "macos", windows))]
         {
             let p = LIBS.last().unwrap();

@@ -3124,6 +3124,14 @@ fn bg_line(s: &Set, live: bool, st: &Stat, why: Option<&str>) -> Option<(bool, S
 #[cfg(windows)]
 const NO_USER: &str = "Windows didn't tell which user this is, so the pipe for OBS has no name";
 
+/// The name OBS is served under is taken. On Windows by a hung OBS too: its open end keeps the pipe of a server that is
+/// gone, which looks like one whose instances are all in use.
+#[cfg(target_os = "macos")]
+const TAKEN: &str = "OBS: another X5Desk serves OBS";
+#[cfg(windows)]
+const TAKEN: &str =
+    "OBS: another X5Desk serves OBS, or OBS hangs and keeps the last connection: then restart OBS";
+
 /// The OBS card's sub line and its switch's tip: `sock` is `Live.sock` (Linux: the socket, macOS: the service name,
 /// Windows: the pipe).
 fn obs_texts(sock: Option<&Path>) -> (String, String) {
@@ -3512,7 +3520,7 @@ impl Outs {
             // the name is checked in by another X5Desk, or by this one (a second Live)
             #[cfg(not(target_os = "linux"))]
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                self.st.err[1] = Some(t("OBS: another X5Desk serves OBS").into())
+                self.st.err[1] = Some(t(TAKEN).into())
             }
             #[cfg(not(target_os = "linux"))]
             Err(e) => self.st.err[1] = Some(tr!("OBS: {e}", e)),
@@ -6576,7 +6584,7 @@ mod tests {
         assert!(s.err[1].is_none() && s.obs.is_some(), "{:?}", s.err);
         let l2 = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
         let s2 = last(&l2);
-        let e = "OBS: another X5Desk serves OBS";
+        let e = TAKEN;
         assert!(
             s2.obs.is_none() && s2.err[1].as_deref() == Some(e),
             "{:?}",
@@ -7778,9 +7786,9 @@ mod tests {
         assert!(!o[0].runs() && !o[1].runs());
     }
 
-    /// Where OBS doesn't run (not Linux, macOS nor Windows; on macOS without Syphon.framework) and the PipeWire camera doesn't
-    /// (not Linux): their cards say why, switched on or off, live or not, and neither counts as ready nor runs; RTMP
-    /// goes on as before. OBS is on by default where it runs (a file saved before keeps it off: `obs=0`).
+    /// Where OBS doesn't run (not Linux, macOS nor Windows; on macOS without Syphon.framework) and the PipeWire camera
+    /// doesn't (not Linux): their cards say why, switched on or off, live or not, and neither counts as ready nor runs;
+    /// RTMP goes on as before. OBS is on by default where it runs (a file saved before keeps it off: `obs=0`).
     #[test]
     fn elsewhere() {
         let set = Set {

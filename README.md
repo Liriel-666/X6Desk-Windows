@@ -65,8 +65,9 @@ X5Desk is a personal project. It is not affiliated with, endorsed by or supporte
   the Library with thumbnails and resumable downloads (listed in Activity), import from the card. On Linux the X5's
   Webcam Mode works as a source as well.
 - **Stream.** Send the player or the live preview (on Linux also the webcam picture) to an RTMP server, to OBS (a source
-  plugin, whose view source can leave out or blur the background behind the person it follows; on macOS also a Syphon output for OBS's Syphon Client source and VJ apps) or, on Linux, to other apps as a PipeWire
-  camera, with one Go live; the view can follow a person, in a recording or on the live camera.
+  plugin, whose view source can leave out or blur the background behind the person it follows; on macOS also a Syphon
+  output for OBS's Syphon Client source and VJ apps) or, on Linux, to other apps as a PipeWire camera, with one Go live;
+  the view can follow a person, in a recording or on the live camera.
 - **Export.** H.265 (8 or 10 bit) and H.264, as 360 video with spherical metadata or flat along the view, with the
   options above. Every Export… opens a sheet over what you're looking at: presets or your own size, codec and rate,
   the range, a look, the seam, stabilization, blur and audio filters, and where the file goes, with its size estimated;

@@ -1098,8 +1098,9 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   `export`'s `jpeg_synthetic` (the `djpeg` there wants an output file, it doesn't write to stdout; MSYS2's
   libjpeg-turbo 3.2.1 `djpeg` writes to stdout and passes, PR #3's comments) and `media`'s `music::formats` (ffmpeg's
   DASH muxer wrote `-single_file_name` into its working directory; since 2026-12-17 it runs in the test's dir, the fix
-  that passed on Windows 11 with a Radeon 780M in a comment on PR #3; not run on Windows here). Since PR #10 (squash-merged 2026-12-20 as 51b4009)
-  cam's `unsafe_names`, `delete_unnoted`, `deferred`, `claim_quiet`, `delete_passes` and `commands` run on Windows
+  that passed on Windows 11 with a Radeon 780M in a comment on PR #3; not run on Windows here). Since PR #10
+  (squash-merged 2026-12-20 as 51b4009) cam's `unsafe_names`, `delete_unnoted`, `deferred`, `claim_quiet`,
+  `delete_passes` and `commands` run on Windows
   again; 75 camera library tests passed on Windows 11 (the contributor, simulated cameras; not run on Windows here).
   Since 2026-12-21 Windows sets the camera's clock too: `cam::camera::clock` takes the IANA name of the system's zone
   from Windows' calendar (WinRT, `iana-time-zone` 0.1.65, already in the tree through chrono, its Windows crates in the
@@ -1126,8 +1127,9 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
     OBS. Open: a build with the MSVC linker; the tests of `live`, `obs`, `cam` and `app` there; the picture, sound,
     background, Stop and Go live again and either program closed first in OBS 32 and 33; the import on NVIDIA, AMD and
     Intel drivers; two GPUs; the install without administrator rights and over a loaded DLL. `obs_card` runs there now.
-    A second server's refusal rests on `FILE_FLAG_FIRST_PIPE_INSTANCE`, which Wine 11.23 ignores: only Windows proves it.
-    With that flag emulated in a scratch copy, live's transport tests pass under Wine.
+    A second server's refusal rests on `FILE_FLAG_FIRST_PIPE_INSTANCE`, which Wine 11.23 ignores: only Windows
+    proves it. With that flag emulated in a scratch copy, live's transport tests pass under Wine. An OBS that hangs with
+    its end open keeps the pipe's name: Go live then fails, and its message names that cause too.
     No package carries the DLL yet (`x5desk-obs.dll` beside `x5desk.exe`), nor is it signed.
 
 ## AI features

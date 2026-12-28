@@ -8,9 +8,9 @@ edition.workspace = true
 license = "GPL-2.0-or-later"
 
 # Linux: libx5desk_obs.so, installed as x5desk-obs.so (OBS names a module after its file). macOS: libx5desk_obs.dylib,
-# which packaging/macos/obs-plugin.sh puts into x5desk-obs.plugin as Contents/MacOS/x5desk-obs. Windows: x5desk_obs.dll, installed as
-# x5desk-obs.dll. The rlib only makes
-# `cargo test` rebuild the library before tests/e2e.rs loads it into OBS.
+# which packaging/macos/obs-plugin.sh puts into x5desk-obs.plugin as Contents/MacOS/x5desk-obs. Windows:
+# x5desk_obs.dll, installed as x5desk-obs.dll. The rlib only makes `cargo test` rebuild the library before
+# tests/e2e.rs loads it into OBS.
 [lib]
 name = "x5desk_obs"
 crate-type = ["cdylib", "rlib"]
