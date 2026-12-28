@@ -492,7 +492,7 @@ pub struct Encoder {
     pub levels: u32,
     pub frame: u64,
     cfg: Cfg,
-    worker: super::worker::EncoderWorker,
+    worker: Box<dyn super::worker::EncoderBackend>,
     packets: VecDeque<Packet>,
     next_packet: u64,
     next_dts: u64,
@@ -511,9 +511,9 @@ impl Encoder {
         };
         let bitrate = u32::try_from(bitrate)
             .map_err(|_| Error::Bad("Media Foundation bitrate exceeds 32-bit range"))?;
-        let worker = super::worker::EncoderWorker::new(
+        let worker: Box<dyn super::worker::EncoderBackend> = Box::new(super::worker::EncoderWorker::new(
             gpu.adapter.get_info(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop,
-        ).map_err(|e| Error::Gpu(format!("Media Foundation encoder: {e}")))?;
+        ).map_err(|e| Error::Gpu(format!("Windows encoder startup: {e}")))?);
         let input = Input::new(gpu, cfg)?;
         eprintln!(
             "x5desk: Windows Media Foundation {} encoder ready on {} ({}x{})",
