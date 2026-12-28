@@ -222,7 +222,6 @@ fn pick() {
         "C",
         "C.UTF-8",
         "POSIX",
-        "de_AT.UTF-8",
         "ja_JP.UTF-8",
         "zh-Hans-CN",
     ] {
@@ -243,13 +242,13 @@ fn pick() {
     assert_eq!(sys(&v), gb);
     // LANGUAGE's list first, a language without a catalog passed over, unless the locale is C
     let v = [("LANGUAGE", "de_AT:en_GB:en"), ("LANG", "de_AT.UTF-8")];
-    assert_eq!(sys(&v), gb);
+    assert_eq!(sys(&v), find("de-DE").unwrap());
     let v = [("LANGUAGE", "de:fr"), ("LANG", "en_GB.UTF-8")];
-    assert_eq!(sys(&v), gb);
+    assert_eq!(sys(&v), find("de-DE").unwrap());
     assert_eq!(sys(&[("LANGUAGE", "en_GB"), ("LANG", "C.UTF-8")]), us);
     assert_eq!(sys(&[("LANGUAGE", "en_GB")]), us);
     // macOS's and Windows' tags
-    assert_eq!(super::pick(None, &["de-AT".into(), "en-GB".into()]), gb);
+    assert_eq!(super::pick(None, &["de-AT".into(), "en-GB".into()]), find("de-DE").unwrap());
     assert_eq!(super::pick(None, &["en-US".into(), "en-GB".into()]), us);
     // the Settings choice over the system's
     assert_eq!(super::pick(Some(us), &["en-GB".into()]), us);
