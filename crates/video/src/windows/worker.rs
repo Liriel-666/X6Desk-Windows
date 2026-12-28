@@ -85,7 +85,7 @@ pub(crate) struct EncoderWorker {
     thread: Option<JoinHandle<()>>,
 }
 enum EncoderCommand {
-    Submit { frame: Vec<u8>, timestamp: i64, duration: i64, reply: SyncSender<Result<Vec<mf::MfEncodedSample>, String>> },
+    Submit { frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool, reply: SyncSender<Result<Vec<mf::MfEncodedSample>, String>> },
     Drain { reply: SyncSender<Result<Vec<mf::MfEncodedSample>, String>> },
     Stop,
 }
@@ -98,12 +98,13 @@ impl EncoderWorker {
         deep: bool,
         frame_rate: [u32; 2],
         bitrate: u32,
+        gop: u32,
     ) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new().name("X6Desk Media Foundation encoder".into()).spawn(move || {
             let initialized = mf::activate_video_encoder_for_adapter(
-                &adapter, codec, width, height, deep, frame_rate[0], frame_rate[1], bitrate,
+                &adapter, codec, width, height, deep, frame_rate[0], frame_rate[1], bitrate, gop,
             );
             let (session, output_info) = match initialized {
                 Ok(value) => { if ready_tx.send(Ok(())).is_err() { return; } value }
@@ -118,9 +119,9 @@ impl EncoderWorker {
         }
     }
 
-    pub(crate) fn submit(&self, frame: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<mf::MfEncodedSample>, String> {
+    pub(crate) fn submit(&self, frame: Vec<u8>, timestamp: i64, duration: i64, force_keyframe: bool) -> Result<Vec<mf::MfEncodedSample>, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        self.tx.send(EncoderCommand::Submit { frame, timestamp, duration, reply: reply_tx })
+        self.tx.send(EncoderCommand::Submit { frame, timestamp, duration, force_keyframe, reply: reply_tx })
             .map_err(|e| format!("Media Foundation encoder worker is unavailable: {e}"))?;
         reply_rx.recv().map_err(|e| format!("Media Foundation encoder worker dropped its response: {e}"))?
     }
@@ -145,9 +146,9 @@ fn encoder_worker_loop(
 ) {
     while let Ok(command) = rx.recv() {
         match command {
-            EncoderCommand::Submit { frame, timestamp, duration, reply } => {
+            EncoderCommand::Submit { frame, timestamp, duration, force_keyframe, reply } => {
                 let result = (|| {
-                    session.submit_video_frame(0, &frame, timestamp, duration)?;
+                    session.submit_video_frame(0, &frame, timestamp, duration, force_keyframe)?;
                     let mut samples = Vec::new();
                     while let Some(sample) = session.try_read_encoded_output(0, output_info.clone())? {
                         samples.push(sample);
