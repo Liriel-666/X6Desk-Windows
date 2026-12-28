@@ -458,6 +458,7 @@ pub struct Encoder {
     worker: super::worker::EncoderWorker,
     packets: VecDeque<Packet>,
     next_packet: u64,
+    next_dts: u64,
 }
 
 impl Encoder {
@@ -484,7 +485,7 @@ impl Encoder {
         );
         Ok(Encoder {
             input, params: Vec::new(), levels: 1, frame: 0, cfg: *cfg,
-            worker, packets: VecDeque::new(), next_packet: 0,
+            worker, packets: VecDeque::new(), next_packet: 0, next_dts: 0,
         })
     }
 
@@ -566,7 +567,10 @@ impl Encoder {
             }
             packet.frame = frame_pts as u64;
             packet.pts = frame_pts;
-            packet.dts = frame_pts;
+            packet.dts = i64::try_from(self.next_dts)
+                .map_err(|_| Error::Bad("encoded decode timestamp overflow"))?;
+            self.next_dts = self.next_dts.checked_add(1)
+                .ok_or(Error::Bad("encoded decode timestamp overflow"))?;
             packet.key = key;
             self.packets.push_back(packet);
         }
