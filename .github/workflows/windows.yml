@@ -33,12 +33,16 @@ jobs:
         run: |
           $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
           if (-not $vcpkgRoot) { throw "VCPKG_INSTALLATION_ROOT is not set on this runner" }
+          $installedRoot = Join-Path $PWD "vcpkg_installed/x64-windows"
           "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VCPKG_INSTALLED_DIR=$installedRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
           # Use the runner's checked-out vcpkg ports in classic manifest resolution.
           # A pinned historical baseline can be incompatible with newer transitive port manifests.
           vcpkg install --triplet x64-windows
-          $ffmpeg = Join-Path $vcpkgRoot "installed/x64-windows/tools/ffmpeg/ffmpeg.exe"
-          if (-not (Test-Path $ffmpeg)) { throw "vcpkg did not install the FFmpeg diagnostic executable: $ffmpeg" }
+          if (-not (Test-Path $installedRoot)) { throw "vcpkg manifest install directory was not created: $installedRoot" }
+          $ffmpeg = Get-ChildItem -Path (Join-Path $installedRoot "tools") -Filter ffmpeg.exe -Recurse -File |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $ffmpeg) { throw "vcpkg installed the FFmpeg libraries but no ffmpeg.exe was found under $installedRoot/tools" }
           $hwaccels = (& $ffmpeg -hide_banner -hwaccels 2>&1 | Out-String)
           if ($hwaccels -notmatch "d3d11va") { throw "FFmpeg build does not expose D3D11VA" }
           $encoders = (& $ffmpeg -hide_banner -encoders 2>&1 | Out-String)
@@ -70,7 +74,7 @@ jobs:
           Copy-Item target/release/x5desk.exe portable-x6desk/
           Copy-Item README-WINDOWS.md portable-x6desk/README.txt
           Copy-Item LICENSE portable-x6desk/LICENSE.txt
-          $ffmpegBin = Join-Path $env:VCPKG_ROOT "installed/x64-windows/bin"
+          $ffmpegBin = Join-Path $env:VCPKG_INSTALLED_DIR "bin"
           Get-ChildItem -Path $ffmpegBin -Filter *.dll | Copy-Item -Destination portable-x6desk/
           New-Item -ItemType Directory -Force -Path portable-x6desk/licenses | Out-Null
           Get-ChildItem -Path crates -Recurse -File | ForEach-Object {
