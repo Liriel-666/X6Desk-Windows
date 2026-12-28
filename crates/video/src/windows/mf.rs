@@ -986,21 +986,63 @@ pub(crate) fn activate_video_encoder_for_adapter(
         guidMajorType: MFMediaType_Video,
         guidSubtype: input_subtype,
     };
-    let session = activate_hardware_transform_for_adapter(
-        info, MFT_CATEGORY_VIDEO_ENCODER, input, None,
-    )?;
-    let output_info = session.configure_video_encoder(
-        input_subtype, output_subtype, width, height,
-        frame_rate_num, frame_rate_den, bitrate, gop,
-    )?;
-    session.begin_streaming()?;
-    eprintln!(
-        "x5desk: Media Foundation encoder: hardware MFT selected on {} for {} {}x{}{}",
-        info.name,
-        if codec == crate::pic::Codec::H265 { "HEVC" } else { "H.264" },
-        width, height, if deep { " P010" } else { " NV12" }
-    );
-    Ok((session, output_info))
+
+    // Prefer a hardware MFT attached to the same adapter as wgpu. Treat device
+    // creation, MFT activation, media-type negotiation and stream startup as
+    // one attempt: a machine may expose a GPU but not a usable MF video device.
+    let hardware = (|| {
+        let session = activate_hardware_transform_for_adapter(
+            info, MFT_CATEGORY_VIDEO_ENCODER, input, None,
+        )?;
+        let output_info = session.configure_video_encoder(
+            input_subtype, output_subtype, width, height,
+            frame_rate_num, frame_rate_den, bitrate, gop,
+        )?;
+        session.begin_streaming()?;
+        Ok::<_, String>((session, output_info))
+    })();
+
+    match hardware {
+        Ok((session, output_info)) => {
+            eprintln!(
+                "x5desk: Media Foundation encoder: hardware MFT selected on {} for {} {}x{}{}",
+                info.name,
+                if codec == crate::pic::Codec::H265 { "HEVC" } else { "H.264" },
+                width, height, if deep { " P010" } else { " NV12" }
+            );
+            Ok((session, output_info))
+        }
+        Err(hardware_error) => {
+            eprintln!(
+                "x5desk: Media Foundation hardware encoder unavailable on {}: {}; trying software MFT",
+                info.name, hardware_error
+            );
+            let software = (|| {
+                let session = activate_software_transform(
+                    MFT_CATEGORY_VIDEO_ENCODER, input, None,
+                )?;
+                let output_info = session.configure_video_encoder(
+                    input_subtype, output_subtype, width, height,
+                    frame_rate_num, frame_rate_den, bitrate, gop,
+                )?;
+                session.begin_streaming()?;
+                Ok::<_, String>((session, output_info))
+            })();
+            match software {
+                Ok((session, output_info)) => {
+                    eprintln!(
+                        "x5desk: Media Foundation encoder: software fallback selected for {} {}x{}{}",
+                        if codec == crate::pic::Codec::H265 { "HEVC" } else { "H.264" },
+                        width, height, if deep { " P010" } else { " NV12" }
+                    );
+                    Ok((session, output_info))
+                }
+                Err(software_error) => Err(format!(
+                    "hardware encoder setup failed ({hardware_error}); software fallback failed ({software_error})"
+                )),
+            }
+        }
+    }
 }
 
 /// Activate and negotiate a hardware decoder for the requested compressed format.
