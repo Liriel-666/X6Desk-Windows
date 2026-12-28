@@ -309,38 +309,16 @@ impl Movie {
         let sphere = self.sphere();
         // Movie is embedded in the Library just like the INSV player. Avoid egui global
         // panels here: nested Side/Bottom/Central panels overlap the Library's root panel.
+        // Keep the movie inspector on the right, with the picture and
+        // transport sharing only the remaining left-hand area.
         let available = ui.available_size();
-        let side_w = (available.x * 0.30)
-            .clamp(220.0, 300.0)
-            .min((available.x - 240.0).max(0.0));
+        let side_w = (available.x * 0.28)
+            .clamp(260.0, 360.0)
+            .min((available.x - 320.0).max(0.0));
         ui.horizontal(|ui| {
-            let height = ui.available_height();
+            let main_w = (ui.available_width() - side_w).max(1.0);
             ui.allocate_ui_with_layout(
-                egui::vec2(side_w, height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::Frame::new().fill(crate::theme::PANEL).show(ui, |ui| {
-                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            viewer::section(ui, true, |ui| match sphere {
-                                true => self.dirty |= viewer::view(ui, &mut self.eye, &mut self.view),
-                                false => {
-                                    caps(ui, "View");
-                                    let [w, h] = [self.rgba.width(), self.rgba.height()];
-                                    let s = tr!(
-                                        "A flat video ({w} × {h}, not 2:1): it shows as it is.",
-                                        w,
-                                        h
-                                    );
-                                    viewer::text(ui, &s, 12.0, QUIET);
-                                }
-                            });
-                        });
-                    });
-                },
-            );
-            ui.allocate_ui_with_layout(
-                ui.available_size(),
+                egui::vec2(main_w, available.y),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.with_layout(
@@ -463,6 +441,30 @@ impl Movie {
                             );
                         },
                     );
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(side_w, available.y),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::Frame::new().fill(crate::theme::PANEL).show(ui, |ui| {
+                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            viewer::section(ui, true, |ui| match sphere {
+                                true => self.dirty |= viewer::view(ui, &mut self.eye, &mut self.view),
+                                false => {
+                                    caps(ui, "View");
+                                    let [w, h] = [self.rgba.width(), self.rgba.height()];
+                                    let s = tr!(
+                                        "A flat video ({w} × {h}, not 2:1): it shows as it is.",
+                                        w,
+                                        h
+                                    );
+                                    viewer::text(ui, &s, 12.0, QUIET);
+                                }
+                            });
+                        });
+                    });
                 },
             );
         });
