@@ -1085,16 +1085,25 @@ pub(crate) fn activate_video_decoder_for_adapter(
     // Prefer a hardware MFT bound to the selected adapter. If the driver has
     // no usable HEVC Main 10/P010 path, try the installed Media Foundation
     // software transforms (including the Microsoft HEVC extension) instead.
-    let hardware = (|| {
-        let session = activate_hardware_transform_for_adapter(
-            info, MFT_CATEGORY_VIDEO_DECODER, input, None,
-        )?;
-        let output_info = session.configure_video_decoder(
-            input_subtype, output_subtype, width, height, 30, 1,
-        )?;
-        session.begin_streaming()?;
-        Ok::<_, String>((session, output_info))
-    })();
+    // Several AMD Radeon drivers (including Vega generations) can remove
+    // their D3D11 device while exposing a 4K NV12 decoder surface. Avoid that
+    // unstable hardware path for 4K+ on AMD and use a system-memory MFT instead.
+    // The device-removed HRESULT is a driver failure, not a recoverable buffer
+    // lock condition; retrying Lock2DSize on the same device cannot fix it.
+    let hardware = if info.vendor == 0x1002 && width >= 3840 && height >= 2160 {
+        Err("AMD 4K hardware decode disabled: known D3D11 decoder device-loss workaround".to_string())
+    } else {
+        (|| {
+            let session = activate_hardware_transform_for_adapter(
+                info, MFT_CATEGORY_VIDEO_DECODER, input, None,
+            )?;
+            let output_info = session.configure_video_decoder(
+                input_subtype, output_subtype, width, height, 30, 1,
+            )?;
+            session.begin_streaming()?;
+            Ok::<_, String>((session, output_info))
+        })()
+    };
     match hardware {
         Ok((session, output_info)) => {
             eprintln!(
@@ -1110,7 +1119,7 @@ pub(crate) fn activate_video_decoder_for_adapter(
                 info.name
             );
             let session = activate_local_transform(
-                info, MFT_CATEGORY_VIDEO_DECODER, input, None,
+                info, MFT_CATEGORY_VIDEO_DECODER, input, None, false,
             ).map_err(|software_error| format!(
                 "hardware decoder unavailable ({hardware_error}); fallback decoder unavailable ({software_error})"
             ))?;
@@ -1137,19 +1146,19 @@ pub(crate) fn activate_video_decoder_for_adapter(
     }
 }
 
-/// Activate a local decoder MFT and bind the selected adapter's D3D11
-/// device manager whenever the transform advertises D3D11 awareness. Windows'
-/// inbox H.264/HEVC decoder MFTs can use the GPU this way even when they are
-/// not registered with MFT_ENUM_FLAG_HARDWARE.
+/// Activate a local MFT. Decoder fallback can explicitly avoid D3D11 binding
+/// so the transform produces system-memory frames instead of using a GPU path
+/// that has already failed. Encoder fallback retains its previous GPU binding.
 fn activate_local_transform(
     info: &wgpu::AdapterInfo,
     category: windows::core::GUID,
     input: MFT_REGISTER_TYPE_INFO,
     output: Option<MFT_REGISTER_TYPE_INFO>,
+    bind_d3d11: bool,
 ) -> Result<AdapterMftSession, String> {
     let runtime = MediaFoundation::acquire()?;
     let com = ComApartment::mta()?;
-    let device_manager = d3d11_manager(info).ok();
+    let device_manager = if bind_d3d11 { d3d11_manager(info).ok() } else { None };
     // Select synchronous local MFTs only: this decoder drives ProcessInput /
     // ProcessOutput synchronously and cannot consume an async MFT correctly.
     // 0x01=sync, 0x10=local, 0x40=sort/filter.
