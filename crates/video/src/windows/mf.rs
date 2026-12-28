@@ -1085,11 +1085,10 @@ pub(crate) fn activate_video_decoder_for_adapter(
     // Prefer a hardware MFT bound to the selected adapter. If the driver has
     // no usable HEVC Main 10/P010 path, try the installed Media Foundation
     // software transforms (including the Microsoft HEVC extension) instead.
-    // Several AMD Radeon drivers (including Vega generations) can remove
-    // their D3D11 device while exposing a 4K NV12 decoder surface. Avoid that
-    // unstable hardware path for 4K+ on AMD and use a system-memory MFT instead.
-    // The device-removed HRESULT is a driver failure, not a recoverable buffer
-    // lock condition; retrying Lock2DSize on the same device cannot fix it.
+    // The reported Radeon Vega failure is a D3D11 device removal while locking
+    // a 4K NV12 decoder surface. Avoid this hardware path for 4K+ on AMD and use
+    // a local MFT without a D3D11 manager, so output stays in system memory.
+    // Retrying Lock2DSize on the removed device cannot recover the decoder.
     let hardware = if info.vendor == 0x1002 && width >= 3840 && height >= 2160 {
         Err("AMD 4K hardware decode disabled: known D3D11 decoder device-loss workaround".to_string())
     } else {
@@ -1130,7 +1129,7 @@ pub(crate) fn activate_video_decoder_for_adapter(
                 );
             } else {
                 eprintln!(
-                    "x5desk: Media Foundation decoder: selected MFT is not D3D11-aware on {}; decoding may use the CPU",
+                    "x5desk: Media Foundation decoder: using local MFT without D3D11 binding on {}; output uses system memory",
                     info.name
                 );
             }
