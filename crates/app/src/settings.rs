@@ -354,7 +354,7 @@ pub fn save_playback_volume(volume: f32) {
     if std::fs::read_to_string(&f).ok().is_some_and(|s| s.lines().any(|l| l == value)) { return; }
     lines.push(value);
     if let Some(parent) = f.parent() { let _ = std::fs::create_dir_all(parent); }
-    let _ = std::fs::write(f, lines.join("\\n") + "\\n");
+    let _ = std::fs::write(f, lines.join("\n") + "\n");
 }
 
 /// The user's settings file, `<config>/x5desk/settings`.
