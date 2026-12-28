@@ -315,11 +315,12 @@ impl Movie {
         // Keep the movie inspector on the right, with the picture and
         // transport sharing only the remaining left-hand area.
         let available = ui.available_size();
+        let gap = ui.spacing().item_spacing.x;
         let side_w = (available.x * 0.28)
             .clamp(260.0, 360.0)
-            .min((available.x - 320.0).max(0.0));
+            .min((available.x - gap - 320.0).max(0.0));
+        let main_w = (available.x - side_w - gap).max(1.0);
         ui.horizontal(|ui| {
-            let main_w = (ui.available_width() - side_w).max(1.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(main_w, available.y),
                 egui::Layout::top_down(egui::Align::Min),
