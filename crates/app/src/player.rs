@@ -1192,7 +1192,8 @@ impl Player {
             still: still.clone(),
             reply: mpsc::channel(),
             busy: false,
-            raft_off: false,
+            // Keep the first paused preview responsive on Windows; RAFT can be enabled from More.
+            raft_off: cfg!(windows),
             snap: None,
             pano: None,
             // Optical-flow seam refinement is expensive during playback; keep it opt-in on Windows.
@@ -1965,6 +1966,19 @@ impl Player {
                     .changed()
                 {
                     (self.seam, self.dirty) = (None, true);
+                }
+                let mut paused_raft = !self.raft_off;
+                if ui
+                    .checkbox(&mut paused_raft, t("AI seam on paused frames"))
+                    .on_hover_text(t("Use the RAFT AI stitch on paused frames; it can take extra GPU time"))
+                    .changed()
+                {
+                    self.raft_off = !paused_raft;
+                    self.pano = None;
+                    self.dirty = true;
+                    if paused_raft {
+                        self.ctx.request_repaint_after(Duration::from_millis(150));
+                    }
                 }
                 ui.checkbox(&mut self.show_stats, t("Statistics"))
                     .on_hover_text(t("Playback pacing over the picture"));
