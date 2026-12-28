@@ -950,6 +950,7 @@ impl App {
                 t.stats.is_some() || ch.as_ref().is_some_and(|h| h.stats.is_some())
             });
         eprintln!("x5desk: init export");
+        let phase = Instant::now();
         let mut exp = export::Exp::new(
             &g,
             &cx,
@@ -957,7 +958,7 @@ impl App {
             test.as_ref().and_then(|t| t.dest.clone()),
             test.is_some(),
         );
-        eprintln!("x5desk: init export done");
+        eprintln!("x5desk: init export done in {:.1}s", phase.elapsed().as_secs_f32());
         // a test-hook run leaves the user's settings alone
         let mut prefs = match &test {
             Some(t) => settings::Prefs::hook(t.prefs.clone()),
@@ -1043,6 +1044,7 @@ impl App {
             t.lib = t.lib.or(Some(library::Src::Card))
         }
         eprintln!("x5desk: init camera");
+        let phase = Instant::now();
         let mut cam = camera::Cam::new(
             &cc.egui_ctx,
             pane,
@@ -1055,7 +1057,7 @@ impl App {
             (open, first),
             test.is_none(),
         );
-        eprintln!("x5desk: init camera done");
+        eprintln!("x5desk: init camera done in {:.1}s", phase.elapsed().as_secs_f32());
         if let Some(t) = &test {
             cam.import = t.import;
             if let Some(d) = &t.dest {
@@ -1070,30 +1072,35 @@ impl App {
             }
         }
         eprintln!("x5desk: init capture");
+        let phase = Instant::now();
         let mut cap = capture::Capture::new(&g, &cx, &cc.egui_ctx, cam.tap.clone(), ch.clone());
         cap.real = real;
-        eprintln!("x5desk: init capture done; init live");
+        eprintln!("x5desk: init capture done in {:.1}s; init live", phase.elapsed().as_secs_f32());
+        let phase = Instant::now();
         let mut live = live::Live::new(&g, &cx, &cc.egui_ctx, test.as_ref().map(|t| t.out.clone()));
-        eprintln!("x5desk: init live done");
+        eprintln!("x5desk: init live done in {:.1}s", phase.elapsed().as_secs_f32());
         // the RAFT worker the player and the editor share
         eprintln!("x5desk: init still renderer");
+        let phase = Instant::now();
         let still = player::still(&g, &cx);
-        eprintln!("x5desk: init still renderer done");
+        eprintln!("x5desk: init still renderer done in {:.1}s", phase.elapsed().as_secs_f32());
         eprintln!("x5desk: init editor");
+        let phase = Instant::now();
         let mut ed = editor::Editor::new(&g, &cx, &cc.egui_ctx, still.clone(), hook);
         ed.last = prefs.ed;
         ed.blank();
         ed.autox = (test.as_ref())
             .and_then(|t| t.autoedit.clone())
             .filter(|a| !a.is_empty());
-        eprintln!("x5desk: init editor done; init effects");
+        eprintln!("x5desk: init editor done in {:.1}s; init effects", phase.elapsed().as_secs_f32());
+        let phase = Instant::now();
         let lab = lab::Lab::new(
             &g,
             &cx,
             &cc.egui_ctx,
             test.as_ref().map(|t| t.lab.clone()).filter(|h| h.on),
         );
-        eprintln!("x5desk: init effects done");
+        eprintln!("x5desk: init effects done in {:.1}s", phase.elapsed().as_secs_f32());
         let tab = match &test {
             Some(t) if t.live => Tab::Live,
             Some(t) if t.settings => Tab::Settings,
@@ -1122,6 +1129,7 @@ impl App {
             None => Ok(None),
         };
         eprintln!("x5desk: init agents");
+        let phase = Instant::now();
         let mut agents = activity::Agents::new(&cc.egui_ctx, at.clone(), ep);
         agents.hook = test.as_ref().is_some_and(|t| t.acancel);
         let show = match (test.as_ref().and_then(|t| t.act), pane) {
@@ -1129,7 +1137,7 @@ impl App {
             (_, Some(camera::Pane::Downloads)) => Some(activity::Kind::Download),
             _ => None,
         };
-        eprintln!("x5desk: init agents done; init activity");
+        eprintln!("x5desk: init agents done in {:.1}s; init activity", phase.elapsed().as_secs_f32());
         let act = activity::Activity::new(agents, show);
         eprintln!("x5desk: init activity done");
         let thumbs = prefs.thumbs();
@@ -1165,14 +1173,17 @@ impl App {
             ..l
         });
         eprintln!("x5desk: init library");
+        let phase = Instant::now();
         let mut lib = library::Library::new(&g, &cx, &cc.egui_ctx, still, thumbs, test);
-        eprintln!("x5desk: init library done");
+        eprintln!("x5desk: init library done in {:.1}s", phase.elapsed().as_secs_f32());
         for p in cam.done() {
             lib.downloaded(&p);
         }
         eprintln!("x5desk: init camera downloads done");
         if let Some(f) = file {
+            let phase = Instant::now();
             lib.open(&f);
+            eprintln!("x5desk: initial file open queued in {:.3}s", phase.elapsed().as_secs_f32());
         }
         // the launch's files from Finder are queued already: the first frame takes them
         #[cfg(target_os = "macos")]

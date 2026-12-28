@@ -597,8 +597,26 @@ fn copy_nv12_p010_from_2d_buffer(
     bytes_per_sample: u32,
 ) -> Result<Vec<u8>, String> {
     validate_output_layout(width, height, bytes_per_sample)?;
-    let surface = buffer.cast::<IMF2DBuffer2>()
-        .map_err(|e| format!("MFT output buffer does not expose IMF2DBuffer2: {e}"))?;
+    let surface = match buffer.cast::<IMF2DBuffer2>() {
+        Ok(surface) => surface,
+        Err(_) => {
+            // Some software MFTs expose a conventional contiguous system-memory buffer,
+            // not the optional IMF2DBuffer2 interface. Copy and normalize that layout too.
+            let source = copy_from_media_buffer(buffer)
+                .map_err(|e| format!("MFT output is neither IMF2DBuffer2 nor a readable linear buffer: {e}"))?;
+            let row_bytes = (width as usize)
+                .checked_mul(bytes_per_sample as usize)
+                .ok_or_else(|| "decoded video row size overflow".to_string())?;
+            let rows = height as usize + height as usize / 2;
+            let pitch = if rows != 0 && source.len() % rows == 0 && source.len() / rows >= row_bytes {
+                source.len() / rows
+            } else {
+                row_bytes
+            };
+            return normalize_nv12_p010_rows(&source, 0, pitch, width as usize, height as usize, bytes_per_sample as usize)
+                .map_err(|e| format!("linear MFT output buffer layout is invalid: {e}"));
+        }
+    };
     let mut scanline0 = ptr::null_mut();
     let mut pitch = 0i32;
     let mut buffer_start = ptr::null_mut();

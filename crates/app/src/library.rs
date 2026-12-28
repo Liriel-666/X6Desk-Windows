@@ -112,6 +112,8 @@ pub struct Library {
     /// the open item shows (else the browser)
     pub viewing: bool,
     player: Option<Arc<Mutex<Player>>>,
+    /// A recording opened off the UI thread; (requested path, recent-list path, result).
+    opening: Option<(PathBuf, PathBuf, mpsc::Receiver<Result<Player, String>>)>,
     photo: Option<photo::Photo>,
     movie: Option<movie::Movie>,
     /// for the export: a source, and a frame grab of it (360 or the view) or None (the Export sheet)
@@ -175,6 +177,7 @@ impl Library {
             br,
             viewing: false,
             player: None,
+            opening: None,
             photo: None,
             movie: None,
             ask: None,
@@ -210,8 +213,10 @@ impl Library {
             self.viewing = true;
             return;
         }
-        // the old player goes first: its decoders free their memory before the new ones allocate
+        // Supersede any pending open and release the old decoders before allocating new ones.
+        self.opening = None;
         (self.player, self.photo, self.movie) = (None, None, None);
+        self.err = None;
         if photo::is(&p) {
             let t = self.test.take();
             let mut ph = photo::Photo::open(
@@ -262,21 +267,23 @@ impl Library {
         let w = pair(&p);
         // one entry per recording, whichever of its files was opened
         let r = w.main.first().or(w.lrv.as_ref()).unwrap_or(&p).clone();
-        match Player::open(
-            &self.g,
-            &self.cx,
-            w,
-            &self.ctx,
-            &self.still,
-            &self.gyro,
-            self.test.take(),
-        ) {
-            Ok(pl) => {
-                self.recent.add(&r);
-                self.player = Some(Arc::new(Mutex::new(pl)));
-                (self.err, self.viewing) = (None, true);
-            }
-            Err(e) => self.err = Some(format!("{}: {e}", p.display())),
+        // Decoder discovery and the first decoded frame may take seconds (or fail).
+        // Never run this work inside the immediate-mode UI callback.
+        let (tx, rx) = mpsc::channel();
+        let (g, cx, ctx, still, gyro, test) = (
+            self.g.clone(), self.cx.clone(), self.ctx.clone(),
+            self.still.clone(), self.gyro.clone(), self.test.take(),
+        );
+        let requested = p.clone();
+        let wake = ctx.clone();
+        thread::Builder::new().name("x5desk-open-video".into()).spawn(move || {
+            let result = Player::open(&g, &cx, w, &ctx, &still, &gyro, test);
+            let _ = tx.send(result);
+            wake.request_repaint();
+        }).map_err(|e| self.err = Some(format!("{}: could not start video opener: {e}", p.display()))).ok();
+        if self.err.is_none() {
+            self.opening = Some((requested, r, rx));
+            self.viewing = false;
         }
     }
 
@@ -301,6 +308,27 @@ impl Library {
     /// Every frame, whatever screen is shown: the clock, frame hand-over, finished dialogs, the lists' files and the
     /// browser's folders (`dirs`: the download and the export folder).
     pub fn tick(&mut self, dirs: [&Path; 2]) {
+        if let Some((requested, recent, rx)) = self.opening.take() {
+            match rx.try_recv() {
+                Ok(Ok(player)) => {
+                    self.recent.add(&recent);
+                    self.player = Some(Arc::new(Mutex::new(player)));
+                    self.viewing = true;
+                    self.err = None;
+                }
+                Ok(Err(error)) => {
+                    self.err = Some(format!("{}: {error}", requested.display()));
+                    self.viewing = false;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.opening = Some((requested, recent, rx));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.err = Some(format!("{}: video opener stopped unexpectedly", requested.display()));
+                    self.viewing = false;
+                }
+            }
+        }
         if let Some(r) = &self.dlg
             && let Ok(p) = r.try_recv()
         {
@@ -417,6 +445,7 @@ impl Library {
     pub fn idle(&self) -> bool {
         let b = &self.br;
         self.ask.is_none()
+            && self.opening.is_none()
             && self
                 .player
                 .as_ref()
@@ -436,6 +465,16 @@ impl Library {
         let open = self.player.is_some() || self.photo.is_some() || self.movie.is_some();
         if !(self.viewing && open) {
             self.viewing = false;
+            if let Some((path, _, _)) = &self.opening {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Video wird geöffnet: {}", name(path)));
+                });
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+            if let Some(error) = &self.err {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
             return self.browse(ui, cam);
         }
         // the item: its file (the browser's facts are by it), its files, length and picture, a video
