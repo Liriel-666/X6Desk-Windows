@@ -808,10 +808,9 @@ impl Exp {
             key: (!grab && !s.photo && lab.is_none()).then(|| key(&x, false, bg.is_some())),
             seen: AtomicBool::new(false),
         });
-        self.items.push(it.clone());
         self.tx
             .send(Task {
-                it,
+                it: it.clone(),
                 spec: s,
                 set: x,
                 range,
@@ -820,7 +819,9 @@ impl Exp {
                 lab,
                 dest: Mutex::new(None),
             })
-            .map_err(|_| t("the export thread is gone").to_string())
+            .map_err(|_| t("the export thread is gone").to_string())?;
+        self.items.push(it);
+        Ok(())
     }
 
     /// Queues the editor timeline `e` with the settings `x` (output, codec, seam, colour matching; the timeline brings
@@ -896,10 +897,9 @@ impl Exp {
             key: Some(key(&x, true, false)),
             seen: AtomicBool::new(false),
         });
-        self.items.push(it.clone());
         self.tx
             .send(Task {
-                it,
+                it: it.clone(),
                 spec: s,
                 set: x,
                 range: [0.0, dur],
@@ -908,7 +908,9 @@ impl Exp {
                 lab: None,
                 dest: Mutex::new(None),
             })
-            .map_err(|_| t("the export thread is gone").to_string())
+            .map_err(|_| t("the export thread is gone").to_string())?;
+        self.items.push(it);
+        Ok(())
     }
 
     /// A grab of the frame shown: 360 (`pano`) or the view, at the settings' size when they are of that kind (else
