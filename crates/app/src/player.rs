@@ -1893,7 +1893,7 @@ impl Player {
                 egui::vec2(side_w, height),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    egui::Frame::new().fill(viewer::PANEL).show(ui, |ui| {
+                    egui::Frame::new().fill(crate::theme::PANEL).show(ui, |ui| {
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             self.side(ui);
@@ -1905,7 +1905,7 @@ impl Player {
                 ui.available_size(),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    egui::Frame::new().fill(viewer::PANEL).show(ui, |ui| {
+                    egui::Frame::new().fill(crate::theme::PANEL).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         self.controls(ui);
                     });
