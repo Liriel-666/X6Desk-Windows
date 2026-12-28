@@ -1800,3 +1800,6 @@
 
 < The whole frame flat, 360° across and 180° high, centered where the view looks
 > Das gesamte Bild flach dargestellt, 360° breit und 180° hoch, zentriert auf die Blickrichtung.
+
+< Preview resolution
+> Vorschauauflösung
