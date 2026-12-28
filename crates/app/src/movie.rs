@@ -234,7 +234,15 @@ impl Movie {
         if self.playing {
             ctx.request_repaint();
         }
-        let Some(now) = self.clock.get().map(|c| c + self.a_off) else {
+        // While a seek is pending, the audio clock may not have started yet
+        // (especially for a paused movie opened at frame zero). Drive the
+        // decoder from the requested frame timestamp instead of waiting for
+        // an audio-clock value that may not exist until playback starts.
+        let now = if let Some(k) = self.want {
+            self.v.times[k]
+        } else if let Some(now) = self.clock.get().map(|c| c + self.a_off) {
+            now
+        } else {
             ctx.request_repaint_after(Duration::from_millis(2));
             return;
         };
