@@ -637,7 +637,7 @@ fn guide(p: Page) -> Guide {
                      OBS on its card puts into OBS; restart OBS then. Frames arrive without copies, with the \
                      Player's sound in sync, on OBS's OpenGL or Metal renderer) and Syphon (for OBS's Syphon Client and \
                      other Syphon apps: pick [X5Desk] view or [X5Desk] 360; no sound; keep OBS on its OpenGL renderer \
-                     for it). Stop ends them all. On the OBS card, \
+                     for it). Stop ends them all. \
                      Background behind the person makes the view transparent around the person the view follows, or \
                      blurs the rest, on the OBS source and on Syphon alike (on a Syphon Client source turn on Allow \
                      Transparency); put your own background under it in OBS. It works while live and following \

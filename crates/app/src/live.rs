@@ -1988,31 +1988,12 @@ impl Live {
             // macOS: whether OBS has the plugin X5Desk carries, and its install
             #[cfg(target_os = "macos")]
             self.plug.ui(ui);
-            // the background behind the followed person, on the view source (macOS: and Syphon's view)
+            // on macOS Syphon's view has it too: a card of its own
+            #[cfg(not(target_os = "macos"))]
             ui.add_enabled_ui(OBS_HERE, |ui| {
-                label(ui, "Background behind the person");
-                let tips = [
-                    "The view source as it is",
-                    "The person alone: OBS shows what is below the source through the rest",
-                    "The rest of the picture blurred behind the person",
-                ];
-                let cur = Bg::ALL.iter().position(|&b| b == self.set.bg);
-                let items = ["Off", "Transparent", "Blur"];
-                if let Some(i) = viewer::seg(ui, "obs bg", &items, cur, 3, 13.0, &tips) {
-                    self.set.bg = Bg::ALL[i];
-                }
-                if self.set.bg == Bg::Blur {
-                    let s = tr!("{r} %", r = format_args!("{:.2}", self.set.bgr));
-                    let (lo, hi) = (BGR[0], BGR[1]);
-                    crate::export::sheet::bar(ui, "obs bgr", "Radius", 64.0, &mut self.set.bgr, lo, hi, true, &s)
-                        .on_hover_text(t(
-                            "The blur's spread, as a share of the frame's height: the same look at every size",
-                        ));
-                }
+                label(ui, BG_NAME);
+                self.bg_ui(ui, st)
             });
-            if OBS_HERE && let Some((ok, l)) = bg_line(&self.set, self.live, st, self.no) {
-                note(ui, &l, if ok { SECOND } else { QUIET });
-            }
             if let Some(os) = &st.obs {
                 for ((_, name, w, h, _), o) in OBS.iter().zip(os) {
                     if let Some(e) = &o.err {
@@ -2040,7 +2021,14 @@ impl Live {
             }
         });
         #[cfg(target_os = "macos")]
-        card(ui, |ui| self.sycard(ui, st, &ons[3]));
+        {
+            card(ui, |ui| self.sycard(ui, st, &ons[3]));
+            card(ui, |ui| {
+                label(ui, BG_NAME);
+                note(ui, t("For the view that OBS and Syphon get."), QUIET);
+                self.bg_ui(ui, st)
+            });
+        }
         // PipeWire is Linux's
         if !LINUX {
             return;
@@ -2082,8 +2070,44 @@ impl Live {
         });
     }
 
+    /// The background behind the followed person, on the view OBS gets (macOS: and Syphon): its choice, the blur's
+    /// radius, and whether it applies now.
+    fn bg_ui(&mut self, ui: &mut egui::Ui, st: &Stat) {
+        let tips = [
+            "The view as it is",
+            "The person alone: OBS shows what is below the source through the rest",
+            "The rest of the picture blurred behind the person",
+        ];
+        let cur = Bg::ALL.iter().position(|&b| b == self.set.bg);
+        let items = ["Off", "Transparent", "Blur"];
+        if let Some(i) = viewer::seg(ui, "obs bg", &items, cur, 3, 13.0, &tips) {
+            self.set.bg = Bg::ALL[i];
+        }
+        if self.set.bg == Bg::Blur {
+            let s = tr!("{r} %", r = format_args!("{:.2}", self.set.bgr));
+            let (lo, hi) = (BGR[0], BGR[1]);
+            crate::export::sheet::bar(
+                ui,
+                "obs bgr",
+                "Radius",
+                64.0,
+                &mut self.set.bgr,
+                lo,
+                hi,
+                true,
+                &s,
+            )
+            .on_hover_text(t(
+                "The blur's spread, as a share of the frame's height: the same look at every size",
+            ));
+        }
+        if OBS_HERE && let Some((ok, l)) = bg_line(&self.set, self.live, st, self.no) {
+            note(ui, &l, if ok { SECOND } else { QUIET });
+        }
+    }
+
     /// The Syphon card (macOS): its switch (off by default), its state, the notes while it is on (Allow Transparency
-    /// with the transparent background, its view taking the OBS card's background, no sound), its errors and counts.
+    /// with the transparent background, no sound), its errors and counts.
     #[cfg(target_os = "macos")]
     fn sycard(&mut self, ui: &mut egui::Ui, st: &Stat, on: &On) {
         let sub = "For OBS's Syphon Client and other Syphon apps: [X5Desk] view or [X5Desk] 360; frames stay on \
@@ -2107,13 +2131,6 @@ impl Live {
                 let s = "In OBS, check Allow Transparency on the Syphon Client source: without it OBS shows the \
                          whole picture.";
                 note(ui, t(s), QUIET);
-            }
-            if self.set.bg != Bg::Off {
-                note(
-                    ui,
-                    t("Its view takes the OBS card's Background behind the person."),
-                    QUIET,
-                );
             }
             if self.pick == Pick::Player {
                 note(
@@ -2781,6 +2798,8 @@ pub struct Srcs<'a> {
 const NAME: [&str; 3] = ["Player", "Camera live preview", "Webcam Mode"];
 /// The outputs' names: RTMP, OBS, the camera, Syphon (never on outside macOS).
 const NAMES: [&str; 4] = ["RTMP", OBS_NAME, "PipeWire camera", SY_NAME];
+/// The background behind the followed person: on the OBS card, on macOS a card for OBS and Syphon both.
+const BG_NAME: &str = "Background behind the person";
 /// Go live's icon (the rail's Stream), Stop's, the audio line's microphone.
 const GO: &str = "M12 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z M8.2 8.2a5.4 5.4 0 0 0 0 7.6 M15.8 8.2a5.4 5.4 0 0 1 0 7.6 \
                   M5.4 5.4a9.3 9.3 0 0 0 0 13.2 M18.6 5.4a9.3 9.3 0 0 1 0 13.2";
@@ -3055,7 +3074,7 @@ const BGW: [&str; 4] = [
     "Waiting for OBS or a Syphon client to take the view.",
 ];
 
-/// The OBS card's line under its background (`s.bg`): whether it applies now and what the view source then shows, else
+/// The line under the background (`s.bg`): whether it applies now and what the view source then shows, else
 /// why not (the outputs with a view off, not live, nobody followed, only the 360° picture watched or nothing yet, the
 /// worker's failure); nothing while it is off, nor while OBS can't run here (`why`, the card's `no`) or failed to start
 /// (the card's state says why). On macOS the outputs with a view are the OBS source and Syphon: either on, either
@@ -7061,8 +7080,8 @@ mod tests {
 
     /// macOS: the Syphon card's lines beside the OBS source's card: its name and what it is, ready (Syphon.framework
     /// there) or why it can't run (missing), its switch's setting; with it on, Allow Transparency with the transparent
-    /// background, its view taking that background, the sound note with the Player as the source; none with it off,
-    /// nor with the background off and the live preview as the source. Nothing names the Linux plugin.
+    /// background, the sound note with the Player as the source; none with it off, nor with the background off and the
+    /// live preview as the source. The background both take has a card of its own, once. Nothing names the Linux plugin.
     #[cfg(target_os = "macos")]
     #[test]
     fn syphon_card() {
@@ -7093,7 +7112,8 @@ mod tests {
             "For OBS's Syphon Client and other Syphon apps: [X5Desk] view or [X5Desk] 360",
             ready,
             "In OBS, check Allow Transparency on the Syphon Client source",
-            "Its view takes the OBS card's Background behind the person.",
+            BG_NAME,
+            "For the view that OBS and Syphon get.",
             "Sound doesn't go through Syphon: the OBS source carries it.",
         ] {
             assert!(has(&x, s), "no {s:?} in {x:#?}");
@@ -7107,10 +7127,9 @@ mod tests {
             "{x:#?}"
         );
         let quiet = |x: &[String]| {
-            !has(x, "In OBS, check Allow Transparency")
-                && !has(x, "Sound doesn't go")
-                && !has(x, "Its view takes")
+            !has(x, "In OBS, check Allow Transparency") && !has(x, "Sound doesn't go")
         };
+        assert_eq!(x.iter().filter(|v| *v == BG_NAME).count(), 1, "{x:#?}");
         // switched off: no note
         l.set.sy = false;
         let x = texts(&mut l);
@@ -7773,7 +7792,7 @@ mod tests {
         );
     }
 
-    /// The OBS card's background line in each state: off (none), the OBS source off, not live, starting, nobody
+    /// The background's line in each state: off (none), the OBS source off, not live, starting, nobody
     /// followed, OBS showing the 360° picture alone or nothing, the network loading, applied (transparent, blurred;
     /// the 360° picture shown beside the view changes nothing), the worker failed.
     #[test]
