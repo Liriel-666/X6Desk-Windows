@@ -35,7 +35,7 @@ use windows::{
         MF_SA_D3D11_AWARE, MF2DBuffer_LockFlags_Read,
         MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
         MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateAlignedMemoryBuffer, MFMediaType_Video,
-        MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+        MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_AVG_BITRATE,
         MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFVideoFormat_H264, MFVideoFormat_HEVC,
         MFVideoFormat_NV12, MFVideoFormat_P010, MFT_OUTPUT_STREAM_INFO,
         MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_E_NO_MORE_TYPES,
@@ -318,6 +318,138 @@ impl AdapterMftSession {
         }.map_err(|e| format!("MFT GetOutputStreamInfo failed after negotiation: {e}"))
     }
  
+    /// Negotiate an NV12/P010 input and H.264/HEVC output on a hardware encoder.
+    /// The caller must run this on the worker thread that owns this session.
+    pub(crate) fn configure_video_encoder(
+        &self,
+        input_subtype: windows::core::GUID,
+        output_subtype: windows::core::GUID,
+        width: u32,
+        height: u32,
+        frame_rate_num: u32,
+        frame_rate_den: u32,
+        bitrate: u32,
+    ) -> Result<MFT_OUTPUT_STREAM_INFO, String> {
+        validate_video_format(width, height, frame_rate_num, frame_rate_den)?;
+        if bitrate == 0 {
+            return Err("video encoder bitrate must be positive".into());
+        }
+        let input_type = video_media_type(
+            input_subtype, width, height, frame_rate_num, frame_rate_den,
+        )?;
+        let output_type = video_media_type(
+            output_subtype, width, height, frame_rate_num, frame_rate_den,
+        )?;
+        unsafe { output_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate) }
+            .map_err(|e| format!("setting encoder average bitrate failed: {e}"))?;
+        unsafe { self.session.transform.SetInputType(0, &input_type, 0) }
+            .map_err(|e| format!("encoder SetInputType ({input_subtype:?}) failed: {e}"))?;
+        unsafe { self.session.transform.SetOutputType(0, &output_type, 0) }
+            .map_err(|e| format!("encoder SetOutputType ({output_subtype:?}) failed: {e}"))?;
+        unsafe { self.session.transform.GetOutputStreamInfo(0) }
+            .map_err(|e| format!("encoder GetOutputStreamInfo failed after negotiation: {e}"))
+    }
+
+    /// Submit one tightly packed NV12/P010 frame (Y followed by interleaved UV).
+    /// Timestamps and durations use Media Foundation's 100-ns time unit.
+    pub(crate) fn submit_video_frame(
+        &self,
+        stream_id: u32,
+        frame: &[u8],
+        timestamp_100ns: i64,
+        duration_100ns: i64,
+    ) -> Result<(), String> {
+        if frame.is_empty() || duration_100ns <= 0 {
+            return Err("encoder frame must be non-empty and have a positive duration".into());
+        }
+        let length = u32::try_from(frame.len())
+            .map_err(|_| "encoder frame exceeds Media Foundation's 32-bit buffer limit")?;
+        let buffer = unsafe { MFCreateMemoryBuffer(length) }
+            .map_err(|e| format!("creating encoder input buffer failed: {e}"))?;
+        copy_into_media_buffer(&buffer, frame)?;
+        unsafe { buffer.SetCurrentLength(length) }
+            .map_err(|e| format!("setting encoder input buffer length failed: {e}"))?;
+        let sample = unsafe { MFCreateSample() }
+            .map_err(|e| format!("creating encoder input sample failed: {e}"))?;
+        unsafe { sample.AddBuffer(&buffer) }
+            .map_err(|e| format!("adding encoder input buffer failed: {e}"))?;
+        unsafe { sample.SetSampleTime(timestamp_100ns) }
+            .map_err(|e| format!("setting encoder input timestamp failed: {e}"))?;
+        unsafe { sample.SetSampleDuration(duration_100ns) }
+            .map_err(|e| format!("setting encoder input duration failed: {e}"))?;
+        unsafe { self.session.transform.ProcessInput(stream_id, &sample, 0) }
+            .map_err(|e| format!("encoder ProcessInput failed: {e}"))
+    }
+
+    /// Pull one compressed access unit. None means the MFT needs more input.
+    pub(crate) fn try_read_encoded_output(
+        &self,
+        stream_id: u32,
+        output_info: MFT_OUTPUT_STREAM_INFO,
+    ) -> Result<Option<MfEncodedSample>, String> {
+        let transform = &self.session.transform;
+        let client_sample = if output_info.dwFlags
+            & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) == 0
+        {
+            let buffer = if output_info.cbAlignment == 0 {
+                unsafe { MFCreateMemoryBuffer(output_info.cbSize.max(1)) }
+                    .map_err(|e| format!("creating encoder output buffer failed: {e}"))?
+            } else {
+                unsafe { MFCreateAlignedMemoryBuffer(output_info.cbSize.max(1), output_info.cbAlignment) }
+                    .map_err(|e| format!("creating aligned encoder output buffer failed: {e}"))?
+            };
+            let sample = unsafe { MFCreateSample() }
+                .map_err(|e| format!("creating encoder output sample failed: {e}"))?;
+            unsafe { sample.AddBuffer(&buffer) }
+                .map_err(|e| format!("adding encoder output buffer failed: {e}"))?;
+            Some(sample)
+        } else {
+            None
+        };
+        let mut output = MFT_OUTPUT_DATA_BUFFER {
+            dwStreamID: stream_id,
+            pSample: std::mem::ManuallyDrop::new(client_sample.clone()),
+            dwStatus: 0,
+            pEvents: std::mem::ManuallyDrop::new(None),
+        };
+        let mut status = 0u32;
+        let result = unsafe {
+            transform.ProcessOutput(0, std::slice::from_mut(&mut output), &mut status)
+        };
+        let produced = std::mem::ManuallyDrop::into_inner(output.pSample);
+        let events = std::mem::ManuallyDrop::into_inner(output.pEvents);
+        drop(events);
+        if let Err(error) = result {
+            drop(produced);
+            if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
+                return Ok(None);
+            }
+            if error.code() == MF_E_TRANSFORM_STREAM_CHANGE {
+                return Err("encoder output type changed; renegotiation is required".into());
+            }
+            return Err(format!("encoder ProcessOutput failed: {error}"));
+        }
+        let sample = produced.or(client_sample)
+            .ok_or_else(|| "encoder reported output without returning a sample".to_string())?;
+        let timestamp_100ns = unsafe { sample.GetSampleTime() }
+            .map_err(|e| format!("encoded sample has no presentation timestamp: {e}"))?;
+        let count = unsafe { sample.GetBufferCount() }
+            .map_err(|e| format!("encoded sample buffer count failed: {e}"))?;
+        if count == 0 {
+            return Err("encoder returned an empty output sample".into());
+        }
+        let mut data = Vec::new();
+        for index in 0..count {
+            let buffer = unsafe { sample.GetBufferByIndex(index) }
+                .map_err(|e| format!("reading encoded output buffer {index} failed: {e}"))?;
+            data.extend_from_slice(&copy_from_media_buffer(&buffer)?);
+        }
+        if data.is_empty() {
+            return Err("encoder returned an empty access unit".into());
+        }
+        Ok(Some(MfEncodedSample { timestamp_100ns, data }))
+    }
+
     /// Notify the transform that a new input stream is starting.
     /// Call once after media-type negotiation and before the first ProcessInput.
     #[allow(dead_code)]
@@ -543,6 +675,12 @@ pub(crate) fn annex_b_access_unit(nals: &[&[u8]]) -> Result<Vec<u8>, String> {
         output.extend_from_slice(nal);
     }
     Ok(output)
+}
+
+/// One compressed access unit returned by a Media Foundation video encoder.
+pub(crate) struct MfEncodedSample {
+    pub timestamp_100ns: i64,
+    pub data: Vec<u8>,
 }
 
 /// Result of one ProcessOutput attempt. Stream changes require the caller to
