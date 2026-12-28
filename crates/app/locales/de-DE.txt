@@ -1803,3 +1803,13 @@
 
 < Preview resolution
 > Vorschauauflösung
+
+
+< Start queue
+> Warteschlange starten
+
+< Pause queue
+> Warteschlange pausieren
+
+< Pause after the current export finishes, or start waiting exports
+> Nach dem aktuellen Export pausieren oder wartende Exporte starten
