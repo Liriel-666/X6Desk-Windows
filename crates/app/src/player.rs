@@ -1224,6 +1224,10 @@ impl Player {
             tbox: None,
             restab: None,
         };
+        // Request the first frame explicitly when opening a recording. Without an initial
+        // seek the decoder can remain at its startup position with no held picture, leaving
+        // the viewer's newly allocated texture black until the user presses Play or seeks.
+        p.seek(0);
         if let Some(t) = test {
             (p.tbox, p.restab) = (t.tbox, t.restab);
             (p.blur, p.plates) = (t.blur, t.plates);
