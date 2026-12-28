@@ -502,6 +502,19 @@ impl Encoder {
             .map_err(|_| Error::Bad("encoder frame duration overflow"))?;
         let samples = self.worker.submit(bytes, timestamp, duration)
             .map_err(|e| Error::Gpu(format!("Media Foundation frame submission: {e}")))?;
+        self.accept_samples(samples)?;
+        self.frame += 1;
+        Ok(frame)
+    }
+
+    /// Drain delayed pictures after the producer closes its frame channel.
+    pub fn finish(&mut self) -> Result<()> {
+        let samples = self.worker.drain()
+            .map_err(|e| Error::Gpu(format!("draining Media Foundation encoder: {e}")))?;
+        self.accept_samples(samples)
+    }
+
+    fn accept_samples(&mut self, samples: Vec<super::mf::MfEncodedSample>) -> Result<()> {
         for sample in samples {
             let mut ranges = Vec::new();
             split_annex_b(&sample.data, &mut ranges);
@@ -555,8 +568,7 @@ impl Encoder {
             packet.key = key;
             self.packets.push_back(packet);
         }
-        self.frame += 1;
-        Ok(frame)
+        Ok(())
     }
 
     pub fn packet(&mut self, packet: &mut Packet, _timeout_ns: u64) -> Result<bool> {
