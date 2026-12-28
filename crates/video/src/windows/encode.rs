@@ -474,7 +474,7 @@ impl Encoder {
         let bitrate = u32::try_from(bitrate)
             .map_err(|_| Error::Bad("Media Foundation bitrate exceeds 32-bit range"))?;
         let worker = super::worker::EncoderWorker::new(
-            gpu.adapter.get_info(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate,
+            gpu.adapter.get_info(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop,
         ).map_err(|e| Error::Gpu(format!("Media Foundation encoder: {e}")))?;
         let input = Input::new(gpu, cfg)?;
         eprintln!(
@@ -500,7 +500,9 @@ impl Encoder {
             .map_err(|_| Error::Bad("encoder timestamp overflow"))?;
         let duration = i64::try_from(scale / i128::from(self.cfg.fps[0]))
             .map_err(|_| Error::Bad("encoder frame duration overflow"))?;
-        let samples = self.worker.submit(bytes, timestamp, duration)
+        let requested_keyframe = self.input.key.swap(false, Relaxed);
+        let force_keyframe = frame == 0 || frame % u64::from(self.cfg.gop) == 0 || requested_keyframe;
+        let samples = self.worker.submit(bytes, timestamp, duration, force_keyframe)
             .map_err(|e| Error::Gpu(format!("Media Foundation frame submission: {e}")))?;
         self.accept_samples(samples)?;
         self.frame += 1;
