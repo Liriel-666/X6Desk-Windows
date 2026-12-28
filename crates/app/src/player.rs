@@ -1050,6 +1050,8 @@ pub struct Player {
     playing: bool,
     looping: bool,
     vol: f32,
+    /// User playback volume is saved; test-hook runs must leave preferences alone.
+    persist_volume: bool,
     pub eye: Eye,
     view: View,
     tgt: Option<Tgt>,
@@ -1177,7 +1179,8 @@ impl Player {
             resume: false,
             playing: false,
             looping: false,
-            vol: 1.0,
+            vol: if test.is_some() { 1.0 } else { crate::settings::playback_volume() },
+            persist_volume: test.is_none(),
             eye: Eye::default(),
             view: Eye::default().view(),
             tgt: None,
@@ -1935,6 +1938,9 @@ impl Player {
             }
             if viewer::volume(ui, &mut self.vol, self.sound) {
                 self.audio.cmd(Cmd::Vol(self.vol));
+                if self.persist_volume {
+                    crate::settings::save_playback_volume(self.vol);
+                }
             }
             let m = viewer::more(ui, "Playback: the proxy, flow seams while playing, statistics");
             egui::Popup::menu(&m).show(|ui| {
