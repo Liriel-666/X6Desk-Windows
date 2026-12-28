@@ -1085,10 +1085,21 @@ pub(crate) fn activate_video_decoder_for_adapter(
                 info.name
             );
             let session = activate_software_transform(
-                MFT_CATEGORY_VIDEO_DECODER, input, None,
+                info, MFT_CATEGORY_VIDEO_DECODER, input, None,
             ).map_err(|software_error| format!(
-                "hardware decoder unavailable ({hardware_error}); software decoder unavailable ({software_error})"
+                "hardware decoder unavailable ({hardware_error}); fallback decoder unavailable ({software_error})"
             ))?;
+            if session.d3d11_aware {
+                eprintln!(
+                    "x5desk: Media Foundation decoder: D3D11 GPU acceleration enabled on {} for {}",
+                    info.name, if codec == crate::pic::Codec::H265 { "HEVC" } else { "H.264" }
+                );
+            } else {
+                eprintln!(
+                    "x5desk: Media Foundation decoder: selected MFT is not D3D11-aware on {}; decoding may use the CPU",
+                    info.name
+                );
+            }
             let output_info = session.configure_video_decoder(
                 input_subtype, output_subtype, width, height, 30, 1,
             ).map_err(|software_error| format!(
@@ -1101,18 +1112,23 @@ pub(crate) fn activate_video_decoder_for_adapter(
     }
 }
 
-/// Activate a registered software/local MFT. Unlike a hardware transform,
-/// this path does not create or attach a D3D11 device manager.
+/// Activate a local decoder MFT and bind the selected adapter's D3D11
+/// device manager whenever the transform advertises D3D11 awareness. Windows'
+/// inbox H.264/HEVC decoder MFTs can use the GPU this way even when they are
+/// not registered with MFT_ENUM_FLAG_HARDWARE.
 fn activate_software_transform(
+    info: &wgpu::AdapterInfo,
     category: windows::core::GUID,
     input: MFT_REGISTER_TYPE_INFO,
     output: Option<MFT_REGISTER_TYPE_INFO>,
 ) -> Result<AdapterMftSession, String> {
     let runtime = MediaFoundation::acquire()?;
     let com = ComApartment::mta()?;
-    // MFT_ENUM_FLAG is a transparent u32 wrapper in windows-rs.
-    // 0x01=sync, 0x02=async, 0x10=local, 0x40=sort/filter.
-    let flags = MFT_ENUM_FLAG(0x01 | 0x02 | 0x10 | 0x40);
+    let device_manager = d3d11_manager(info).ok();
+    // Select synchronous local MFTs only: this decoder drives ProcessInput /
+    // ProcessOutput synchronously and cannot consume an async MFT correctly.
+    // 0x01=sync, 0x10=local, 0x40=sort/filter.
+    let flags = MFT_ENUM_FLAG(0x01 | 0x10 | 0x40);
     let mut activations: *mut Option<IMFActivate> = ptr::null_mut();
     let mut count = 0u32;
     let result = unsafe {
@@ -1136,13 +1152,24 @@ fn activate_software_transform(
         let Some(activation) = slot.take() else { continue; };
         match unsafe { activation.ActivateObject::<IMFTransform>() } {
             Ok(transform) => {
+                let d3d11_aware = match device_manager.as_ref() {
+                    Some(manager) => match manager.attach_if_d3d_aware(&transform) {
+                        Ok(aware) => aware,
+                        Err(error) => {
+                            failures.push(format!("D3D11 device-manager attachment failed: {error}"));
+                            let _ = unsafe { activation.ShutdownObject() };
+                            continue;
+                        }
+                    },
+                    None => false,
+                };
                 free_activations(activations, count);
                 return Ok(AdapterMftSession {
                     session: MftSession {
                         transform, activation, _runtime: runtime, _com: com,
                     },
-                    _device_manager: None,
-                    d3d11_aware: false,
+                    _device_manager: device_manager,
+                    d3d11_aware,
                 });
             }
             Err(error) => failures.push(error.to_string()),
