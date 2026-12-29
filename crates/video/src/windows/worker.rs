@@ -78,7 +78,8 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                     let mut samples = Vec::new();
                     loop { match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
                         MfOutputStatus::Sample(sample) => {
-                            let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps);
+                            let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps)
+                                .ok_or_else(|| "Media Foundation returned timestamp 0 but no input timestamp is pending".to_string())?;
                             samples.push(DecodedFrame { timestamp_100ns: output_timestamp, data: sample.data });
                         },
                         MfOutputStatus::NeedMoreInput => break,
@@ -129,9 +130,9 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
 /// even though input samples were assigned unique timestamps. Preserve exact
 /// matches when available; for the zero-timestamp case, recover the oldest
 /// outstanding input token rather than dropping the decoded frame.
-fn resolve_mf_output_timestamp(timestamp: i64, pending: &mut VecDeque<i64>) -> i64 {
+fn resolve_mf_output_timestamp(timestamp: i64, pending: &mut VecDeque<i64>) -> Option<i64> {
     if let Some(position) = pending.iter().position(|&candidate| candidate == timestamp) {
-        return pending.remove(position).unwrap_or(timestamp);
+        return pending.remove(position);
     }
     if timestamp == 0 {
         if let Some(oldest) = pending.pop_front() {
@@ -260,7 +261,7 @@ mod tests {
     fn exact_output_timestamp_matches_its_input_even_when_reordered() {
         let mut pending = VecDeque::from([10_000_000, 20_000_000, 30_000_000]);
 
-        assert_eq!(resolve_mf_output_timestamp(30_000_000, &mut pending), 30_000_000);
+        assert_eq!(resolve_mf_output_timestamp(30_000_000, &mut pending), Some(30_000_000));
         assert_eq!(pending, VecDeque::from([10_000_000, 20_000_000]));
     }
 
@@ -268,15 +269,21 @@ mod tests {
     fn missing_zero_timestamp_uses_oldest_pending_input_as_fallback() {
         let mut pending = VecDeque::from([10_000_000, 20_000_000]);
 
-        assert_eq!(resolve_mf_output_timestamp(0, &mut pending), 10_000_000);
+        assert_eq!(resolve_mf_output_timestamp(0, &mut pending), Some(10_000_000));
         assert_eq!(pending, VecDeque::from([20_000_000]));
+    }
+
+    #[test]
+    fn zero_timestamp_with_no_pending_input_is_not_mapped_to_zero() {
+        let mut pending = VecDeque::new();
+        assert_eq!(resolve_mf_output_timestamp(0, &mut pending), None);
     }
 
     #[test]
     fn unknown_nonzero_timestamp_does_not_consume_pending_inputs() {
         let mut pending = VecDeque::from([10_000_000, 20_000_000]);
 
-        assert_eq!(resolve_mf_output_timestamp(99_000_000, &mut pending), 99_000_000);
+        assert_eq!(resolve_mf_output_timestamp(99_000_000, &mut pending), Some(99_000_000));
         assert_eq!(pending, VecDeque::from([10_000_000, 20_000_000]));
     }
 }
