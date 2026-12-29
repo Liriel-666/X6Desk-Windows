@@ -57,6 +57,13 @@ impl D3d11vaDecoder {
             count: 1,
             ..Default::default()
         });
+        // Packet and decoded-frame timestamps use the application's 100-ns clock.
+        unsafe {
+            (*decoder.as_mut_ptr()).pkt_timebase = ffmpeg::ffi::AVRational {
+                num: 1,
+                den: 10_000_000,
+            };
+        }
         let opened = decoder.open_as(codec_impl)
             .map_err(|error| format!("opening FFmpeg D3D11VA {codec_name} decoder failed: {error}"))?;
         let decoder = opened.video()
