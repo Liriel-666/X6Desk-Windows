@@ -9,6 +9,7 @@ use crate::{
     pic::Codec,
     stream::{Cfg, Packet, Rate},
 };
+use super::ffmpeg_backend::AmfEncoder;
 use std::{
     collections::VecDeque,
     sync::{
@@ -511,15 +512,28 @@ impl Encoder {
         };
         let bitrate = u32::try_from(bitrate)
             .map_err(|_| Error::Bad("Media Foundation bitrate exceeds 32-bit range"))?;
-        let worker: Box<dyn super::worker::EncoderBackend> = Box::new(super::worker::EncoderWorker::new(
-            gpu.adapter.get_info(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop,
-        ).map_err(|e| Error::Gpu(format!("Windows encoder startup: {e}")))?);
+        let adapter = gpu.adapter.get_info();
+        let worker: Box<dyn super::worker::EncoderBackend> = if adapter.vendor == 0x1002 {
+            match AmfEncoder::new(cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop) {
+                Ok(encoder) => {
+                    eprintln!("x5desk: FFmpeg AMD AMF {} encoder ready on {} ({}x{})",
+                        if cfg.codec == Codec::H265 { "HEVC" } else { "H.264" },
+                        adapter.name, cfg.w, cfg.h);
+                    Box::new(encoder)
+                }
+                Err(amf_error) => {
+                    eprintln!("x5desk: AMD AMF unavailable ({amf_error}); trying Media Foundation");
+                    Box::new(super::worker::EncoderWorker::new(
+                        adapter.clone(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop,
+                    ).map_err(|e| Error::Gpu(format!("Windows encoder startup (AMF: {amf_error}; Media Foundation: {e})")))?)
+                }
+            }
+        } else {
+            Box::new(super::worker::EncoderWorker::new(
+                adapter.clone(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop,
+            ).map_err(|e| Error::Gpu(format!("Windows encoder startup: {e}")))?)
+        };
         let input = Input::new(gpu, cfg)?;
-        eprintln!(
-            "x5desk: Windows Media Foundation {} encoder ready on {} ({}x{})",
-            if cfg.codec == Codec::H265 { "HEVC" } else { "H.264" },
-            gpu.adapter.get_info().name, cfg.w, cfg.h
-        );
         Ok(Encoder {
             input, params: Vec::new(), levels: 1, frame: 0, cfg: *cfg,
             worker, packets: VecDeque::new(), next_packet: 0, next_dts: 0,
