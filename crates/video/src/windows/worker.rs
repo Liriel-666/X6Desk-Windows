@@ -132,13 +132,12 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
 /// matches when available; for the zero-timestamp case, recover the oldest
 /// outstanding input token rather than dropping the decoded frame.
 fn resolve_mf_output_timestamp(timestamp: i64, pending: &mut VecDeque<i64>) -> Option<i64> {
+    if timestamp == 0 {
+        // Zero is not a valid token. Recover only when an input is outstanding.
+        return pending.pop_front();
+    }
     if let Some(position) = pending.iter().position(|&candidate| candidate == timestamp) {
         return pending.remove(position);
-    }
-    if timestamp == 0 {
-        if let Some(oldest) = pending.pop_front() {
-            return Some(oldest);
-        }
     }
     Some(timestamp)
 }
