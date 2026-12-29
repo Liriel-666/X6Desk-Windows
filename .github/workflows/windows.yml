@@ -39,7 +39,6 @@ jobs:
           $installedRoot = Join-Path $PWD "vcpkg_installed/x64-windows"
           "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VCPKG_INSTALLED_DIR=$installedRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "FFMPEG_DIR=$installedRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
           $llvmBin = "C:\Program Files\LLVM\bin"
           if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) {
             choco install llvm --yes --no-progress
