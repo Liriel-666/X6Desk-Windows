@@ -79,7 +79,7 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                     loop { match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
                         MfOutputStatus::Sample(sample) => {
                             let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps)
-                                .ok_or_else(|| "Media Foundation returned timestamp 0 that cannot be correlated unambiguously with a pending input".to_string())?;
+                                .ok_or_else(|| format!("Media Foundation output timestamp {} cannot be correlated unambiguously with pending inputs", sample.timestamp_100ns))?;
                             samples.push(DecodedFrame { timestamp_100ns: output_timestamp, data: sample.data });
                         },
                         MfOutputStatus::NeedMoreInput => break,
@@ -104,7 +104,7 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                         match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
                             MfOutputStatus::Sample(sample) => {
                                 let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps)
-                                    .ok_or_else(|| "Media Foundation returned timestamp 0 during drain that cannot be correlated unambiguously with a pending input".to_string())?;
+                                    .ok_or_else(|| format!("Media Foundation drain output timestamp {} cannot be correlated unambiguously with pending inputs", sample.timestamp_100ns))?;
                                 samples.push(DecodedFrame { timestamp_100ns: output_timestamp, data: sample.data });
                             },
                             MfOutputStatus::NeedMoreInput => break,
@@ -141,7 +141,7 @@ fn resolve_mf_output_timestamp(timestamp: i64, pending: &mut VecDeque<i64>) -> O
     if let Some(position) = pending.iter().position(|&candidate| candidate == timestamp) {
         return pending.remove(position);
     }
-    Some(timestamp)
+    None
 }
 
 /// Dedicated Media Foundation encoder worker. All COM/MFT interfaces are
@@ -285,10 +285,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_nonzero_timestamp_does_not_consume_pending_inputs() {
+    fn unknown_nonzero_timestamp_is_rejected_without_consuming_pending_inputs() {
         let mut pending = VecDeque::from([10_000_000, 20_000_000]);
 
-        assert_eq!(resolve_mf_output_timestamp(99_000_000, &mut pending), Some(99_000_000));
+        assert_eq!(resolve_mf_output_timestamp(99_000_000, &mut pending), None);
         assert_eq!(pending, VecDeque::from([10_000_000, 20_000_000]));
     }
 }
