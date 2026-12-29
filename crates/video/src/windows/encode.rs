@@ -438,7 +438,7 @@ fn split_annex_b(data: &[u8], out: &mut Vec<std::ops::Range<usize>>) {
     }
 }
 
-/// Split an access unit into NAL ranges. Media Foundation encoders can expose
+/// Split an access unit into NAL ranges. Windows encoders can expose
 /// either Annex-B start codes or four-byte big-endian length prefixes. The
 /// latter is normalized here; MP4 packet assembly always emits Annex-B.
 fn split_access_unit(data: &[u8], out: &mut Vec<std::ops::Range<usize>>) -> bool {
@@ -485,7 +485,7 @@ fn validate_config(cfg: &Cfg) -> Result<()> {
     Ok(())
 }
 
-/// Windows Media Foundation encoder connected to the export-facing API.
+/// Windows Windows encoder connected to the export-facing API.
 pub struct Encoder {
     pub input: Arc<Input>,
     /// Codec parameter sets collected from the first encoder access unit.
@@ -555,7 +555,7 @@ impl Encoder {
         let requested_keyframe = self.input.key.swap(false, Relaxed);
         let force_keyframe = frame == 0 || frame % u64::from(self.cfg.gop) == 0 || requested_keyframe;
         let samples = self.worker.submit(bytes, timestamp, duration, force_keyframe)
-            .map_err(|e| Error::Gpu(format!("Media Foundation frame submission: {e}")))?;
+            .map_err(|e| Error::Gpu(format!("Windows encoder frame submission: {e}")))?;
         self.accept_samples(samples)?;
         self.frame += 1;
         Ok(frame)
@@ -564,7 +564,7 @@ impl Encoder {
     /// Drain delayed pictures after the producer closes its frame channel.
     pub fn finish(&mut self) -> Result<()> {
         let samples = self.worker.drain()
-            .map_err(|e| Error::Gpu(format!("draining Media Foundation encoder: {e}")))?;
+            .map_err(|e| Error::Gpu(format!("draining Windows encoder: {e}")))?;
         self.accept_samples(samples)
     }
 
@@ -572,7 +572,7 @@ impl Encoder {
         for sample in samples {
             let mut ranges = Vec::new();
             if !split_access_unit(&sample.data, &mut ranges) {
-                return Err(Error::Gpu("Media Foundation encoder returned an invalid NAL access unit (expected Annex-B or four-byte length prefixes)".into()));
+                return Err(Error::Gpu("Windows encoder returned an invalid NAL access unit (expected Annex-B or four-byte length prefixes)".into()));
             }
             let mut packet = Packet::default();
             let mut key = false;
@@ -606,7 +606,7 @@ impl Encoder {
                 continue;
             }
             if self.params.is_empty() {
-                return Err(Error::Gpu("Media Foundation encoder did not provide the codec parameter sets required for MP4".into()));
+                return Err(Error::Gpu("Windows encoder did not provide the codec parameter sets required for MP4".into()));
             }
             // Input timestamps are quantized to 100-ns units. Round when
             // mapping them back to frame ticks so rates such as 30000/1001 do
@@ -617,7 +617,7 @@ impl Encoder {
                     + frame_scale / 2) / frame_scale,
             ).map_err(|_| Error::Bad("encoded timestamp overflow"))?;
             if frame_pts < 0 {
-                return Err(Error::Gpu("Media Foundation encoder returned a negative presentation timestamp".into()));
+                return Err(Error::Gpu("Windows encoder returned a negative presentation timestamp".into()));
             }
             packet.frame = frame_pts as u64;
             packet.pts = frame_pts;
