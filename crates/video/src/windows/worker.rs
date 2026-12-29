@@ -1,7 +1,7 @@
 //! Dedicated Media Foundation decoder worker. COM/MFT objects never cross threads.
 use super::mf::{self, AdapterMftSession, MfOutputStatus};
 use crate::pic::Codec;
-use std::{sync::mpsc::{self, Sender, SyncSender}, thread::{self, JoinHandle}};
+use std::{collections::VecDeque, sync::mpsc::{self, Sender, SyncSender}, thread::{self, JoinHandle}};
 /// Backend-neutral decoded frame returned by a Windows codec worker.
 /// Timestamps use the shared 100-ns time base; pixel data is tightly packed NV12/P010.
 #[derive(Debug)]
@@ -68,28 +68,36 @@ impl Drop for DecoderWorker {
 }
 fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Media::MediaFoundation::MFT_OUTPUT_STREAM_INFO,
     output_subtype: windows::core::GUID, width: u32, height: u32, deep: bool, rx: mpsc::Receiver<Command>) {
+    let mut pending_timestamps = VecDeque::new();
     while let Ok(command) = rx.recv() {
         match command {
             Command::Submit { data, timestamp, duration, reply } => {
                 let result = (|| {
                     session.submit_access_unit(0, &data, timestamp, duration)?;
+                    pending_timestamps.push_back(timestamp);
                     let mut samples = Vec::new();
                     loop { match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
-                        MfOutputStatus::Sample(sample) => samples.push(DecodedFrame { timestamp_100ns: sample.timestamp_100ns, data: sample.data }),
+                        MfOutputStatus::Sample(sample) => {
+                            let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps);
+                            samples.push(DecodedFrame { timestamp_100ns: output_timestamp, data: sample.data });
+                        },
                         MfOutputStatus::NeedMoreInput => break,
                         MfOutputStatus::StreamChange => *output_info = session.renegotiate_video_decoder_output(0, output_subtype, width, height)?,
                     }}
                     Ok(samples)
                 })(); let _ = reply.send(result);
             }
-            Command::Flush { reply } => { let _ = reply.send(session.flush_stream()); }
+            Command::Flush { reply } => { pending_timestamps.clear(); let _ = reply.send(session.flush_stream()); }
             Command::Drain { reply } => {
                 let result = (|| {
                     session.drain_stream()?;
                     let mut samples = Vec::new();
                     loop {
                         match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
-                            MfOutputStatus::Sample(sample) => samples.push(DecodedFrame { timestamp_100ns: sample.timestamp_100ns, data: sample.data }),
+                            MfOutputStatus::Sample(sample) => {
+                                let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps);
+                                samples.push(DecodedFrame { timestamp_100ns: output_timestamp, data: sample.data });
+                            },
                             MfOutputStatus::NeedMoreInput => break,
                             MfOutputStatus::StreamChange => *output_info = session.renegotiate_video_decoder_output(0, output_subtype, width, height)?,
                         }
@@ -102,6 +110,22 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
         }
     }
     let _ = session.end_streaming();
+}
+
+/// Some Media Foundation decoder MFTs return output samples with timestamp 0
+/// even though input samples were assigned unique timestamps. Preserve exact
+/// matches when available; for the zero-timestamp case, recover the oldest
+/// outstanding input token rather than dropping the decoded frame.
+fn resolve_mf_output_timestamp(timestamp: i64, pending: &mut VecDeque<i64>) -> i64 {
+    if let Some(position) = pending.iter().position(|&candidate| candidate == timestamp) {
+        return pending.remove(position).unwrap_or(timestamp);
+    }
+    if timestamp == 0 {
+        if let Some(oldest) = pending.pop_front() {
+            return oldest;
+        }
+    }
+    timestamp
 }
 
 /// Dedicated Media Foundation encoder worker. All COM/MFT interfaces are
