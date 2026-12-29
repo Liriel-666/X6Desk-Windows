@@ -79,7 +79,7 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                     loop { match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
                         MfOutputStatus::Sample(sample) => {
                             let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps)
-                                .ok_or_else(|| "Media Foundation returned timestamp 0 but no input timestamp is pending".to_string())?;
+                                .ok_or_else(|| "Media Foundation returned timestamp 0 that cannot be correlated unambiguously with a pending input".to_string())?;
                             samples.push(DecodedFrame { timestamp_100ns: output_timestamp, data: sample.data });
                         },
                         MfOutputStatus::NeedMoreInput => break,
@@ -104,7 +104,7 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                         match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
                             MfOutputStatus::Sample(sample) => {
                                 let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps)
-                                    .ok_or_else(|| "Media Foundation returned timestamp 0 during drain but no input timestamp is pending".to_string())?;
+                                    .ok_or_else(|| "Media Foundation returned timestamp 0 during drain that cannot be correlated unambiguously with a pending input".to_string())?;
                                 samples.push(DecodedFrame { timestamp_100ns: output_timestamp, data: sample.data });
                             },
                             MfOutputStatus::NeedMoreInput => break,
@@ -133,8 +133,10 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
 /// outstanding input token rather than dropping the decoded frame.
 fn resolve_mf_output_timestamp(timestamp: i64, pending: &mut VecDeque<i64>) -> Option<i64> {
     if timestamp == 0 {
-        // Zero is not a valid token. Recover only when an input is outstanding.
-        return pending.pop_front();
+        // A FIFO fallback is only unambiguous when exactly one input is
+        // outstanding. With multiple inputs, decoder reordering (B-frames)
+        // makes guessing the corresponding presentation slot unsafe.
+        return if pending.len() == 1 { pending.pop_front() } else { None };
     }
     if let Some(position) = pending.iter().position(|&candidate| candidate == timestamp) {
         return pending.remove(position);
@@ -266,11 +268,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_zero_timestamp_uses_oldest_pending_input_as_fallback() {
-        let mut pending = VecDeque::from([10_000_000, 20_000_000]);
+    fn missing_zero_timestamp_uses_fallback_only_for_one_pending_input() {
+        let mut single = VecDeque::from([10_000_000]);
+        assert_eq!(resolve_mf_output_timestamp(0, &mut single), Some(10_000_000));
+        assert!(single.is_empty());
 
-        assert_eq!(resolve_mf_output_timestamp(0, &mut pending), Some(10_000_000));
-        assert_eq!(pending, VecDeque::from([20_000_000]));
+        let mut ambiguous = VecDeque::from([10_000_000, 20_000_000]);
+        assert_eq!(resolve_mf_output_timestamp(0, &mut ambiguous), None);
+        assert_eq!(ambiguous, VecDeque::from([10_000_000, 20_000_000]));
     }
 
     #[test]
