@@ -85,7 +85,14 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                         MfOutputStatus::StreamChange => *output_info = session.renegotiate_video_decoder_output(0, output_subtype, width, height)?,
                     }}
                     Ok(samples)
-                })(); let _ = reply.send(result);
+                })();
+                // A failed ProcessOutput/drain attempt may leave the transform's
+                // output state ambiguous. Do not let stale input timestamps be
+                // assigned to frames produced by a later submission.
+                if result.is_err() {
+                    pending_timestamps.clear();
+                }
+                let _ = reply.send(result);
             }
             Command::Flush { reply } => { pending_timestamps.clear(); let _ = reply.send(session.flush_stream()); }
             Command::Drain { reply } => {
