@@ -137,10 +137,10 @@ fn resolve_mf_output_timestamp(timestamp: i64, pending: &mut VecDeque<i64>) -> O
     }
     if timestamp == 0 {
         if let Some(oldest) = pending.pop_front() {
-            return oldest;
+            return Some(oldest);
         }
     }
-    timestamp
+    Some(timestamp)
 }
 
 /// Dedicated Media Foundation encoder worker. All COM/MFT interfaces are
