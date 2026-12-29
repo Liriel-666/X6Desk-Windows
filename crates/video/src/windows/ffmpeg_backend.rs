@@ -55,7 +55,7 @@ impl D3d11vaDecoder {
         decoder.set_threading(ffmpeg::codec::threading::Config {
             kind: ffmpeg::codec::threading::Type::Frame,
             count: 1,
-            safe: true,
+            ..Default::default()
         });
         let opened = decoder.open_as(codec_impl)
             .map_err(|error| format!("opening FFmpeg D3D11VA {codec_name} decoder failed: {error}"))?;
