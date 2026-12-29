@@ -19,6 +19,7 @@ use std::{
 };
 
 pub const OUT: usize = MIN_OUT;
+const TIMESTAMP_TOKEN_STEP: i64 = 10_000_000; // One second in MF's 100-ns clock.
 const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
     .union(wgpu::TextureUsages::COPY_SRC)
     .union(wgpu::TextureUsages::COPY_DST);
@@ -209,8 +210,8 @@ impl TimestampSlots {
     /// The caller writes this token to IMFSample::SetSampleTime and later
     /// uses the returned output timestamp to recover the presentation slot.
     fn insert(&mut self, _source_pts_100ns: i64, frame: u64) -> Option<i64> {
-        let timestamp = self.next_timestamp;
-        self.next_timestamp = timestamp.checked_add(1)?;
+        let timestamp = self.next_timestamp.checked_mul(TIMESTAMP_TOKEN_STEP)?;
+        self.next_timestamp = self.next_timestamp.checked_add(1)?;
         self.by_timestamp.insert(timestamp, frame);
         Some(timestamp)
     }
@@ -516,7 +517,7 @@ mod tests {
         let second = slots.insert(1, 1).unwrap();
         let third = slots.insert(2, 2).unwrap();
 
-        assert_eq!((first, second, third), (0, 1, 2));
+        assert_eq!((first, second, third), (0, TIMESTAMP_TOKEN_STEP, 2 * TIMESTAMP_TOKEN_STEP));
         assert_eq!(slots.take(third), Some(2));
         assert_eq!(slots.take(first), Some(0));
         assert_eq!(slots.take(second), Some(1));
@@ -558,6 +559,7 @@ mod tests {
         assert_eq!(slots.insert(70_000, 12), None);
         slots.clear();
         assert_eq!(slots.insert(80_000, 13), Some(0));
+        assert_eq!(slots.insert(80_000, 14), Some(TIMESTAMP_TOKEN_STEP));
     }
 
     #[test]
