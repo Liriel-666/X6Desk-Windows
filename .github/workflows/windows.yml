@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -36,6 +39,13 @@ jobs:
           $installedRoot = Join-Path $PWD "vcpkg_installed/x64-windows"
           "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VCPKG_INSTALLED_DIR=$installedRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "FFMPEG_DIR=$installedRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) {
+            choco install llvm --yes --no-progress
+          }
+          if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "LLVM libclang.dll is required by ffmpeg-sys-the-third bindgen" }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append
           # Use the runner's checked-out vcpkg ports in classic manifest resolution.
           # A pinned historical baseline can be incompatible with newer transitive port manifests.
           vcpkg install --triplet x64-windows
@@ -49,6 +59,12 @@ jobs:
           if ($encoders -notmatch "h264_amf") { throw "FFmpeg build does not expose h264_amf" }
           if ($encoders -notmatch "hevc_amf") { throw "FFmpeg build does not expose hevc_amf" }
           Write-Host "FFmpeg D3D11VA, H.264 AMF and HEVC AMF are available in the SDK build."
+          if (-not (Test-Path (Join-Path $installedRoot "include/libavcodec/avcodec.h"))) { throw "FFmpeg development headers were not installed" }
+          if (-not (Test-Path (Join-Path $installedRoot "lib/avcodec.lib"))) { throw "FFmpeg MSVC import library was not installed" }
+          if (-not (Test-Path (Join-Path $installedRoot "lib/avformat.lib"))) { throw "FFmpeg avformat import library was not installed" }
+          if (-not (Test-Path (Join-Path $installedRoot "lib/swscale.lib"))) { throw "FFmpeg swscale import library was not installed" }
+      - name: Resolve and compile FFmpeg Rust bindings
+        run: cargo check -p video
       - name: Test Windows video crate
         run: cargo test --locked -p video --lib
       - name: Test Windows camera link
@@ -98,3 +114,14 @@ jobs:
           name: x6desk-windows-x64-portable
           path: x6desk-windows-x64-portable.zip
           if-no-files-found: error
+      - name: Commit resolved FFmpeg dependency lockfile
+        if: success() && github.ref == 'refs/heads/windows-portable-x6'
+        shell: pwsh
+        run: |
+          git add Cargo.lock
+          if (-not (git diff --cached --quiet)) {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update Cargo.lock for FFmpeg bindings"
+            git push origin HEAD:windows-portable-x6
+          }
