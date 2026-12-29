@@ -197,12 +197,19 @@ fn advance_free(free: &mut u64, frame: u64) -> bool {
 /// Maps Media Foundation presentation timestamps back to submitted ring slots.
 /// A FIFO per timestamp is required: some sources legitimately repeat PTS values,
 /// and MFT output may arrive in decode order rather than submission order.
-#[derive(Default)]
 struct TimestampSlots {
     /// Media Foundation timestamps are private frame tokens, not MP4 PTS values.
     /// Tokens must be unique even when the source contains duplicate PTS values.
     by_timestamp: BTreeMap<i64, u64>,
     next_timestamp: i64,
+}
+
+impl Default for TimestampSlots {
+    fn default() -> Self {
+        // Zero is commonly returned by MFTs that discard input timestamps.
+        // Keep it outside the set of valid frame tokens.
+        Self { by_timestamp: BTreeMap::new(), next_timestamp: 1 }
+    }
 }
 
 impl TimestampSlots {
@@ -222,7 +229,7 @@ impl TimestampSlots {
 
     fn clear(&mut self) {
         self.by_timestamp.clear();
-        self.next_timestamp = 0;
+        self.next_timestamp = 1;
     }
 
     #[cfg(test)]
@@ -517,7 +524,7 @@ mod tests {
         let second = slots.insert(1, 1).unwrap();
         let third = slots.insert(2, 2).unwrap();
 
-        assert_eq!((first, second, third), (0, TIMESTAMP_TOKEN_STEP, 2 * TIMESTAMP_TOKEN_STEP));
+        assert_eq!((first, second, third), (TIMESTAMP_TOKEN_STEP, 2 * TIMESTAMP_TOKEN_STEP, 3 * TIMESTAMP_TOKEN_STEP));
         assert_eq!(slots.take(third), Some(2));
         assert_eq!(slots.take(first), Some(0));
         assert_eq!(slots.take(second), Some(1));
@@ -558,8 +565,8 @@ mod tests {
         };
         assert_eq!(slots.insert(70_000, 12), None);
         slots.clear();
-        assert_eq!(slots.insert(80_000, 13), Some(0));
-        assert_eq!(slots.insert(80_000, 14), Some(TIMESTAMP_TOKEN_STEP));
+        assert_eq!(slots.insert(80_000, 13), Some(TIMESTAMP_TOKEN_STEP));
+        assert_eq!(slots.insert(80_000, 14), Some(2 * TIMESTAMP_TOKEN_STEP));
     }
 
     #[test]
