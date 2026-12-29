@@ -70,9 +70,12 @@ impl D3d11vaDecoder {
         // cannot initialize on this machine.
         unsafe {
             let mut device: *mut ffmpeg::ffi::AVBufferRef = std::ptr::null_mut();
+            let device_type = ffmpeg::ffi::av_hwdevice_find_type_by_name(
+                b\"d3d11va\\0\".as_ptr().cast(),
+            );
             let result = ffmpeg::ffi::av_hwdevice_ctx_create(
                 &mut device,
-                ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA,
+                device_type,
                 std::ptr::null(),
                 std::ptr::null_mut(),
                 0,
