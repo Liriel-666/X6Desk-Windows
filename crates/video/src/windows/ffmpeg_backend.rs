@@ -5,7 +5,7 @@
 //! AMF codec context and returns ordinary H.264/HEVC access units.
 use super::worker::{DecodedFrame, DecoderBackend, EncodedPacket, EncoderBackend};
 use crate::pic::Codec;
-use ffmpeg_the_third as ffmpeg;
+use ffmpeg;
 use std::sync::{Mutex, OnceLock};
 
 static FFMPEG_INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
