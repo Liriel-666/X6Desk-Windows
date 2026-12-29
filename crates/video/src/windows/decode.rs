@@ -319,8 +319,20 @@ impl Decoder {
             ]
         }).collect();
 
-        let worker: Box<dyn DecoderBackend> = Box::new(DecoderWorker::new(gpu.adapter.get_info(), codec, w, h, deep)
-            .map_err(|e| Error::Gpu(format!("Windows decoder startup: {e}")))?);
+        let adapter = gpu.adapter.get_info();
+        let worker: Box<dyn DecoderBackend> = match super::ffmpeg_backend::D3d11vaDecoder::new(codec, w, h, deep) {
+            Ok(decoder) => {
+                eprintln!("x5desk: FFmpeg D3D11VA {} decoder ready on {} ({}x{})",
+                    if codec == Codec::H265 { "HEVC" } else { "H.264" },
+                    adapter.name, w, h);
+                Box::new(decoder)
+            }
+            Err(ffmpeg_error) => {
+                eprintln!("x5desk: FFmpeg D3D11VA unavailable ({ffmpeg_error}); trying Media Foundation");
+                Box::new(DecoderWorker::new(adapter, codec, w, h, deep)
+                    .map_err(|mf_error| Error::Gpu(format!("Windows decoder startup (D3D11VA: {ffmpeg_error}; Media Foundation: {mf_error})")))?)
+            }
+        };
 
         Ok(Decoder {
             ring: Arc::new(Ring {
