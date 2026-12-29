@@ -10,6 +10,33 @@ use std::sync::{Mutex, OnceLock};
 
 static FFMPEG_INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 
+/// Select only the D3D11 hardware pixel format. Returning AV_PIX_FMT_NONE
+/// makes decoder startup fail rather than silently switching to software.
+unsafe extern "C" fn select_d3d11_format(
+    _context: *mut ffmpeg::ffi::AVCodecContext,
+    formats: *const ffmpeg::ffi::AVPixelFormat,
+) -> ffmpeg::ffi::AVPixelFormat {
+    unsafe {
+        if formats.is_null() {
+            return ffmpeg::format::Pixel::None.into();
+        }
+        let wanted: ffmpeg::ffi::AVPixelFormat = ffmpeg::format::Pixel::D3D11.into();
+        let none: ffmpeg::ffi::AVPixelFormat = ffmpeg::format::Pixel::None.into();
+        let mut current = formats;
+        loop {
+            let format = *current;
+            if format == none {
+                return none;
+            }
+            if format == wanted {
+                return format;
+            }
+            current = current.add(1);
+        }
+    }
+}
+
+
 fn initialize() -> std::result::Result<(), String> {
     FFMPEG_INIT
         .get_or_init(|| ffmpeg::init().map_err(|error| format!("FFmpeg initialization failed: {error}")))
@@ -51,6 +78,7 @@ impl D3d11vaDecoder {
                 return Err(format!("creating FFmpeg D3D11VA device failed ({result})"));
             }
             (*decoder.as_mut_ptr()).hw_device_ctx = device;
+            (*decoder.as_mut_ptr()).get_format = Some(select_d3d11_format);
         }
         decoder.set_threading(ffmpeg::codec::threading::Config {
             kind: ffmpeg::codec::threading::Type::Frame,
