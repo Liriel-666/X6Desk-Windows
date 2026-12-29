@@ -442,15 +442,19 @@ impl Decoder {
         let outputs = match self.worker.submit(annex_b, token, duration_100ns) {
             Ok(outputs) => { self.parameter_sets_pending = false; outputs },
             Err(error) => {
-                // The worker flushes its MFT after an output failure. Drop every
-                // outstanding token from that stream epoch as its corresponding
-                // output may have been consumed and discarded by ProcessOutput.
+                // A failed submission may have consumed input or output before
+                // reporting the error. Reset the backend and abandon all tokens
+                // from this stream epoch rather than matching them to later frames.
+                let flush_error = self.worker.flush().err();
                 for stale_frame in self.timestamps.by_timestamp.values().copied() {
                     self.ring.mark_ready(stale_frame);
                 }
                 self.timestamps.clear();
                 self.failed = self.failed.saturating_add(1);
-                return Err(Error::Gpu(format!("Media Foundation decode: {error}")));
+                let detail = flush_error
+                    .map(|flush| format!("{error}; decoder reset also failed: {flush}"))
+                    .unwrap_or(error);
+                return Err(Error::Gpu(format!("Windows decoder: {detail}")));
             }
         };
         for output in outputs {
