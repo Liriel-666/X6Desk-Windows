@@ -48,6 +48,7 @@ jobs:
           # Use the runner's checked-out vcpkg ports in classic manifest resolution.
           # A pinned historical baseline can be incompatible with newer transitive port manifests.
           vcpkg install --triplet x64-windows
+          "FFMPEG_DIR=$installedRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
           if (-not (Test-Path $installedRoot)) { throw "vcpkg manifest install directory was not created: $installedRoot" }
           $ffmpeg = Get-ChildItem -Path (Join-Path $installedRoot "tools") -Filter ffmpeg.exe -Recurse -File |
             Select-Object -First 1 -ExpandProperty FullName
