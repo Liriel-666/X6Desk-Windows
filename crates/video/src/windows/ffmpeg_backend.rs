@@ -58,9 +58,10 @@ impl D3d11vaDecoder {
         let codec_name = match codec { Codec::H264 => "h264", Codec::H265 => "hevc" };
         let codec_impl = ffmpeg::decoder::find_by_name(codec_name)
             .ok_or_else(|| format!("FFmpeg {codec_name} decoder is unavailable"))?;
-        let mut decoder = ffmpeg::codec::context::Context::new_with_codec(codec_impl)
-            .decoder().video()
-            .map_err(|error| format!("creating FFmpeg {codec_name} decoder failed: {error}"))?;
+        // Configure the unopened AVCodecContext first. Decoder::video()
+        // opens immediately, which would be too late to attach hw_device_ctx
+        // and the D3D11 pixel-format selector.
+        let mut decoder = ffmpeg::codec::context::Context::new_with_codec(codec_impl).decoder();
 
         // Let FFmpeg create the D3D11VA device. A null device name asks FFmpeg
         // to use its default adapter; callers can still fall back to MF if it
