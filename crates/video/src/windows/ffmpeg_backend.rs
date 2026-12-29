@@ -6,7 +6,7 @@
 use super::worker::{EncodedPacket, EncoderBackend};
 use crate::pic::Codec;
 use ffmpeg_the_third as ffmpeg;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 static FFMPEG_INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 
@@ -20,7 +20,7 @@ fn initialize() -> std::result::Result<(), String> {
 /// No software encoder is substituted here: startup fails if the AMF encoder
 /// is absent or rejects the requested pixel format/profile.
 pub(crate) struct AmfEncoder {
-    encoder: ffmpeg::encoder::video::Encoder,
+    encoder: Mutex<ffmpeg::encoder::video::Encoder>,
     width: u32,
     height: u32,
     deep: bool,
@@ -39,8 +39,7 @@ impl AmfEncoder {
         initialize()?;
         let name = match (codec, deep) {
             (Codec::H264, false) => "h264_amf",
-            (Codec::H265, false) => "hevc_amf",
-            (Codec::H265, true) => "hevc_amf",
+            (Codec::H265, false) | (Codec::H265, true) => "hevc_amf",
             (Codec::H264, true) => return Err("AMF H.264 10-bit encoding is not supported".into()),
         };
         let codec_impl = ffmpeg::encoder::find_by_name(name)
@@ -54,14 +53,12 @@ impl AmfEncoder {
         video.set_format(if deep { ffmpeg::format::Pixel::P010LE } else { ffmpeg::format::Pixel::NV12 });
         video.set_bit_rate(bitrate as usize);
         video.set_gop(gop);
-        // Keep packet timestamps one-to-one with submitted presentation times.
-        // This also avoids hidden B-frame delay in the synchronous export API.
         video.set_max_b_frames(0);
         video.set_time_base((1, 10_000_000));
         video.set_frame_rate(Some((frame_rate[0] as i32, frame_rate[1] as i32)));
         let encoder = video.open_as(codec_impl)
             .map_err(|error| format!("opening AMD {name} encoder failed: {error}"))?;
-        Ok(Self { encoder, width, height, deep })
+        Ok(Self { encoder: Mutex::new(encoder), width, height, deep })
     }
 
     fn make_frame(&self, bytes: &[u8], timestamp: i64) -> std::result::Result<ffmpeg::frame::Video, String> {
@@ -98,11 +95,14 @@ impl AmfEncoder {
         Ok(frame)
     }
 
-    fn collect_packets(&mut self, fallback_timestamp: i64) -> std::result::Result<Vec<EncodedPacket>, String> {
+    fn collect_packets(
+        encoder: &mut ffmpeg::encoder::video::Encoder,
+        fallback_timestamp: i64,
+    ) -> std::result::Result<Vec<EncodedPacket>, String> {
         let mut packets = Vec::new();
         loop {
             let mut packet = ffmpeg::Packet::empty();
-            match self.encoder.receive_packet(&mut packet) {
+            match encoder.receive_packet(&mut packet) {
                 Ok(()) => {
                     let data = packet.data().unwrap_or_default();
                     if !data.is_empty() {
@@ -122,17 +122,43 @@ impl AmfEncoder {
 impl EncoderBackend for AmfEncoder {
     fn submit(
         &self,
-        _frame: Vec<u8>,
-        _timestamp: i64,
+        bytes: Vec<u8>,
+        timestamp: i64,
         _duration: i64,
-        _force_keyframe: bool,
+        force_keyframe: bool,
     ) -> std::result::Result<Vec<EncodedPacket>, String> {
-        // Implemented by the mutable adapter below; this method is replaced
-        // through interior ownership in the worker wrapper.
-        Err("AMF encoder requires its mutable session wrapper".into())
+        let mut frame = self.make_frame(&bytes, timestamp)?;
+        if force_keyframe {
+            frame.set_kind(ffmpeg::picture::Type::I);
+        }
+        let mut encoder = self.encoder.lock().unwrap_or_else(|e| e.into_inner());
+        let mut packets = Vec::new();
+        match encoder.send_frame(&frame) {
+            Ok(()) => {}
+            Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+                packets.extend(Self::collect_packets(&mut encoder, timestamp)?);
+                encoder.send_frame(&frame)
+                    .map_err(|error| format!("submitting frame to AMD AMF failed after draining: {error}"))?;
+            }
+            Err(error) => return Err(format!("submitting frame to AMD AMF failed: {error}")),
+        }
+        packets.extend(Self::collect_packets(&mut encoder, timestamp)?);
+        Ok(packets)
     }
 
     fn drain(&self) -> std::result::Result<Vec<EncodedPacket>, String> {
-        Err("AMF encoder requires its mutable session wrapper".into())
+        let mut encoder = self.encoder.lock().unwrap_or_else(|e| e.into_inner());
+        match encoder.send_eof() {
+            Ok(()) | Err(ffmpeg::Error::Eof) => {}
+            Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+                let mut packets = Self::collect_packets(&mut encoder, 0)?;
+                encoder.send_eof()
+                    .map_err(|error| format!("starting AMD AMF drain failed: {error}"))?;
+                packets.extend(Self::collect_packets(&mut encoder, 0)?);
+                return Ok(packets);
+            }
+            Err(error) => return Err(format!("starting AMD AMF drain failed: {error}")),
+        }
+        Self::collect_packets(&mut encoder, 0)
     }
 }
