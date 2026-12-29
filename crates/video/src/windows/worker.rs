@@ -111,6 +111,12 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                     }
                     Ok(samples)
                 })();
+                // Once drain fails, the transform may have consumed an
+                // arbitrary subset of queued inputs. Do not carry those
+                // timestamps into a later stream epoch.
+                if result.is_err() {
+                    pending_timestamps.clear();
+                }
                 let _ = reply.send(result);
             }
             Command::Stop => break,
@@ -244,4 +250,33 @@ impl EncoderBackend for EncoderWorker {
         EncoderWorker::submit(self, frame, timestamp, duration, force_keyframe)
     }
     fn drain(&self) -> Result<Vec<EncodedPacket>, String> { EncoderWorker::drain(self) }
+}
+#[cfg(test)]
+mod tests {
+    use super::resolve_mf_output_timestamp;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn exact_output_timestamp_matches_its_input_even_when_reordered() {
+        let mut pending = VecDeque::from([10_000_000, 20_000_000, 30_000_000]);
+
+        assert_eq!(resolve_mf_output_timestamp(30_000_000, &mut pending), 30_000_000);
+        assert_eq!(pending, VecDeque::from([10_000_000, 20_000_000]));
+    }
+
+    #[test]
+    fn missing_zero_timestamp_uses_oldest_pending_input_as_fallback() {
+        let mut pending = VecDeque::from([10_000_000, 20_000_000]);
+
+        assert_eq!(resolve_mf_output_timestamp(0, &mut pending), 10_000_000);
+        assert_eq!(pending, VecDeque::from([20_000_000]));
+    }
+
+    #[test]
+    fn unknown_nonzero_timestamp_does_not_consume_pending_inputs() {
+        let mut pending = VecDeque::from([10_000_000, 20_000_000]);
+
+        assert_eq!(resolve_mf_output_timestamp(99_000_000, &mut pending), 99_000_000);
+        assert_eq!(pending, VecDeque::from([10_000_000, 20_000_000]));
+    }
 }
