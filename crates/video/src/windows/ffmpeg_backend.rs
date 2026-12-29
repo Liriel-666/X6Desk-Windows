@@ -3,7 +3,7 @@
 //! The first hardware path is AMD AMF encoding. Frames are already read back
 //! as tightly packed NV12/P010 by the shared export pipeline; FFmpeg owns the
 //! AMF codec context and returns ordinary H.264/HEVC access units.
-use super::worker::{EncodedPacket, EncoderBackend};
+use super::worker::{DecodedFrame, DecoderBackend, EncodedPacket, EncoderBackend};
 use crate::pic::Codec;
 use ffmpeg_the_third as ffmpeg;
 use std::sync::{Mutex, OnceLock};
@@ -14,6 +14,145 @@ fn initialize() -> std::result::Result<(), String> {
     FFMPEG_INIT
         .get_or_init(|| ffmpeg::init().map_err(|error| format!("FFmpeg initialization failed: {error}")))
         .clone()
+}
+
+
+/// D3D11VA decoder using FFmpeg's hardware-device context. Frames are
+/// transferred from D3D11 surfaces to NV12/P010 system memory for the
+/// existing wgpu upload ring. The backend rejects software-decoder output.
+pub(crate) struct D3d11vaDecoder {
+    decoder: Mutex<ffmpeg::decoder::Video>,
+    deep: bool,
+}
+
+impl D3d11vaDecoder {
+    pub(crate) fn new(codec: Codec, _width: u32, _height: u32, deep: bool) -> Result<Self, String> {
+        initialize()?;
+        let codec_name = match codec { Codec::H264 => "h264", Codec::H265 => "hevc" };
+        let codec_impl = ffmpeg::decoder::find_by_name(codec_name)
+            .ok_or_else(|| format!("FFmpeg {codec_name} decoder is unavailable"))?;
+        let mut decoder = ffmpeg::codec::context::Context::new_with_codec(codec_impl)
+            .decoder().video()
+            .map_err(|error| format!("creating FFmpeg {codec_name} decoder failed: {error}"))?;
+
+        // Let FFmpeg create the D3D11VA device. A null device name asks FFmpeg
+        // to use its default adapter; callers can still fall back to MF if it
+        // cannot initialize on this machine.
+        unsafe {
+            let mut device: *mut ffmpeg::ffi::AVBufferRef = std::ptr::null_mut();
+            let result = ffmpeg::ffi::av_hwdevice_ctx_create(
+                &mut device,
+                ffmpeg::ffi::AVHWDeviceType_AV_HWDEVICE_TYPE_D3D11VA,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+            );
+            if result < 0 || device.is_null() {
+                return Err(format!("creating FFmpeg D3D11VA device failed ({result})"));
+            }
+            (*decoder.as_mut_ptr()).hw_device_ctx = device;
+        }
+        decoder.set_threading(ffmpeg::codec::threading::Config {
+            kind: ffmpeg::codec::threading::Type::Frame,
+            count: 1,
+            safe: true,
+        });
+        let opened = decoder.open_as(codec_impl)
+            .map_err(|error| format!("opening FFmpeg D3D11VA {codec_name} decoder failed: {error}"))?;
+        let decoder = opened.video()
+            .map_err(|error| format!("opening FFmpeg D3D11VA video decoder failed: {error}"))?;
+        Ok(Self { decoder: Mutex::new(decoder), deep })
+    }
+
+    fn collect_frames(
+        decoder: &mut ffmpeg::decoder::Video,
+        deep: bool,
+    ) -> Result<Vec<DecodedFrame>, String> {
+        let mut result = Vec::new();
+        loop {
+            let mut hardware = ffmpeg::frame::Video::empty();
+            match decoder.receive_frame(&mut hardware) {
+                Ok(()) => {}
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
+                Err(ffmpeg::Error::Eof) => break,
+                Err(error) => return Err(format!("FFmpeg D3D11VA receive frame failed: {error}")),
+            }
+            if hardware.format() != ffmpeg::format::Pixel::D3D11 {
+                return Err(format!("FFmpeg decoder did not return D3D11 hardware frames (format {:?})", hardware.format()));
+            }
+            let mut software = ffmpeg::frame::Video::empty();
+            let transfer = unsafe {
+                ffmpeg::ffi::av_hwframe_transfer_data(
+                    software.as_mut_ptr(),
+                    hardware.as_ptr(),
+                    0,
+                )
+            };
+            if transfer < 0 {
+                return Err(format!("transferring D3D11VA frame to system memory failed ({transfer})"));
+            }
+            let expected_format = if deep { ffmpeg::format::Pixel::P010LE } else { ffmpeg::format::Pixel::NV12 };
+            if software.format() != expected_format {
+                return Err(format!("D3D11VA transfer returned {:?}, expected {:?}", software.format(), expected_format));
+            }
+            let width = software.width() as usize;
+            let height = software.height() as usize;
+            let bytes_per_sample = if deep { 2 } else { 1 };
+            let row = width.checked_mul(bytes_per_sample).ok_or("D3D11VA row size overflow")?;
+            let y_len = row.checked_mul(height).ok_or("D3D11VA luma size overflow")?;
+            let mut data = Vec::with_capacity(y_len + y_len / 2);
+            for (plane, rows) in [(0usize, height), (1usize, height / 2)] {
+                let stride = software.stride(plane);
+                if stride < row {
+                    return Err(format!("D3D11VA plane {plane} stride {stride} is smaller than {row}"));
+                }
+                let source = software.data(plane);
+                for y in 0..rows {
+                    let start = y * stride;
+                    data.extend_from_slice(source.get(start..start + row)
+                        .ok_or_else(|| format!("D3D11VA plane {plane} data is truncated"))?);
+                }
+            }
+            result.push(DecodedFrame {
+                timestamp_100ns: software.timestamp().or_else(|| software.pts()).unwrap_or(0),
+                data,
+            });
+        }
+        Ok(result)
+    }
+}
+
+impl DecoderBackend for D3d11vaDecoder {
+    fn flush(&self) -> Result<(), String> {
+        self.decoder.lock().unwrap_or_else(|e| e.into_inner()).flush();
+        Ok(())
+    }
+
+    fn drain(&self) -> Result<Vec<DecodedFrame>, String> {
+        let mut decoder = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
+        decoder.send_eof().map_err(|error| format!("sending D3D11VA decoder EOF failed: {error}"))?;
+        Self::collect_frames(&mut decoder, self.deep)
+    }
+
+    fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<DecodedFrame>, String> {
+        let mut packet = ffmpeg::Packet::copy(&data);
+        packet.set_pts(Some(timestamp));
+        packet.set_dts(Some(timestamp));
+        packet.set_duration(duration);
+        let mut decoder = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
+        match decoder.send_packet(&packet) {
+            Ok(()) => {}
+            Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+                let mut frames = Self::collect_frames(&mut decoder, self.deep)?;
+                decoder.send_packet(&packet)
+                    .map_err(|error| format!("submitting access unit to D3D11VA failed after drain: {error}"))?;
+                frames.extend(Self::collect_frames(&mut decoder, self.deep)?);
+                return Ok(frames);
+            }
+            Err(error) => return Err(format!("submitting access unit to D3D11VA failed: {error}")),
+        }
+        Self::collect_frames(&mut decoder, self.deep)
+    }
 }
 
 /// An AMD AMF hardware encoder selected explicitly by FFmpeg's codec name.
