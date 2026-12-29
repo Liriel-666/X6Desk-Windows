@@ -70,7 +70,7 @@ impl D3d11vaDecoder {
             let mut device: *mut ffmpeg::ffi::AVBufferRef = std::ptr::null_mut();
             let result = ffmpeg::ffi::av_hwdevice_ctx_create(
                 &mut device,
-                ffmpeg::ffi::AVHWDeviceType_AV_HWDEVICE_TYPE_D3D11VA,
+                ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA,
                 std::ptr::null(),
                 std::ptr::null_mut(),
                 0,
@@ -109,7 +109,7 @@ impl D3d11vaDecoder {
             let mut hardware = ffmpeg::frame::Video::empty();
             match decoder.receive_frame(&mut hardware) {
                 Ok(()) => {}
-                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
+                Err(ffmpeg::Error::Other { errno }) if errno == 11 => break,
                 Err(ffmpeg::Error::Eof) => break,
                 Err(error) => return Err(format!("FFmpeg D3D11VA receive frame failed: {error}")),
             }
@@ -178,7 +178,7 @@ impl DecoderBackend for D3d11vaDecoder {
         let mut decoder = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
         match decoder.send_packet(&packet) {
             Ok(()) => {}
-            Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+            Err(ffmpeg::Error::Other { errno }) if errno == 11 => {
                 let mut frames = Self::collect_frames(&mut decoder, self.deep)?;
                 decoder.send_packet(&packet)
                     .map_err(|error| format!("submitting access unit to D3D11VA failed after drain: {error}"))?;
@@ -285,7 +285,7 @@ impl AmfEncoder {
                         packets.push(EncodedPacket { timestamp_100ns, data: data.to_vec() });
                     }
                 }
-                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
+                Err(ffmpeg::Error::Other { errno }) if errno == 11 => break,
                 Err(ffmpeg::Error::Eof) => break,
                 Err(error) => return Err(format!("reading AMD AMF output packet failed: {error}")),
             }
@@ -310,7 +310,7 @@ impl EncoderBackend for AmfEncoder {
         let mut packets = Vec::new();
         match encoder.send_frame(&frame) {
             Ok(()) => {}
-            Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+            Err(ffmpeg::Error::Other { errno }) if errno == 11 => {
                 packets.extend(Self::collect_packets(&mut encoder, timestamp)?);
                 encoder.send_frame(&frame)
                     .map_err(|error| format!("submitting frame to AMD AMF failed after draining: {error}"))?;
@@ -325,7 +325,7 @@ impl EncoderBackend for AmfEncoder {
         let mut encoder = self.encoder.lock().unwrap_or_else(|e| e.into_inner());
         match encoder.send_eof() {
             Ok(()) | Err(ffmpeg::Error::Eof) => {}
-            Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
+            Err(ffmpeg::Error::Other { errno }) if errno == 11 => {
                 let mut packets = Self::collect_packets(&mut encoder, 0)?;
                 encoder.send_eof()
                     .map_err(|error| format!("starting AMD AMF drain failed: {error}"))?;
