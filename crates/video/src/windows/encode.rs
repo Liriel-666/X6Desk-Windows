@@ -2,7 +2,7 @@
 //!
 //! The input planes and the wgpu buffer-to-NV12/P010 copy are shared with the
 //! render/stitch pipeline. Frames are read back from D3D12 and submitted to a
-//! dedicated Media Foundation MTA worker; access units are converted to the
+//! FFmpeg AMD AMF hardware encoder; access units are converted to the
 //! packet contract shared by the MP4 muxer.
 use crate::{
     Error, Result, Gpu,
@@ -41,8 +41,7 @@ pub struct Input {
 }
 
 impl Input {
-    /// Allocate the wgpu-side NV12/P010 planes independently of the MFT
-    /// worker. Useful for validating the copy path before a codec is activated.
+    /// Allocate the wgpu-side NV12/P010 planes independently of the codec worker.
     pub fn new(gpu: &Gpu, cfg: &Cfg) -> Result<Arc<Input>> {
         validate_config(cfg)?;
         let (y_format, uv_format) = if cfg.deep {
@@ -144,8 +143,7 @@ impl Input {
         self.key.store(true, Relaxed);
     }
 
-    /// Copy the stitcher/export NV12 or P010 buffer into the encoder's wgpu
-    /// textures. This path is GPU-side; MF sample submission is separate.
+    /// Copy the stitcher/export NV12 or P010 buffer into the encoder's wgpu textures.
     pub fn copy_buffer(
         &self, gpu: &Gpu, buffer: &wgpu::Buffer, offset: u64, pitch: u32, frame: u64,
     ) -> Result<wgpu::CommandBuffer> {
@@ -166,11 +164,6 @@ impl Input {
     }
 
     /// Read one completed NV12/P010 input slot back into tightly packed Y+UV bytes.
-    ///
-    /// This is the conservative first bridge to Media Foundation: D3D12 textures
-    /// are copied through row-pitched staging buffers, then padding is stripped.
-    /// The call waits for the GPU and is intentionally synchronous; a later
-    /// shared-resource path can remove this readback without changing the worker API.
     pub(crate) fn readback(&self, gpu: &Gpu, frame: u64) -> Result<Vec<u8>> {
         let [y, uv] = self.planes(frame);
         let bytes_per_sample = if self.deep { 2usize } else { 1usize };
@@ -511,28 +504,20 @@ impl Encoder {
             }
         };
         let bitrate = u32::try_from(bitrate)
-            .map_err(|_| Error::Bad("Media Foundation bitrate exceeds 32-bit range"))?;
+            .map_err(|_| Error::Bad("AMF bitrate exceeds 32-bit range"))?;
         let adapter = gpu.adapter.get_info();
-        let worker: Box<dyn super::worker::EncoderBackend> = if adapter.vendor == 0x1002 {
-            match AmfEncoder::new(cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop) {
-                Ok(encoder) => {
-                    eprintln!("x5desk: FFmpeg AMD AMF {} encoder ready on {} ({}x{})",
-                        if cfg.codec == Codec::H265 { "HEVC" } else { "H.264" },
-                        adapter.name, cfg.w, cfg.h);
-                    Box::new(encoder)
-                }
-                Err(amf_error) => {
-                    eprintln!("x5desk: AMD AMF unavailable ({amf_error}); trying Media Foundation");
-                    Box::new(super::worker::EncoderWorker::new(
-                        adapter.clone(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop,
-                    ).map_err(|e| Error::Gpu(format!("Windows encoder startup (AMF: {amf_error}; Media Foundation: {e})")))?)
-                }
-            }
-        } else {
-            Box::new(super::worker::EncoderWorker::new(
-                adapter.clone(), cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop,
-            ).map_err(|e| Error::Gpu(format!("Windows encoder startup: {e}")))?)
-        };
+        if adapter.vendor != 0x1002 {
+            return Err(Error::Gpu(format!(
+                "Windows encoding requires an AMD GPU with FFmpeg AMF; adapter '{}' (vendor {:#06x}) is not supported",
+                adapter.name, adapter.vendor
+            )));
+        }
+        let worker: Box<dyn super::worker::EncoderBackend> =
+            AmfEncoder::new(cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop)
+                .map_err(|error| Error::Gpu(format!("Windows FFmpeg AMD AMF encoder startup failed: {error}")))?;
+        eprintln!("x5desk: FFmpeg AMD AMF {} encoder ready on {} ({}x{})",
+            if cfg.codec == Codec::H265 { "HEVC" } else { "H.264" },
+            adapter.name, cfg.w, cfg.h);
         let input = Input::new(gpu, cfg)?;
         Ok(Encoder {
             input, params: Vec::new(), levels: 1, frame: 0, cfg: *cfg,
