@@ -103,7 +103,8 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                     loop {
                         match session.try_read_output(0, output_info.clone(), width, height, if deep { 2 } else { 1 })? {
                             MfOutputStatus::Sample(sample) => {
-                                let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps);
+                                let output_timestamp = resolve_mf_output_timestamp(sample.timestamp_100ns, &mut pending_timestamps)
+                                    .ok_or_else(|| "Media Foundation returned timestamp 0 during drain but no input timestamp is pending".to_string())?;
                                 samples.push(DecodedFrame { timestamp_100ns: output_timestamp, data: sample.data });
                             },
                             MfOutputStatus::NeedMoreInput => break,
