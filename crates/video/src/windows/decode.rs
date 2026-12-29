@@ -441,7 +441,17 @@ impl Decoder {
             .ok_or(Error::Bad("Media Foundation frame timestamp token space exhausted"))?;
         let outputs = match self.worker.submit(annex_b, token, duration_100ns) {
             Ok(outputs) => { self.parameter_sets_pending = false; outputs },
-            Err(error) => { self.timestamps.take(token); self.failed = self.failed.saturating_add(1); return Err(Error::Gpu(format!("Media Foundation decode: {error}"))); }
+            Err(error) => {
+                // The worker flushes its MFT after an output failure. Drop every
+                // outstanding token from that stream epoch as its corresponding
+                // output may have been consumed and discarded by ProcessOutput.
+                for stale_frame in self.timestamps.by_timestamp.values().copied() {
+                    self.ring.mark_ready(stale_frame);
+                }
+                self.timestamps.clear();
+                self.failed = self.failed.saturating_add(1);
+                return Err(Error::Gpu(format!("Media Foundation decode: {error}")));
+            }
         };
         for output in outputs {
             let output_frame = self.timestamps.take(output.timestamp_100ns)
