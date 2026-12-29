@@ -71,7 +71,7 @@ impl D3d11vaDecoder {
         unsafe {
             let mut device: *mut ffmpeg::ffi::AVBufferRef = std::ptr::null_mut();
             let device_type = ffmpeg::ffi::av_hwdevice_find_type_by_name(
-                b\"d3d11va\\0\".as_ptr().cast(),
+                b"d3d11va\0".as_ptr().cast(),
             );
             let result = ffmpeg::ffi::av_hwdevice_ctx_create(
                 &mut device,
