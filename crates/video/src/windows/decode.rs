@@ -1,3 +1,26 @@
+
+/// Convert MP4's length-prefixed NAL list into the Annex-B byte stream
+/// accepted by FFmpeg's H.264/HEVC decoder input path.
+fn annex_b_access_unit(nals: &[&[u8]]) -> Result<Vec<u8>, String> {
+    if nals.is_empty() {
+        return Err("compressed access unit contains no NAL units".into());
+    }
+    let capacity = nals.iter().try_fold(0usize, |size, nal| {
+        if nal.is_empty() {
+            return Err("compressed access unit contains an empty NAL unit".to_string());
+        }
+        size.checked_add(4)
+            .and_then(|size| size.checked_add(nal.len()))
+            .ok_or_else(|| "Annex-B access unit size overflow".to_string())
+    })?;
+    let mut output = Vec::with_capacity(capacity);
+    for nal in nals {
+        output.extend_from_slice(&[0, 0, 0, 1]);
+        output.extend_from_slice(nal);
+    }
+    Ok(output)
+}
+
 //! Windows decoder API compatible with the shared player pipeline.
 //!
 //! FFmpeg D3D11VA decodes Windows video. Decoded output samples are mapped
@@ -194,11 +217,11 @@ fn advance_free(free: &mut u64, frame: u64) -> bool {
     false
 }
 
-/// Maps Media Foundation presentation timestamps back to submitted ring slots.
+/// Maps FFmpeg presentation timestamps back to submitted ring slots.
 /// A FIFO per timestamp is required: some sources legitimately repeat PTS values,
 /// and MFT output may arrive in decode order rather than submission order.
 struct TimestampSlots {
-    /// Media Foundation timestamps are private frame tokens, not MP4 PTS values.
+    /// Backend timestamps are private frame tokens, not MP4 PTS values.
     /// Tokens must be unique even when the source contains duplicate PTS values.
     by_timestamp: BTreeMap<i64, u64>,
     next_timestamp: i64,
@@ -238,7 +261,7 @@ impl TimestampSlots {
     }
 }
 
-/// One compressed stream's decoder. The Media Foundation transform is created
+/// One compressed stream's decoder. The FFmpeg decoder is created
 /// lazily on the decode worker so COM apartment and transform affinity are
 /// respected. The current backend refuses to fake a decoded frame until its
 /// timestamp/reorder drain path is complete.
@@ -410,7 +433,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// Convert MP4 track ticks to Media Foundation's 100-ns clock and enter
+    /// Convert MP4 track ticks to the shared 100-ns clock and enter
     /// the timestamp-aware decoder API. The worker connection is still pending.
     pub fn decode_timed(
         &mut self,
@@ -424,7 +447,7 @@ impl Decoder {
         let timestamp_100ns = ticks_to_100ns(pts, timescale)?;
         let duration_100ns = ticks_to_100ns(i64::from(duration), timescale)?;
         if duration_100ns <= 0 {
-            return Err(Error::Bad("video sample duration is below Media Foundation clock resolution"));
+            return Err(Error::Bad("video sample duration is below 100-ns clock resolution"));
         }
         if let Some(frame) = self.pending_frame {
             self.flush_pending_outputs(gpu)?;
@@ -437,10 +460,10 @@ impl Decoder {
         let mut nals: Vec<&[u8]> = Vec::with_capacity(self.parameter_sets.len() + access_unit.len());
         if self.parameter_sets_pending { nals.extend(self.parameter_sets.iter().map(Vec::as_slice)); }
         nals.extend_from_slice(access_unit);
-        let annex_b = super::mf::annex_b_access_unit(&nals).map_err(Error::Gpu)?;
+        let annex_b = annex_b_access_unit(&nals).map_err(Error::Gpu)?;
         let frame = self.frame;
         let token = self.timestamps.insert(timestamp_100ns, frame)
-            .ok_or(Error::Bad("Media Foundation frame timestamp token space exhausted"))?;
+            .ok_or(Error::Bad("decoder frame timestamp token space exhausted"))?;
         let outputs = match self.worker.submit(annex_b, token, duration_100ns) {
             Ok(outputs) => { self.parameter_sets_pending = false; outputs },
             Err(error) => {
@@ -461,7 +484,7 @@ impl Decoder {
         };
         for output in outputs {
             let output_frame = self.timestamps.take(output.timestamp_100ns)
-                .ok_or_else(|| Error::Gpu(format!("Media Foundation returned an unknown frame timestamp {}", output.timestamp_100ns)))?;
+                .ok_or_else(|| Error::Gpu(format!("FFmpeg returned an unknown frame timestamp {}", output.timestamp_100ns)))?;
             self.pending_outputs.push_back((output_frame, output.data));
         }
         if let Err(error) = self.flush_pending_outputs(gpu) {
@@ -471,7 +494,7 @@ impl Decoder {
         self.took += started.elapsed();
         if frame > 0 && frame % 120 == 119 {
             eprintln!(
-                "x5desk: Media Foundation decode: {} frames submitted, {:.1} ms/frame average (including output copy/upload)",
+                "x5desk: FFmpeg decode: {} frames submitted, {:.1} ms/frame average (including output copy/upload)",
                 frame + 1,
                 self.took.as_secs_f64() * 1000.0 / (frame + 1) as f64
             );
@@ -503,7 +526,7 @@ fn ticks_to_100ns(ticks: i64, timescale: u32) -> Result<i64> {
         .checked_mul(10_000_000)
         .ok_or(Error::Bad("MP4 timestamp conversion overflow"))?
         / i128::from(timescale);
-    i64::try_from(scaled).map_err(|_| Error::Bad("Media Foundation timestamp is out of range"))
+    i64::try_from(scaled).map_err(|_| Error::Bad("video timestamp is out of range"))
 }
 
 #[cfg(test)]
