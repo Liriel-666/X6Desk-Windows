@@ -90,9 +90,16 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                 // A failed ProcessOutput/drain attempt may leave the transform's
                 // output state ambiguous. Do not let stale input timestamps be
                 // assigned to frames produced by a later submission.
-                if result.is_err() {
-                    pending_timestamps.clear();
-                }
+                let result = match result {
+                    Ok(samples) => Ok(samples),
+                    Err(error) => {
+                        pending_timestamps.clear();
+                        match session.flush_stream() {
+                            Ok(()) => Err(error),
+                            Err(flush_error) => Err(format!("{error}; decoder flush after output failure also failed: {flush_error}")),
+                        }
+                    }
+                };
                 let _ = reply.send(result);
             }
             Command::Flush { reply } => { pending_timestamps.clear(); let _ = reply.send(session.flush_stream()); }
@@ -116,9 +123,16 @@ fn worker_loop(session: AdapterMftSession, output_info: &mut windows::Win32::Med
                 // Once drain fails, the transform may have consumed an
                 // arbitrary subset of queued inputs. Do not carry those
                 // timestamps into a later stream epoch.
-                if result.is_err() {
-                    pending_timestamps.clear();
-                }
+                let result = match result {
+                    Ok(samples) => Ok(samples),
+                    Err(error) => {
+                        pending_timestamps.clear();
+                        match session.flush_stream() {
+                            Ok(()) => Err(error),
+                            Err(flush_error) => Err(format!("{error}; decoder flush after drain failure also failed: {flush_error}")),
+                        }
+                    }
+                };
                 let _ = reply.send(result);
             }
             Command::Stop => break,
