@@ -89,7 +89,7 @@ impl Ring {
         let expected = y_len.checked_add(uv_len)
             .ok_or(Error::Bad("decoded frame size overflow"))?;
         if data.len() != expected {
-            return Err(Error::Bad("Media Foundation output size does not match the decoder planes"));
+            return Err(Error::Bad("Windows decoder output size does not match the decoder planes"));
         }
         let [y, uv] = &self.tex[(frame % self.tex.len() as u64) as usize];
         if uv.width() as usize * 2 != y.width() as usize
@@ -357,7 +357,7 @@ impl Decoder {
     pub fn restart(&mut self) {
         if let Err(error) = self.worker.flush() {
             self.failed = self.failed.saturating_add(1);
-            eprintln!("Media Foundation decoder flush failed: {error}");
+            eprintln!("Windows decoder flush failed: {error}");
             return;
         }
         // A seek abandons any delayed output from the previous stream epoch.
@@ -385,17 +385,17 @@ impl Decoder {
     pub fn finish(&mut self, gpu: &Gpu) -> Result<()> {
         self.flush_pending_outputs(gpu)?;
         if !self.drain_requested {
-            let outputs = self.worker.drain().map_err(|e| Error::Gpu(format!("Media Foundation drain: {e}")))?;
+            let outputs = self.worker.drain().map_err(|e| Error::Gpu(format!("Windows decoder drain: {e}")))?;
             for output in outputs {
                 let frame = self.timestamps.take(output.timestamp_100ns)
-                    .ok_or_else(|| Error::Gpu(format!("Media Foundation drain returned unknown frame timestamp {}", output.timestamp_100ns)))?;
+                    .ok_or_else(|| Error::Gpu(format!("Windows decoder drain returned unknown frame timestamp {}", output.timestamp_100ns)))?;
                 self.pending_outputs.push_back((frame, output.data));
             }
             self.drain_requested = true;
         }
         self.flush_pending_outputs(gpu)?;
         if !self.timestamps.by_timestamp.is_empty() {
-            return Err(Error::Gpu(format!("Media Foundation drain left {} frame timestamps without output", self.timestamps.by_timestamp.len())));
+            return Err(Error::Gpu(format!("Windows decoder drain left {} frame timestamps without output", self.timestamps.by_timestamp.len())));
         }
         Ok(())
     }
