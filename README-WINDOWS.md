@@ -1,39 +1,46 @@
 # X6Desk for Windows (portable)
 
-This is an experimental Windows x64 port. It is not yet a supported or validated
-Insta360 X6 release.
+This is an **experimental, unofficial Windows x64 development build** of the X5Desk fork. It is not a supported release and is not yet a validated Insta360 X6 editor.
 
-## Run
+For the overall fork scope and project status, see [README.md](README.md). For X6 camera-format blockers and the validation plan, see [X6_COMPATIBILITY.md](X6_COMPATIBILITY.md).
 
-1. Extract the ZIP to a writable folder.
-2. Run `x5desk.exe`.
-3. Keep the original camera files unchanged and work on copies until export has
-   been validated.
+## Run the portable build
 
-No installer is used. The application is built for Windows x64 with the MSVC
-Rust target.
+1. Download the x6desk-windows-x64-portable artifact from a successful run of the [Windows x64 GitHub Actions workflow](https://github.com/Liriel-666/X6Desk-Windows/actions/workflows/windows.yml).
+2. Extract the ZIP to a writable folder.
+3. Run x5desk.exe.
+
+No installer is used. The package includes the FFmpeg runtime DLLs and license material assembled by CI. Keep original camera files unchanged and work on copies until playback and export have been validated.
+
+## Windows implementation
+
+- The application is built for Windows x64 with the MSVC Rust target and wgpu's Direct3D 12 backend.
+- GPU adapter discovery and D3D11 device setup are implemented for the Windows video paths. The selected discrete AMD Radeon is preferred when available; the Intel integrated adapter can be selected as an alternative.
+- The video crate includes FFmpeg D3D11VA decode / AMF encode support and a Media Foundation transform path. The decoder attempts FFmpeg D3D11VA first and falls back to Media Foundation if startup fails.
+- Media Foundation transform activation and worker operations use a dedicated COM MTA thread. Decoder output is copied into system memory before upload to the application's GPU textures; this is not a zero-copy pipeline.
+- The H.264/HEVC Media Foundation encoder is connected to the export-facing API. NV12/P010 frames are submitted, output is drained, and encoded packets are passed to the MP4 muxer.
+- The Windows workflow checks out Git LFS assets, builds the application, runs selected crate tests and assembles a portable ZIP.
+
+These are implementation details, not a claim that hardware acceleration or export works reliably on every machine. GPU/driver compatibility, actual hardware transform selection, output bitstream compatibility, rate control, frame ordering, audio/video synchronization and MP4 playback still require validation on real systems. The current QP mode is a bitrate approximation, not exact constant-QP encoding.
+
+## Known limitations
+
+- Decoder presentation timestamps and reordered frames are still being investigated. Some Media Foundation transforms return missing or zero timestamps; the current recovery logic includes a FIFO fallback and is not a complete B-frame reordering solution.
+- A successful CI build verifies compilation and the tests run by that workflow. It does not prove real-time playback, correct audio/video synchronization, 4K/HEVC stability or successful export on a user's GPU.
+- X6 calibration parsing recognizes the bare-air lens ID 193 in the relevant V6 layout, but the lens geometry and coordinate conversion are not validated against real X6 footage.
+- X6 INSV playback, gyro stabilization, front/back lens ordering, stitching and end-to-end export remain unverified on actual X6 recordings.
+- X6 dive-case lens IDs 198 and 199 are not supported.
+- The read-only x5desk.exe --x6-status [--watch] command can query selected camera information when an X6 is connected in USB Android App mode. It does not change settings or start capture. Full camera control and live USB preview are not included.
 
 ## X6 camera compatibility
 
-The Windows target and the camera-format port are separate tasks. The current stitching calibration is still X5-specific; the X6 lens IDs, front/back geometry, IMU coordinate conversion and video-track order are not yet validated. See [X6_COMPATIBILITY.md](X6_COMPATIBILITY.md) for the concrete blockers and validation plan. Do not treat a successful Windows compile as evidence that X6 footage is supported.
+The Windows target and the camera-format port are separate tasks. The inherited stitching calibration and motion conventions are X5-specific. The X6 lens IDs, front/back geometry, IMU coordinate conversion and video-track order must be validated independently.
 
-## Current Windows-port status
-
-- Direct3D 12 adapter discovery/device creation is implemented in the Windows video backend.
-- The calibration parser recognizes the X6 bare-air lens ID `193` in V6 offsets and checks matching profile IDs and dimensions for both lenses. This is parser-level groundwork only; the synthetic test is not a real X6 recording, and X6 stitching geometry remains unverified.
-- The Windows workflow checks out Git LFS assets because TinyCLIP's ONNX models are LFS-backed; the X6 calibration parser tests run as part of the CI job. The model weights are embedded during compilation.
-- The RAFT model cache is now platform-neutral for its lock and directory handling; Linux-only cache permission tests remain gated.
-- The discrete AMD Radeon is preferred automatically; the Intel integrated adapter can be selected as an alternative.
-- Media Foundation hardware-transform discovery and encoder activation run on a dedicated COM MTA worker, with the D3D11 device manager bound to the selected DXGI adapter.
-- The Windows H.264/HEVC export encoder is now connected to the export-facing API: NV12/P010 frames are read back from D3D12 staging buffers, submitted to Media Foundation, drained at end of stream, and converted into the packet format consumed by the MP4 muxer. The video track is created after parameter sets arrive. GOP spacing and per-frame keyframe requests are forwarded to Media Foundation.
-- This is a first functional integration, not yet validated on real Windows hardware. Hardware MFT availability, Annex-B output, rate-control behavior, frame reordering and actual MP4 playback must still be tested on Intel and AMD systems. The current QP mode is only a bitrate approximation; exact constant-QP behavior is not implemented.
-- The Windows hardware decoder is still not connected to the playback pipeline and continues to report an explicit unsupported/not-connected error rather than returning fake frames.
-- Insta360 X6 `.insv` playback, gyro stabilization, X6 lens geometry, stitching, and end-to-end export remain unverified on actual X6 recordings. A successful Windows build does not establish X6 camera compatibility.
-- The read-only `x5desk.exe --x6-status [--watch]` command can query an X6 in USB Android App mode for model, firmware, battery, storage and capture state. It does not change settings or start capture. Full camera control and live USB preview are not part of this Windows target yet.
-
-The CI ZIP is a development artifact, not a claim that all editing features work. The encoder path now compiles and is wired into the export pipeline, but it still needs real-device encode/decode validation before the ZIP can be considered a usable X6 video editor.
+See [X6_COMPATIBILITY.md](X6_COMPATIBILITY.md) for the concrete blockers and validation plan. Do not treat a successful Windows compile as evidence that X6 footage is supported.
 
 ## Troubleshooting
 
-If startup fails, update the AMD and Intel graphics drivers and install current
-Windows updates. Keep the CI build log with any crash report.
+- Install current Windows updates and update the Intel/AMD graphics drivers.
+- Extract the portable ZIP to a normal writable folder rather than running it from inside the ZIP.
+- When reporting a problem, include the Windows version, GPU model and driver version, the exact build/workflow run, and the relevant log output.
+- Test with copies of source footage. Do not use experimental builds as the only copy of important recordings.
