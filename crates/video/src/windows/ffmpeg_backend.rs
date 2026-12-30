@@ -132,6 +132,16 @@ impl D3d11vaDecoder {
             if transfer < 0 {
                 return Err(format!("transferring D3D11VA frame to system memory failed ({transfer})"));
             }
+            // av_hwframe_transfer_data copies pixel planes, but does not
+            // guarantee that AVFrame timing metadata is copied. Preserve PTS,
+            // packet DTS and other properties explicitly before reading the
+            // timestamp used to correlate this output with its input packet.
+            let props = unsafe {
+                ffmpeg::ffi::av_frame_copy_props(software.as_mut_ptr(), hardware.as_ptr())
+            };
+            if props < 0 {
+                return Err(format!("copying D3D11VA frame timestamp metadata failed ({props})"));
+            }
             let expected_format = if deep { ffmpeg::format::Pixel::P010LE } else { ffmpeg::format::Pixel::NV12 };
             if software.format() != expected_format {
                 return Err(format!("D3D11VA transfer returned {:?}, expected {:?}", software.format(), expected_format));
@@ -154,8 +164,11 @@ impl D3d11vaDecoder {
                         .ok_or_else(|| format!("D3D11VA plane {plane} data is truncated"))?);
                 }
             }
+            let timestamp_100ns = software.timestamp()
+                .or_else(|| software.pts())
+                .ok_or_else(|| "FFmpeg D3D11VA output frame has no presentation timestamp".to_string())?;
             result.push(DecodedFrame {
-                timestamp_100ns: software.timestamp().or_else(|| software.pts()).unwrap_or(0),
+                timestamp_100ns,
                 data,
             });
         }
