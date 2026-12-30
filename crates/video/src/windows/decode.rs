@@ -1,7 +1,12 @@
 
+//! Windows decoder API compatible with the shared player pipeline.
+//!
+//! FFmpeg D3D11VA decodes Windows video. Decoded output samples are mapped
+//! back to presentation slots and uploaded into the shared GPU ring.
+
 /// Convert MP4's length-prefixed NAL list into the Annex-B byte stream
 /// accepted by FFmpeg's H.264/HEVC decoder input path.
-fn annex_b_access_unit(nals: &[&[u8]]) -> Result<Vec<u8>, String> {
+fn annex_b_access_unit(nals: &[&[u8]]) -> std::result::Result<Vec<u8>, String> {
     if nals.is_empty() {
         return Err("compressed access unit contains no NAL units".into());
     }
@@ -21,16 +26,12 @@ fn annex_b_access_unit(nals: &[&[u8]]) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
-//! Windows decoder API compatible with the shared player pipeline.
-//!
-//! FFmpeg D3D11VA decodes Windows video. Decoded output samples are mapped
-//! back to presentation slots and uploaded into the shared GPU ring.
 use crate::{
     Error, Result,
     Gpu,
     pic::{Codec, St, OUT as MIN_OUT},
 };
-use super::worker::{DecodedFrame, DecoderBackend};
+use super::worker::DecoderBackend;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Deref,
