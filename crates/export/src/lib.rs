@@ -2080,13 +2080,16 @@ fn render(
                             }
                             Out::Pano(_) => None,
                         };
+                        // Windows waits on the CPU: report a picture that never comes here,
+                        // the waits before the submits below then return at once.
+                        #[cfg(target_os = "windows")]
+                        for (r, f) in rings.iter().zip(f) {
+                            if !r.acquire(g, f) {
+                                return Err(format!("frame {n}: the decoder delivers no picture"));
+                            }
+                        }
                         let acquire = || {
                             for (r, f) in rings.iter().zip(f) {
-                                #[cfg(target_os = "windows")]
-                                if !r.acquire(g, f) {
-                                    return Err(format!("frame {n}: the decoder delivers no picture"));
-                                }
-                                #[cfg(not(target_os = "windows"))]
                                 r.acquire(g, f);
                             }
                         };
