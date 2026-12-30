@@ -2560,8 +2560,8 @@ impl crate::live::Source for Player {
         let mut e = g.device.create_command_encoder(&Default::default());
         let mut run = false;
         if tint {
-            s.pv.colour(&mut e, src);
-            run = seam.as_mut().is_some_and(|f| f.frame(&mut e, src));
+            s.pv.colour(&mut e, src, false);
+            run = seam.as_mut().is_some_and(|f| f.frame(&mut e, src, false));
         }
         let pv = seam.as_ref().filter(|f| f.has && !f.off);
         let pv = pv.map_or(&s.pv, |f| &f.pv);
