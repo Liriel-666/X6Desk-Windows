@@ -1084,7 +1084,10 @@ fn worker(
         t.it.set(match r {
             Ok(p) => St::Done(p, t0.elapsed().as_secs_f64()),
             Err(_) if t.it.stop.load(Relaxed) => St::Cancelled,
-            Err(e) => St::Failed(e),
+            Err(e) => {
+                eprintln!("x5desk: export failed: {e}");
+                St::Failed(e)
+            }
         });
         ctx.request_repaint();
     }

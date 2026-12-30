@@ -50,16 +50,49 @@ fn initialize() -> std::result::Result<(), String> {
 /// transferred from D3D11 surfaces to NV12/P010 system memory for the
 /// existing wgpu upload ring. The backend rejects software-decoder output.
 pub(crate) struct D3d11vaDecoder {
-    decoder: Mutex<ffmpeg::decoder::Video>,
+    /// Taken only when dropped, to go back into [`IDLE`].
+    decoder: Mutex<Option<ffmpeg::decoder::Video>>,
+    key: DecoderKey,
     deep: bool,
     /// Coded picture size, which is also the size of the upload ring's textures.
     width: u32,
     height: u32,
 }
 
+/// What an open decoder can be reused for: codec, coded size, bit depth, GPU vendor.
+type DecoderKey = (bool, u32, u32, bool, u32);
+
+/// Open decoders nobody uses. Opening one creates a D3D11 device and its
+/// surfaces, far too slow to repeat for every timeline thumbnail.
+static IDLE: Mutex<Vec<(DecoderKey, ffmpeg::decoder::Video)>> = Mutex::new(Vec::new());
+const IDLE_MAX: usize = 4;
+
+impl Drop for D3d11vaDecoder {
+    fn drop(&mut self) {
+        let Some(mut decoder) = self.decoder.get_mut().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        // Forget the old stream, also the end-of-stream state after a drain.
+        decoder.flush();
+        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        if idle.len() >= IDLE_MAX {
+            idle.remove(0);
+        }
+        idle.push((self.key, decoder));
+    }
+}
+
 impl D3d11vaDecoder {
     pub(crate) fn new(codec: Codec, width: u32, height: u32, deep: bool, vendor: u32) -> Result<Self, String> {
         initialize()?;
+        let key = (codec == Codec::H265, width, height, deep, vendor);
+        let reused = {
+            let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+            idle.iter().position(|(k, _)| *k == key).map(|i| idle.remove(i).1)
+        };
+        if let Some(decoder) = reused {
+            return Ok(Self { decoder: Mutex::new(Some(decoder)), key, deep, width, height });
+        }
         let codec_name = match codec { Codec::H264 => "h264", Codec::H265 => "hevc" };
         let codec_impl = ffmpeg::decoder::find_by_name(codec_name)
             .ok_or_else(|| format!("FFmpeg {codec_name} decoder is unavailable"))?;
@@ -115,7 +148,7 @@ impl D3d11vaDecoder {
             .map_err(|error| format!("opening FFmpeg D3D11VA {codec_name} decoder failed: {error}"))?;
         let decoder = opened.video()
             .map_err(|error| format!("opening FFmpeg D3D11VA video decoder failed: {error}"))?;
-        Ok(Self { decoder: Mutex::new(decoder), deep, width, height })
+        Ok(Self { decoder: Mutex::new(Some(decoder)), key, deep, width, height })
     }
 
     fn collect_frames(
@@ -203,14 +236,17 @@ impl D3d11vaDecoder {
 
 impl DecoderBackend for D3d11vaDecoder {
     fn flush(&self) -> Result<(), String> {
-        self.decoder.lock().unwrap_or_else(|e| e.into_inner()).flush();
+        if let Some(decoder) = self.decoder.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            decoder.flush();
+        }
         Ok(())
     }
 
     fn drain(&self) -> Result<Vec<DecodedFrame>, String> {
-        let mut decoder = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
+        let decoder = guard.as_mut().ok_or("decoder is closed")?;
         decoder.send_eof().map_err(|error| format!("sending D3D11VA decoder EOF failed: {error}"))?;
-        self.collect(&mut decoder)
+        self.collect(decoder)
     }
 
     fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<DecodedFrame>, String> {
@@ -218,19 +254,20 @@ impl DecoderBackend for D3d11vaDecoder {
         packet.set_pts(Some(timestamp));
         packet.set_dts(Some(timestamp));
         packet.set_duration(duration);
-        let mut decoder = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
+        let decoder = guard.as_mut().ok_or("decoder is closed")?;
         match decoder.send_packet(&packet) {
             Ok(()) => {}
             Err(ffmpeg::Error::Other { errno }) if errno == FFMPEG_EAGAIN_ERRNO => {
-                let mut frames = self.collect(&mut decoder)?;
+                let mut frames = self.collect(decoder)?;
                 decoder.send_packet(&packet)
                     .map_err(|error| format!("submitting access unit to D3D11VA failed after drain: {error}"))?;
-                frames.extend(self.collect(&mut decoder)?);
+                frames.extend(self.collect(decoder)?);
                 return Ok(frames);
             }
             Err(error) => return Err(format!("submitting access unit to D3D11VA failed: {error}")),
         }
-        self.collect(&mut decoder)
+        self.collect(decoder)
     }
 }
 
