@@ -405,7 +405,11 @@ impl Decoder {
         }
         self.timestamps.clear();
         self.pending_outputs.clear();
-        self.pending_frame = None;
+        // A frame waiting for a ring slot was just marked ready above: its index
+        // is used up, else the next picture would count as ready before upload.
+        if self.pending_frame.take().is_some() {
+            self.frame = self.frame.saturating_add(1);
+        }
         self.parameter_sets_pending = true;
         self.drain_requested = false;
         match &mut self.st {

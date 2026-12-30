@@ -4,7 +4,7 @@
 //! as tightly packed NV12/P010 by the shared export pipeline; FFmpeg owns the
 //! AMF codec context and returns ordinary H.264/HEVC access units.
 use super::worker::{DecodedFrame, DecoderBackend, EncodedPacket, EncoderBackend};
-use crate::pic::Codec;
+use crate::{pic::Codec, stream::{Cfg, Rate}};
 use ffmpeg;
 use std::sync::{Mutex, OnceLock};
 
@@ -235,16 +235,9 @@ pub(crate) struct AmfEncoder {
 }
 
 impl AmfEncoder {
-    pub(crate) fn new(
-        codec: Codec,
-        width: u32,
-        height: u32,
-        deep: bool,
-        frame_rate: [u32; 2],
-        bitrate: u32,
-        gop: u32,
-    ) -> std::result::Result<Self, String> {
+    pub(crate) fn new(cfg: &Cfg) -> std::result::Result<Self, String> {
         initialize()?;
+        let Cfg { codec, w: width, h: height, deep, fps: frame_rate, gop, .. } = *cfg;
         let name = match (codec, deep) {
             (Codec::H264, false) => "h264_amf",
             (Codec::H265, false) | (Codec::H265, true) => "hevc_amf",
@@ -259,12 +252,54 @@ impl AmfEncoder {
         video.set_width(width);
         video.set_height(height);
         video.set_format(if deep { ffmpeg::format::Pixel::P010LE } else { ffmpeg::format::Pixel::NV12 });
-        video.set_bit_rate(bitrate as usize);
+        // Rate control as requested: constant QP must not be turned into a bitrate.
+        let mut options = ffmpeg::Dictionary::new();
+        match cfg.rate {
+            Rate::Qp(qp) => {
+                let qp = qp.min(51).to_string();
+                options.set("rc", "cqp");
+                options.set("qp_i", &qp);
+                options.set("qp_p", &qp);
+            }
+            Rate::Cbr(rate) => {
+                options.set("rc", "cbr");
+                video.set_bit_rate(rate as usize);
+                video.set_max_bit_rate(rate as usize);
+            }
+            Rate::Vbr(average, peak) => {
+                options.set("rc", "vbr_peak");
+                video.set_bit_rate(average as usize);
+                video.set_max_bit_rate(peak.max(average) as usize);
+            }
+        }
+        // Colour description for the stream's VUI; without it players guess,
+        // and full-range pictures show with crushed shadows and highlights.
+        unsafe {
+            use ffmpeg::ffi::*;
+            let context = video.as_mut_ptr();
+            if let Rate::Cbr(rate) | Rate::Vbr(rate, _) = cfg.rate {
+                let bits = rate.saturating_mul(u64::from(cfg.vbv)) / 1000;
+                (*context).rc_buffer_size = i32::try_from(bits).unwrap_or(i32::MAX);
+            }
+            (*context).color_range = if cfg.full {
+                AVColorRange::JPEG
+            } else {
+                AVColorRange::MPEG
+            };
+            (*context).color_primaries = AVColorPrimaries::BT709;
+            (*context).color_trc = AVColorTransferCharacteristic::BT709;
+            (*context).colorspace = AVColorSpace::BT709;
+            (*context).chroma_sample_location = match cfg.chroma {
+                1 => AVChromaLocation::CENTER,
+                2 => AVChromaLocation::TOPLEFT,
+                _ => AVChromaLocation::LEFT,
+            };
+        }
         video.set_gop(gop);
         video.set_max_b_frames(0);
         video.set_time_base((1, 10_000_000));
         video.set_frame_rate(Some((frame_rate[0] as i32, frame_rate[1] as i32)));
-        let encoder = video.open_as(codec_impl)
+        let encoder = video.open_as_with(codec_impl, options)
             .map_err(|error| format!("opening AMD {name} encoder failed: {error}"))?;
         Ok(Self { encoder: Mutex::new(encoder), width, height, deep })
     }

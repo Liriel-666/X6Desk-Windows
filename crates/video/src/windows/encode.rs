@@ -495,16 +495,6 @@ pub struct Encoder {
 impl Encoder {
     pub fn new(gpu: &Gpu, cfg: &Cfg) -> Result<Encoder> {
         validate_config(cfg)?;
-        let bitrate = match cfg.rate {
-            Rate::Cbr(rate) | Rate::Vbr(rate, _) => rate,
-            Rate::Qp(_) => {
-                let pixels = u64::from(cfg.w) * u64::from(cfg.h);
-                (pixels.saturating_mul(u64::from(cfg.fps[0])).saturating_mul(3)
-                    / u64::from(cfg.fps[1]).max(1)).clamp(2_000_000, 80_000_000)
-            }
-        };
-        let bitrate = u32::try_from(bitrate)
-            .map_err(|_| Error::Bad("AMF bitrate exceeds 32-bit range"))?;
         let adapter = gpu.adapter.get_info();
         if adapter.vendor != 0x1002 {
             return Err(Error::Gpu(format!(
@@ -513,7 +503,7 @@ impl Encoder {
             )));
         }
         let worker: Box<dyn super::worker::EncoderBackend> = Box::new(
-            AmfEncoder::new(cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop)
+            AmfEncoder::new(cfg)
                 .map_err(|error| Error::Gpu(format!("Windows FFmpeg AMD AMF encoder startup failed: {error}")))?
         );
         eprintln!("x5desk: FFmpeg AMD AMF {} encoder ready on {} ({}x{})",

@@ -1440,6 +1440,22 @@ fn decode(
             break;
         }
     }
+    // FFmpeg may still hold delayed pictures; the renderer waits for them.
+    #[cfg(target_os = "windows")]
+    for (l, x) in d.iter_mut().enumerate() {
+        loop {
+            let r = {
+                let _g = gate();
+                x.finish(g)
+            };
+            match r {
+                Ok(()) => break,
+                Err(video::Error::Full) if !end() => {}
+                Err(video::Error::Full) => return Ok(()),
+                Err(e) => return Err(format!("decoder drain, lens {l}: {e}")),
+            }
+        }
+    }
     Ok(())
 }
 
