@@ -176,11 +176,21 @@ impl Preview {
 
     /// Records the passes of a newly shown video frame: the colour fit (when on) and the template seam's low band
     /// (until the first, the seam draws with the single ramp).
-    pub fn colour(&self, enc: &mut wgpu::CommandEncoder, src: [&Src; 2]) {
-        if self.st.colour.is_some() || self.st.low.is_some() {
+    /// Records preview colour matching. At reduced preview resolutions, omit the full-source low-band
+    /// seam analysis; the preview shader falls back to the template seam. Export uses Stitcher::encode and
+    /// always retains the full-resolution low-band pass.
+    pub fn colour(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        src: [&Src; 2],
+        reduced: bool,
+    ) {
+        if self.st.colour.is_some() || (!reduced && self.st.low.is_some()) {
             let mut c = enc.begin_compute_pass(&Default::default());
             self.st.colour(&self.cx, &mut c, src);
-            self.st.low(&self.cx, &mut c, src);
+            if !reduced {
+                self.st.low(&self.cx, &mut c, src);
+            }
         }
     }
 
