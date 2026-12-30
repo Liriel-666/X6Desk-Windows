@@ -3148,7 +3148,7 @@ mod tests {
         for k in 0..10 {
             f.pv.pose(&o);
             let mut e = g.device.create_command_encoder(&Default::default());
-            let run = f.frame(&mut e, src);
+            let run = f.frame(&mut e, src, false);
             s.v.acquire(&g, &p);
             g.queue.submit([e.finish()]);
             if run {
