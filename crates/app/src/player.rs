@@ -733,8 +733,13 @@ impl Seam {
 
     /// A new played frame (posed): its colour fit and, when a run is due, its belt; true then, and the caller sends
     /// `go` after submitting `e`.
-    fn frame(&mut self, e: &mut wgpu::CommandEncoder, src: [&stitch::Src; 2]) -> bool {
-        self.pv.colour(e, src);
+    fn frame(
+        &mut self,
+        e: &mut wgpu::CommandEncoder,
+        src: [&stitch::Src; 2],
+        reduced_preview: bool,
+    ) -> bool {
+        self.pv.colour(e, src, reduced_preview);
         self.since += 1;
         let Some(r) = self.raft.as_ref().filter(|_| !self.busy && !self.off) else {
             return false;
@@ -1839,8 +1844,8 @@ impl Player {
                     f.pv.pose(&o);
                 }
                 if !tint {
-                    s.pv.colour(&mut e, src);
-                    run = seam.as_mut().is_some_and(|f| f.frame(&mut e, src));
+                    s.pv.colour(&mut e, src, self.preview_scale < 1.0);
+                    run = seam.as_mut().is_some_and(|f| f.frame(&mut e, src, self.preview_scale < 1.0));
                     tint = true;
                 }
                 let pv = seam.as_ref().filter(|f| f.has && !f.off);
