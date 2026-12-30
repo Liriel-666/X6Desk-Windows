@@ -1680,7 +1680,7 @@ impl Draw {
         match (&self.pv, &self.st, v) {
             (Some(pv), _, Some(v)) => {
                 if fresh {
-                    pv.colour(enc, src);
+                    pv.colour(enc, src, false);
                 }
                 pv.render(enc, &self.tv, [self.tex.width(), self.tex.height()], v, src);
             }
