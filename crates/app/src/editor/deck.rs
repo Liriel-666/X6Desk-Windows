@@ -291,7 +291,7 @@ impl Viewer {
                     None => {
                         let src = d.s.src(&h);
                         if !d.tinted {
-                            d.s.pv.colour(&mut e, src);
+                            d.s.pv.colour(&mut e, src, false);
                             d.tinted = true;
                         }
                         d.s.pv.render(&mut e, av, size, v, src);
