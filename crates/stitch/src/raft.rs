@@ -80,11 +80,13 @@ fn storage(t: &Tensor<4>) -> Result<(Res, [u32; 4]), String> {
         return Err(format!("RAFT tensor is {:?}, not f32", c.dtype));
     }
     let st = c.meta.strides();
+    // Resolve pending fused tensor operations before asking CubeCL for the backing allocation.
+    // The resource may not exist in the WGPU server until the client has been flushed.
+    c.client.flush().map_err(|e| format!("RAFT flush before storage lookup: {e:?}"))?;
     let r = c
         .client
         .get_resource::<WgpuServer<AutoCompiler>>(c.handle.clone())
-        .map_err(|e| format!("RAFT tensor storage: {e:?}"))?;
-    c.client.flush().map_err(|e| format!("RAFT flush: {e:?}"))?;
+        .map_err(|e| format!("RAFT tensor storage after flush: {e:?}"))?;
     Ok((r, std::array::from_fn(|i| st[i] as u32)))
 }
 
