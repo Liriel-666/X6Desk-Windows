@@ -512,9 +512,10 @@ impl Encoder {
                 adapter.name, adapter.vendor
             )));
         }
-        let worker: Box<dyn super::worker::EncoderBackend> =
+        let worker: Box<dyn super::worker::EncoderBackend> = Box::new(
             AmfEncoder::new(cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop)
-                .map_err(|error| Error::Gpu(format!("Windows FFmpeg AMD AMF encoder startup failed: {error}")))?;
+                .map_err(|error| Error::Gpu(format!("Windows FFmpeg AMD AMF encoder startup failed: {error}")))?
+        );
         eprintln!("x5desk: FFmpeg AMD AMF {} encoder ready on {} ({}x{})",
             if cfg.codec == Codec::H265 { "HEVC" } else { "H.264" },
             adapter.name, cfg.w, cfg.h);
