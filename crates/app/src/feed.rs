@@ -775,7 +775,7 @@ impl Feed {
         pv.set(v, vp);
         let mut e = self.g.device.create_command_encoder(&Default::default());
         if !self.tinted {
-            pv.colour(&mut e, src);
+            pv.colour(&mut e, src, false);
         }
         let st = self
             .stamp
