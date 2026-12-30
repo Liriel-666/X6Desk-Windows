@@ -668,6 +668,7 @@ pub fn flow(
         });
         let r = (|| {
             let (mut buf, mut i) = (vec![], 0);
+            let mut queued = std::collections::VecDeque::new();
             for k in 0..=ks[ks.len() - 1] {
                 if stop.load(Relaxed) {
                     return Err(CANCELLED.to_string());
@@ -692,39 +693,71 @@ pub fn flow(
                         }
                     };
                 }
-                if ks.get(i) != Some(&k) {
-                    for (x, f) in d.iter().zip(fs) {
-                        x.ring.release(g, f);
+                queued.push_back((k, fs));
+                // Show what has arrived, in order. FFmpeg may hold a picture back
+                // until it has more input, so on Windows an unfinished one waits
+                // for the next round instead of blocking this thread.
+                let last = k == ks[ks.len() - 1];
+                #[cfg(target_os = "windows")]
+                if last {
+                    for x in d.iter_mut() {
+                        loop {
+                            let r = {
+                                let _g = gate();
+                                x.finish(g)
+                            };
+                            match r {
+                                Ok(()) => break,
+                                Err(video::Error::Full) if !stop.load(Relaxed) => {}
+                                Err(video::Error::Full) => return Err(CANCELLED.into()),
+                                Err(e) => return Err(format!("decoder drain: {e}")),
+                            }
+                        }
                     }
-                    continue;
                 }
-                i += 1;
-                let p = ps[k.min(ps.len() - 1)];
-                st.pose(&Pose {
-                    q: p.q,
-                    rs: [p.rs; 2],
-                });
-                let mut e = g.device.create_command_encoder(&Default::default());
-                st.encode(
-                    &mut e,
-                    [0, 1].map(|l| &src[l][(fs[l] % OUT as u64) as usize]),
-                );
-                let px = {
-                    let _g = gate();
-                    for (x, f) in d.iter().zip(fs) {
-                        x.ring.acquire(g, f);
+                while let Some(&(k, fs)) = queued.front() {
+                    let arrived = d.iter().zip(fs).all(|(x, f)| x.ring.ready() > f);
+                    if cfg!(target_os = "windows") && !arrived {
+                        if last || queued.len() >= OUT {
+                            return Err(format!("frame {k}: the decoder delivers no picture"));
+                        }
+                        break;
                     }
-                    g.queue.submit([e.finish()]);
-                    for (x, f) in d.iter().zip(fs) {
-                        x.ring.release(g, f);
+                    queued.pop_front();
+                    if ks.get(i) != Some(&k) {
+                        for (x, f) in d.iter().zip(fs) {
+                            x.ring.release(g, f);
+                        }
+                        continue;
                     }
-                    stitch::read_texture(&g.device, &g.queue, &st.out)
-                };
-                // a closed channel: the tracking thread failed, its error tells
-                if tx.send((k, px)).is_err() {
-                    break;
+                    i += 1;
+                    let p = ps[k.min(ps.len() - 1)];
+                    st.pose(&Pose {
+                        q: p.q,
+                        rs: [p.rs; 2],
+                    });
+                    let mut e = g.device.create_command_encoder(&Default::default());
+                    st.encode(
+                        &mut e,
+                        [0, 1].map(|l| &src[l][(fs[l] % OUT as u64) as usize]),
+                    );
+                    let px = {
+                        let _g = gate();
+                        for (x, f) in d.iter().zip(fs) {
+                            x.ring.acquire(g, f);
+                        }
+                        g.queue.submit([e.finish()]);
+                        for (x, f) in d.iter().zip(fs) {
+                            x.ring.release(g, f);
+                        }
+                        stitch::read_texture(&g.device, &g.queue, &st.out)
+                    };
+                    // a closed channel: the tracking thread failed, its error tells
+                    if tx.send((k, px)).is_err() {
+                        return Ok(());
+                    }
+                    progress(i as u64, ks.len() as u64);
                 }
-                progress(i as u64, ks.len() as u64);
             }
             Ok(())
         })();
@@ -1594,6 +1627,8 @@ fn mux(
     if end() {
         return Err(CANCELLED.into());
     }
+    // (only the Windows encoder holds pictures back that need an explicit drain)
+    #[cfg(target_os = "windows")]
     e.finish().map_err(err)?;
     // the frames in flight, with a look at `stop` between waits
     while got.get() < e.frame {
@@ -2047,6 +2082,11 @@ fn render(
                         };
                         let acquire = || {
                             for (r, f) in rings.iter().zip(f) {
+                                #[cfg(target_os = "windows")]
+                                if !r.acquire(g, f) {
+                                    return Err(format!("frame {n}: the decoder delivers no picture"));
+                                }
+                                #[cfg(not(target_os = "windows"))]
                                 r.acquire(g, f);
                             }
                         };

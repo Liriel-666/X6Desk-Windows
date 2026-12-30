@@ -1,6 +1,6 @@
 //! FFmpeg-backed Windows codec implementations.
 //!
-//! The first hardware path is AMD AMF encoding. Frames are already read back
+//! Hardware encoding uses AMD AMF or Intel Quick Sync (QSV). Frames are already read back
 //! as tightly packed NV12/P010 by the shared export pipeline; FFmpeg owns the
 //! AMF codec context and returns ordinary H.264/HEVC access units.
 use super::worker::{DecodedFrame, DecoderBackend, EncodedPacket, EncoderBackend};
@@ -58,7 +58,7 @@ pub(crate) struct D3d11vaDecoder {
 }
 
 impl D3d11vaDecoder {
-    pub(crate) fn new(codec: Codec, width: u32, height: u32, deep: bool) -> Result<Self, String> {
+    pub(crate) fn new(codec: Codec, width: u32, height: u32, deep: bool, vendor: u32) -> Result<Self, String> {
         initialize()?;
         let codec_name = match codec { Codec::H264 => "h264", Codec::H265 => "hevc" };
         let codec_impl = ffmpeg::decoder::find_by_name(codec_name)
@@ -68,21 +68,31 @@ impl D3d11vaDecoder {
         // and the D3D11 pixel-format selector.
         let mut decoder = ffmpeg::codec::context::Context::new_with_codec(codec_impl).decoder();
 
-        // Let FFmpeg create the D3D11VA device. A null device name asks FFmpeg
-        // to use its default adapter; callers can still fall back to MF if it
-        // cannot initialize on this machine.
+        // Let FFmpeg create the D3D11VA device on the GPU the app renders with
+        // (matched by vendor), else on the default adapter.
         unsafe {
             let mut device: *mut ffmpeg::ffi::AVBufferRef = std::ptr::null_mut();
             let device_type = ffmpeg::ffi::av_hwdevice_find_type_by_name(
                 b"d3d11va\0".as_ptr().cast(),
             );
-            let result = ffmpeg::ffi::av_hwdevice_ctx_create(
+            let mut options = ffmpeg::Dictionary::new();
+            options.set("vendor_id", &format!("0x{vendor:04x}"));
+            let mut result = ffmpeg::ffi::av_hwdevice_ctx_create(
                 &mut device,
                 device_type,
                 std::ptr::null(),
-                std::ptr::null_mut(),
+                *options.as_mut_ptr(),
                 0,
             );
+            if result < 0 || device.is_null() {
+                result = ffmpeg::ffi::av_hwdevice_ctx_create(
+                    &mut device,
+                    device_type,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    0,
+                );
+            }
             if result < 0 || device.is_null() {
                 return Err(format!("creating FFmpeg D3D11VA device failed ({result})"));
             }
@@ -224,24 +234,42 @@ impl DecoderBackend for D3d11vaDecoder {
     }
 }
 
-/// An AMD AMF hardware encoder selected explicitly by FFmpeg's codec name.
-/// No software encoder is substituted here: startup fails if the AMF encoder
+/// The hardware encoder family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Vendor {
+    Amf,
+    Qsv,
+}
+
+impl Vendor {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Vendor::Amf => "AMD AMF",
+            Vendor::Qsv => "Intel Quick Sync",
+        }
+    }
+}
+
+/// A hardware encoder selected explicitly by FFmpeg's codec name.
+/// No software encoder is substituted here: startup fails if the encoder
 /// is absent or rejects the requested pixel format/profile.
-pub(crate) struct AmfEncoder {
+pub(crate) struct HwEncoder {
     encoder: Mutex<ffmpeg::encoder::video::Encoder>,
     width: u32,
     height: u32,
     deep: bool,
 }
 
-impl AmfEncoder {
-    pub(crate) fn new(cfg: &Cfg) -> std::result::Result<Self, String> {
+impl HwEncoder {
+    pub(crate) fn new(cfg: &Cfg, vendor: Vendor) -> std::result::Result<Self, String> {
         initialize()?;
         let Cfg { codec, w: width, h: height, deep, fps: frame_rate, gop, .. } = *cfg;
-        let name = match (codec, deep) {
-            (Codec::H264, false) => "h264_amf",
-            (Codec::H265, false) | (Codec::H265, true) => "hevc_amf",
-            (Codec::H264, true) => return Err("AMF H.264 10-bit encoding is not supported".into()),
+        let name = match (codec, deep, vendor) {
+            (Codec::H264, false, Vendor::Amf) => "h264_amf",
+            (Codec::H264, false, Vendor::Qsv) => "h264_qsv",
+            (Codec::H265, _, Vendor::Amf) => "hevc_amf",
+            (Codec::H265, _, Vendor::Qsv) => "hevc_qsv",
+            (Codec::H264, true, _) => return Err("H.264 10-bit encoding is not supported".into()),
         };
         let codec_impl = ffmpeg::encoder::find_by_name(name)
             .ok_or_else(|| format!("FFmpeg encoder {name} is not present in this FFmpeg build"))?;
@@ -254,23 +282,44 @@ impl AmfEncoder {
         video.set_format(if deep { ffmpeg::format::Pixel::P010LE } else { ffmpeg::format::Pixel::NV12 });
         // Rate control as requested: constant QP must not be turned into a bitrate.
         let mut options = ffmpeg::Dictionary::new();
+        // AMF takes the mode as an option; QSV derives it from the fields set
+        // (QSCALE flag: constant QP; peak equal to average: CBR, above it: VBR).
         match cfg.rate {
             Rate::Qp(qp) => {
-                let qp = qp.min(51).to_string();
-                options.set("rc", "cqp");
-                options.set("qp_i", &qp);
-                options.set("qp_p", &qp);
+                let qp = qp.min(51);
+                match vendor {
+                    Vendor::Amf => {
+                        options.set("rc", "cqp");
+                        options.set("qp_i", &qp.to_string());
+                        options.set("qp_p", &qp.to_string());
+                    }
+                    Vendor::Qsv => unsafe {
+                        let context = video.as_mut_ptr();
+                        (*context).flags |= ffmpeg::ffi::AV_CODEC_FLAG_QSCALE as i32;
+                        // 0 would mean "not set" to QSV, so the lowest QP is 1.
+                        (*context).global_quality = i32::from(qp.max(1)) * ffmpeg::ffi::FF_QP2LAMBDA as i32;
+                    },
+                }
             }
             Rate::Cbr(rate) => {
-                options.set("rc", "cbr");
+                if vendor == Vendor::Amf {
+                    options.set("rc", "cbr");
+                }
                 video.set_bit_rate(rate as usize);
                 video.set_max_bit_rate(rate as usize);
             }
             Rate::Vbr(average, peak) => {
-                options.set("rc", "vbr_peak");
+                if vendor == Vendor::Amf {
+                    options.set("rc", "vbr_peak");
+                }
                 video.set_bit_rate(average as usize);
                 video.set_max_bit_rate(peak.max(average) as usize);
             }
+        }
+        if vendor == Vendor::Qsv {
+            // Requested key frames must be IDR; keep few pictures in flight.
+            options.set("forced_idr", "1");
+            options.set("async_depth", "1");
         }
         // Colour description for the stream's VUI; without it players guess,
         // and full-range pictures show with crushed shadows and highlights.
@@ -300,7 +349,7 @@ impl AmfEncoder {
         video.set_time_base((1, 10_000_000));
         video.set_frame_rate(Some((frame_rate[0] as i32, frame_rate[1] as i32)));
         let encoder = video.open_as_with(codec_impl, options)
-            .map_err(|error| format!("opening AMD {name} encoder failed: {error}"))?;
+            .map_err(|error| format!("opening {name} encoder failed: {error}"))?;
         Ok(Self { encoder: Mutex::new(encoder), width, height, deep })
     }
 
@@ -362,7 +411,7 @@ impl AmfEncoder {
     }
 }
 
-impl EncoderBackend for AmfEncoder {
+impl EncoderBackend for HwEncoder {
     fn submit(
         &self,
         bytes: Vec<u8>,

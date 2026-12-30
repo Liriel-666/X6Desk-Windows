@@ -43,6 +43,7 @@ use std::{
 };
 
 pub const OUT: usize = MIN_OUT;
+const ACQUIRE_WAIT: Duration = Duration::from_secs(5);
 const TIMESTAMP_TOKEN_STEP: i64 = 10_000_000; // One second in MF's 100-ns clock.
 const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
     .union(wgpu::TextureUsages::COPY_SRC)
@@ -151,11 +152,18 @@ impl Ring {
     /// Wait until the MFT worker has copied this presentation frame into its
     /// ring slot. MFT output can be reordered, so a later frame is not exposed
     /// until every preceding frame is ready.
-    pub fn acquire(&self, _gpu: &Gpu, frame: u64) {
+    ///
+    /// Gives up after [`ACQUIRE_WAIT`] and returns false, so a failed decoder
+    /// cannot freeze its consumer for good.
+    pub fn acquire(&self, _gpu: &Gpu, frame: u64) -> bool {
         let pending = self.ready_pending.lock().unwrap_or_else(|e| e.into_inner());
-        let _pending = self.ready_changed.wait_while(pending, |_| {
-            self.done.load(Relaxed) <= frame
-        }).unwrap_or_else(|e| e.into_inner());
+        let (_pending, result) = self.ready_changed
+            .wait_timeout_while(pending, ACQUIRE_WAIT, |_| self.done.load(Relaxed) <= frame)
+            .unwrap_or_else(|e| e.into_inner());
+        if result.timed_out() {
+            eprintln!("x5desk: decoded frame {frame} did not arrive within {ACQUIRE_WAIT:?}");
+        }
+        !result.timed_out()
     }
 
     /// Release a sampled frame and every earlier frame, matching the ordered
@@ -356,7 +364,7 @@ impl Decoder {
         // fall back to Media Foundation: its output timestamps are unreliable
         // on affected systems and can no longer be mapped to presentation slots.
         let worker: Box<dyn DecoderBackend> = {
-            let decoder = super::ffmpeg_backend::D3d11vaDecoder::new(codec, w, h, deep)
+            let decoder = super::ffmpeg_backend::D3d11vaDecoder::new(codec, w, h, deep, adapter.vendor)
                 .map_err(|error| Error::Gpu(format!(
                     "Windows FFmpeg D3D11VA {} decoder startup failed on {} ({}x{}): {error}",
                     if codec == Codec::H265 { "HEVC" } else { "H.264" },
