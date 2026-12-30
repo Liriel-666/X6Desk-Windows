@@ -52,10 +52,13 @@ fn initialize() -> std::result::Result<(), String> {
 pub(crate) struct D3d11vaDecoder {
     decoder: Mutex<ffmpeg::decoder::Video>,
     deep: bool,
+    /// Coded picture size, which is also the size of the upload ring's textures.
+    width: u32,
+    height: u32,
 }
 
 impl D3d11vaDecoder {
-    pub(crate) fn new(codec: Codec, _width: u32, _height: u32, deep: bool) -> Result<Self, String> {
+    pub(crate) fn new(codec: Codec, width: u32, height: u32, deep: bool) -> Result<Self, String> {
         initialize()?;
         let codec_name = match codec { Codec::H264 => "h264", Codec::H265 => "hevc" };
         let codec_impl = ffmpeg::decoder::find_by_name(codec_name)
@@ -102,12 +105,14 @@ impl D3d11vaDecoder {
             .map_err(|error| format!("opening FFmpeg D3D11VA {codec_name} decoder failed: {error}"))?;
         let decoder = opened.video()
             .map_err(|error| format!("opening FFmpeg D3D11VA video decoder failed: {error}"))?;
-        Ok(Self { decoder: Mutex::new(decoder), deep })
+        Ok(Self { decoder: Mutex::new(decoder), deep, width, height })
     }
 
     fn collect_frames(
         decoder: &mut ffmpeg::decoder::Video,
         deep: bool,
+        coded_width: usize,
+        coded_height: usize,
     ) -> Result<Vec<DecodedFrame>, String> {
         let mut result = Vec::new();
         loop {
@@ -146,13 +151,16 @@ impl D3d11vaDecoder {
             if software.format() != expected_format {
                 return Err(format!("D3D11VA transfer returned {:?}, expected {:?}", software.format(), expected_format));
             }
-            let width = software.width() as usize;
-            let height = software.height() as usize;
+            // FFmpeg reports the cropped picture (e.g. 1920x1080), while the ring
+            // holds the coded size (1920x1088). Pad the difference.
+            let width = (software.width() as usize).min(coded_width);
+            let height = (software.height() as usize).min(coded_height);
             let bytes_per_sample = if deep { 2 } else { 1 };
             let row = width.checked_mul(bytes_per_sample).ok_or("D3D11VA row size overflow")?;
-            let y_len = row.checked_mul(height).ok_or("D3D11VA luma size overflow")?;
-            let mut data = Vec::with_capacity(y_len + y_len / 2);
-            for (plane, rows) in [(0usize, height), (1usize, height / 2)] {
+            let full_row = coded_width.checked_mul(bytes_per_sample).ok_or("D3D11VA row size overflow")?;
+            let y_len = full_row.checked_mul(coded_height).ok_or("D3D11VA luma size overflow")?;
+            let mut data = vec![0u8; y_len + y_len / 2];
+            for (plane, rows, offset) in [(0usize, height, 0), (1usize, height / 2, y_len)] {
                 let stride = software.stride(plane);
                 if stride < row {
                     return Err(format!("D3D11VA plane {plane} stride {stride} is smaller than {row}"));
@@ -160,7 +168,8 @@ impl D3d11vaDecoder {
                 let source = software.data(plane);
                 for y in 0..rows {
                     let start = y * stride;
-                    data.extend_from_slice(source.get(start..start + row)
+                    let target = offset + y * full_row;
+                    data[target..target + row].copy_from_slice(source.get(start..start + row)
                         .ok_or_else(|| format!("D3D11VA plane {plane} data is truncated"))?);
                 }
             }
@@ -176,6 +185,12 @@ impl D3d11vaDecoder {
     }
 }
 
+impl D3d11vaDecoder {
+    fn collect(&self, decoder: &mut ffmpeg::decoder::Video) -> Result<Vec<DecodedFrame>, String> {
+        Self::collect_frames(decoder, self.deep, self.width as usize, self.height as usize)
+    }
+}
+
 impl DecoderBackend for D3d11vaDecoder {
     fn flush(&self) -> Result<(), String> {
         self.decoder.lock().unwrap_or_else(|e| e.into_inner()).flush();
@@ -185,7 +200,7 @@ impl DecoderBackend for D3d11vaDecoder {
     fn drain(&self) -> Result<Vec<DecodedFrame>, String> {
         let mut decoder = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
         decoder.send_eof().map_err(|error| format!("sending D3D11VA decoder EOF failed: {error}"))?;
-        Self::collect_frames(&mut decoder, self.deep)
+        self.collect(&mut decoder)
     }
 
     fn submit(&self, data: Vec<u8>, timestamp: i64, duration: i64) -> Result<Vec<DecodedFrame>, String> {
@@ -197,15 +212,15 @@ impl DecoderBackend for D3d11vaDecoder {
         match decoder.send_packet(&packet) {
             Ok(()) => {}
             Err(ffmpeg::Error::Other { errno }) if errno == FFMPEG_EAGAIN_ERRNO => {
-                let mut frames = Self::collect_frames(&mut decoder, self.deep)?;
+                let mut frames = self.collect(&mut decoder)?;
                 decoder.send_packet(&packet)
                     .map_err(|error| format!("submitting access unit to D3D11VA failed after drain: {error}"))?;
-                frames.extend(Self::collect_frames(&mut decoder, self.deep)?);
+                frames.extend(self.collect(&mut decoder)?);
                 return Ok(frames);
             }
             Err(error) => return Err(format!("submitting access unit to D3D11VA failed: {error}")),
         }
-        Self::collect_frames(&mut decoder, self.deep)
+        self.collect(&mut decoder)
     }
 }
 
