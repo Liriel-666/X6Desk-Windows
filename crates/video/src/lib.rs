@@ -23,7 +23,7 @@ mod stream;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-/// Windows D3D12 adapter discovery and device creation. Media Foundation codec interop is not yet implemented.
+/// Windows D3D12 adapter discovery and device creation.
 #[cfg(target_os = "windows")]
 pub use windows::gpu as gpu;
 #[cfg(target_os = "windows")]
@@ -51,7 +51,7 @@ pub use gpu::VideoQueue;
 #[cfg(target_os = "windows")]
 pub use windows::gpu::Gpu;
 
-/// Windows D3D12 adapters and machine-wide Media Foundation hardware-transform presence.
+/// Windows D3D12 adapters and FFmpeg codec backend availability.
 #[cfg(target_os = "windows")]
 pub fn list(i: &wgpu::Instance) -> Vec<(wgpu::AdapterInfo, [String; 2], bool)> {
     let adapters = pollster::block_on(i.enumerate_adapters(wgpu::Backends::DX12));
@@ -62,21 +62,10 @@ pub fn list(i: &wgpu::Instance) -> Vec<(wgpu::AdapterInfo, [String; 2], bool)> {
         wgpu::DeviceType::VirtualGpu => 1,
         wgpu::DeviceType::Cpu => 0,
     }).map(|a| a.get_info());
-    // MFT registrations are machine-wide, not per D3D12 adapter; do not imply
-    // that a transform is bound to the card shown on any particular row.
-    let support = windows::mf::hardware_codecs().unwrap_or_default();
-    let decode = [
-        (support.h265_decode, "H.265"),
-        (support.h265_p010_decode, "H.265/P010"),
-        (support.h264_decode, "H.264"),
-    ].into_iter().filter_map(|(yes, name)| yes.then_some(name)).collect::<Vec<_>>();
-    let encode = [
-        (support.h265_encode, "H.265"),
-        (support.h265_p010_encode, "H.265/P010"),
-        (support.h264_encode, "H.264"),
-    ].into_iter().filter_map(|(yes, name)| yes.then_some(name)).collect::<Vec<_>>();
-    let dec = if decode.is_empty() { "no hardware decoder enumerated".into() } else { format!("{} (system-wide MF)", decode.join(", ")) };
-    let enc = if encode.is_empty() { "no hardware encoder enumerated".into() } else { format!("{} (system-wide MF)", encode.join(", ")) };
+    // Runtime codec initialization is performed by FFmpeg when a decoder or
+    // encoder is created; adapter enumeration must not depend on Media Foundation.
+    let dec = "FFmpeg D3D11VA (H.264/HEVC)".to_string();
+    let enc = "FFmpeg AMF (AMD only)".to_string();
     adapters.iter().map(|a| {
         let info = a.get_info();
         (info.clone(), [dec.clone(), enc.clone()], default.as_ref() == Some(&info))
