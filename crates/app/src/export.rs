@@ -1088,6 +1088,7 @@ fn worker(
         let _a = crate::awake::hold();
         let t0 = Instant::now();
         eprintln!("x5desk: export started: {:?}", t.spec);
+        crate::memlog::log(&g, "before the export");
         BUSY.store(true, Relaxed);
         let r = scoped(&g.device, || match (&t.ed, t.spec.photo) {
             (Some(e), _) => k.timeline(&g, &cx, &t, e, &ctx),
@@ -1095,6 +1096,7 @@ fn worker(
             _ => k.video(&g, &cx, &t, &ctx),
         });
         BUSY.store(false, Relaxed);
+        crate::memlog::log(&g, "after the export");
         eprintln!("x5desk: export ended after {:.1} s", t0.elapsed().as_secs_f64());
         t.it.set(match r {
             Ok(p) => St::Done(p, t0.elapsed().as_secs_f64()),

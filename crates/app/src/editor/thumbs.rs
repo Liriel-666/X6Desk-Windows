@@ -15,7 +15,8 @@ use video::Gpu;
 /// Thumbnail size (a row of 768 bytes: copies need multiples of 256); thumbnails per file at most.
 pub const W: u32 = 192;
 pub const H: u32 = 108;
-const MAX: usize = 60;
+// Windows: each thumbnail makes its own decoders, and the GPU ran out of memory after a timeline's worth
+const MAX: usize = if cfg!(windows) { 8 } else { 60 };
 
 /// A file's thumbnails: (source time, picture), ascending.
 type Shots = Vec<(f64, egui::ColorImage)>;
@@ -35,7 +36,9 @@ impl Thumbs {
         let (g, cx, c) = (g.clone(), cx.clone(), ctx.clone());
         crate::gpu::spawn("thumbs", move || {
             for (k, p) in rq {
+                crate::memlog::log(&g, "before thumbnails");
                 let r = crate::export::scoped(&g.device, || shots(&g, &cx, &p));
+                crate::memlog::log(&g, "after thumbnails");
                 if rt.send((k, r)).is_err() {
                     break;
                 }
