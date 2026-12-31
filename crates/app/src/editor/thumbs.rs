@@ -15,8 +15,9 @@ use video::Gpu;
 /// Thumbnail size (a row of 768 bytes: copies need multiples of 256); thumbnails per file at most.
 pub const W: u32 = 192;
 pub const H: u32 = 108;
-// Windows: each thumbnail makes its own decoders, and the GPU ran out of memory after a timeline's worth
-const MAX: usize = if cfg!(windows) { 8 } else { 60 };
+// Windows: each thumbnail creates a fresh pair of video decoders and stitcher resources.
+// Keep the per-clip GPU allocation bounded; larger batches have caused device loss on high-resolution footage.
+const MAX: usize = if cfg!(windows) { 2 } else { 60 };
 
 /// A file's thumbnails: (source time, picture), ascending.
 type Shots = Vec<(f64, egui::ColorImage)>;
