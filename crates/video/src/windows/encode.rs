@@ -2,14 +2,14 @@
 //!
 //! The input planes and the wgpu buffer-to-NV12/P010 copy are shared with the
 //! render/stitch pipeline. Frames are read back from D3D12 and submitted to a
-//! FFmpeg AMD AMF hardware encoder; access units are converted to the
+//! FFmpeg hardware encoder (AMD AMF or Intel Quick Sync); access units are converted to the
 //! packet contract shared by the MP4 muxer.
 use crate::{
     Error, Result, Gpu,
     pic::Codec,
     stream::{Cfg, Packet, Rate},
 };
-use super::ffmpeg_backend::AmfEncoder;
+use super::ffmpeg_backend::{HwEncoder, Vendor};
 use std::{
     collections::VecDeque,
     sync::{
@@ -495,30 +495,37 @@ pub struct Encoder {
 impl Encoder {
     pub fn new(gpu: &Gpu, cfg: &Cfg) -> Result<Encoder> {
         validate_config(cfg)?;
-        let bitrate = match cfg.rate {
-            Rate::Cbr(rate) | Rate::Vbr(rate, _) => rate,
-            Rate::Qp(_) => {
-                let pixels = u64::from(cfg.w) * u64::from(cfg.h);
-                (pixels.saturating_mul(u64::from(cfg.fps[0])).saturating_mul(3)
-                    / u64::from(cfg.fps[1]).max(1)).clamp(2_000_000, 80_000_000)
-            }
-        };
-        let bitrate = u32::try_from(bitrate)
-            .map_err(|_| Error::Bad("AMF bitrate exceeds 32-bit range"))?;
         let adapter = gpu.adapter.get_info();
-        if adapter.vendor != 0x1002 {
-            return Err(Error::Gpu(format!(
-                "Windows encoding requires an AMD GPU with FFmpeg AMF; adapter '{}' (vendor {:#06x}) is not supported",
-                adapter.name, adapter.vendor
-            )));
+        // The encoder of the rendering GPU first, the other as a fallback (the
+        // frames pass through system memory, so either works). X6DESK_ENCODER
+        // = amf | qsv forces one.
+        let order = match std::env::var("X6DESK_ENCODER").ok().as_deref() {
+            Some("amf") => vec![Vendor::Amf],
+            Some("qsv") => vec![Vendor::Qsv],
+            _ if adapter.vendor == 0x8086 => vec![Vendor::Qsv, Vendor::Amf],
+            _ => vec![Vendor::Amf, Vendor::Qsv],
+        };
+        let mut failures = Vec::new();
+        let mut opened = None;
+        for vendor in order {
+            match HwEncoder::new(cfg, vendor) {
+                Ok(encoder) => {
+                    opened = Some((encoder, vendor));
+                    break;
+                }
+                Err(error) => failures.push(format!("{}: {error}", vendor.name())),
+            }
         }
-        let worker: Box<dyn super::worker::EncoderBackend> = Box::new(
-            AmfEncoder::new(cfg.codec, cfg.w, cfg.h, cfg.deep, cfg.fps, bitrate, cfg.gop)
-                .map_err(|error| Error::Gpu(format!("Windows FFmpeg AMD AMF encoder startup failed: {error}")))?
-        );
-        eprintln!("x5desk: FFmpeg AMD AMF {} encoder ready on {} ({}x{})",
-            if cfg.codec == Codec::H265 { "HEVC" } else { "H.264" },
-            adapter.name, cfg.w, cfg.h);
+        let Some((encoder, vendor)) = opened else {
+            return Err(Error::Gpu(format!("no Windows hardware encoder started: {}", failures.join("; "))));
+        };
+        for failure in &failures {
+            eprintln!("x5desk: {failure}");
+        }
+        let worker: Box<dyn super::worker::EncoderBackend> = Box::new(encoder);
+        eprintln!("x5desk: FFmpeg {} {} encoder ready ({}x{}), rendering on {}",
+            vendor.name(), if cfg.codec == Codec::H265 { "HEVC" } else { "H.264" },
+            cfg.w, cfg.h, adapter.name);
         let input = Input::new(gpu, cfg)?;
         Ok(Encoder {
             input, params: Vec::new(), levels: 1, frame: 0, cfg: *cfg,

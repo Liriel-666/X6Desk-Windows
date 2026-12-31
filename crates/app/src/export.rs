@@ -1048,6 +1048,17 @@ pub(crate) fn sub(g: &Gpu, e: &mut wgpu::CommandEncoder) {
 /// handler, which panics), as crate export does on its threads.
 pub(crate) use ::export::scoped;
 
+/// Set while a job runs.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Holds back background GPU work (thumbnails, library analysis) while an export runs: both decode, and together
+/// they can cost the GPU its device.
+pub(crate) fn wait_idle() {
+    while BUSY.load(Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// What the export thread keeps between jobs: the RAFT model, the effects' pipelines (the face and plate detectors are
 /// the app's `ai::MODELS`).
 #[derive(Default)]
@@ -1076,15 +1087,24 @@ fn worker(
         ctx.request_repaint();
         let _a = crate::awake::hold();
         let t0 = Instant::now();
+        eprintln!("x5desk: export started: {:?}", t.spec);
+        crate::memlog::log(&g, "before the export");
+        BUSY.store(true, Relaxed);
         let r = scoped(&g.device, || match (&t.ed, t.spec.photo) {
             (Some(e), _) => k.timeline(&g, &cx, &t, e, &ctx),
             (_, true) => k.photo(&g, &cx, &t),
             _ => k.video(&g, &cx, &t, &ctx),
         });
+        BUSY.store(false, Relaxed);
+        crate::memlog::log(&g, "after the export");
+        eprintln!("x5desk: export ended after {:.1} s", t0.elapsed().as_secs_f64());
         t.it.set(match r {
             Ok(p) => St::Done(p, t0.elapsed().as_secs_f64()),
             Err(_) if t.it.stop.load(Relaxed) => St::Cancelled,
-            Err(e) => St::Failed(e),
+            Err(e) => {
+                eprintln!("x5desk: export failed: {e}");
+                St::Failed(e)
+            }
         });
         ctx.request_repaint();
     }

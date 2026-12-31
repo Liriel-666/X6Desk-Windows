@@ -373,6 +373,7 @@ fn clip(g: &Arc<Gpu>, cx: &stitch::Ctx, p: &Path) -> Result<Vec<f32>, String> {
     let mut e = vec![];
     for k in pick {
         // a frame at a time: others' work on the models goes in between
+        crate::export::wait_idle();
         e.extend(MODELS.with(g, false, None, |ai| {
             let (mut gate, mut v) = (Some(GATE.read()), vec![]);
             c.frames(

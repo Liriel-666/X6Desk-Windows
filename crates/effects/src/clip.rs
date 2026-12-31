@@ -236,7 +236,16 @@ impl Clip {
                 mp4::Codec::Avc { ps, .. } => (Codec::H264, ps),
                 _ => unreachable!("Clip::open takes video tracks"),
             };
-            d.push(Decoder::new(g, c, ps, t.width, t.height).map_err(|e| format!("decoder: {e}"))?);
+            // Windows: pictures no larger than the small output needs; every call makes its own decoders, and
+            // full-size rings for dozens of thumbnails in a row strain the GPU's memory
+            #[cfg(target_os = "windows")]
+            let new = {
+                let div = [4, 2].into_iter().find(|&d| t.width / d >= w).unwrap_or(1);
+                Decoder::reduced(g, c, ps, t.width, t.height, OUT, div)
+            };
+            #[cfg(not(target_os = "windows"))]
+            let new = Decoder::new(g, c, ps, t.width, t.height);
+            d.push(new.map_err(|e| format!("decoder: {e}"))?);
         }
         let mut d: [Decoder; 2] = d.try_into().map_err(|_| "decoders")?;
         let fr = Frame {

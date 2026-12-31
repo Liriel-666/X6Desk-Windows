@@ -2054,6 +2054,11 @@ impl Editor {
                 self.seek(self.t + if l { -dt } else { dt });
             }
         }
+        // the preview quality changed (here or in a player): the decks open again at the new size
+        if self.decks.iter().any(|d| d.div != deck::preview_div()) {
+            self.decks.clear();
+            (self.seam, self.fresh, self.dirty) = (None, true, true);
+        }
         // a low window (a laptop's at zoom 1, the 1440 × 900 design's at 0.6 would not be): less room around
         self.low = ui.available_height() < 600.0;
         let m = if self.low { 8 } else { 12 };
@@ -2618,6 +2623,24 @@ impl Editor {
                     s.vol(self.vol);
                 }
             }
+            // the preview quality, as the players'
+            viewer::right(ui, 70.0);
+            let mut scale = crate::settings::preview_scale();
+            let stages = crate::settings::PREVIEW_STAGES;
+            let shown = stages.iter().find(|s| s.0 == scale).map_or("Full", |s| s.1);
+            egui::ComboBox::from_id_salt("ed preview quality")
+                .width(62.0)
+                .selected_text(t(shown))
+                .show_ui(ui, |ui| {
+                    for (stage, label) in stages {
+                        if ui.selectable_value(&mut scale, stage, t(label)).changed() {
+                            crate::settings::save_preview_scale(stage);
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(t("Preview resolution"));
         });
     }
 

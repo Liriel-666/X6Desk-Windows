@@ -150,6 +150,7 @@ mod capture;
 mod clip;
 mod editor;
 mod export;
+mod memlog;
 mod feed;
 #[cfg(target_os = "macos")]
 mod finder;

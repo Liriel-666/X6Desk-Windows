@@ -1804,6 +1804,15 @@
 < Preview resolution
 > Vorschauauflösung
 
+< Full
+> Voll
+
+< HQ
+> HQ
+
+< SD
+> SD
+
 
 < Start queue
 > Warteschlange starten

@@ -58,7 +58,9 @@ jobs:
           $encoders = (& $ffmpeg -hide_banner -encoders 2>&1 | Out-String)
           if ($encoders -notmatch "h264_amf") { throw "FFmpeg build does not expose h264_amf" }
           if ($encoders -notmatch "hevc_amf") { throw "FFmpeg build does not expose hevc_amf" }
-          Write-Host "FFmpeg D3D11VA, H.264 AMF and HEVC AMF are available in the SDK build."
+          if ($encoders -notmatch "h264_qsv") { throw "FFmpeg build does not expose h264_qsv" }
+          if ($encoders -notmatch "hevc_qsv") { throw "FFmpeg build does not expose hevc_qsv" }
+          Write-Host "FFmpeg D3D11VA, H.264/HEVC AMF and Quick Sync are available in the SDK build."
           if (-not (Test-Path (Join-Path $installedRoot "include/libavcodec/avcodec.h"))) { throw "FFmpeg development headers were not installed" }
           if (-not (Test-Path (Join-Path $installedRoot "lib/avcodec.lib"))) { throw "FFmpeg MSVC import library was not installed" }
           if (-not (Test-Path (Join-Path $installedRoot "lib/avformat.lib"))) { throw "FFmpeg avformat import library was not installed" }
@@ -83,6 +85,18 @@ jobs:
       # file permissions and UVC APIs. Keep them on Unix CI; validate the Windows app itself above.
       - name: Build portable release executable
         run: cargo build --locked --release -p app
+      - name: Fetch DirectX shader compiler (DXC)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Without dxcompiler.dll next to the exe, wgpu falls back to FXC, which has no
+        # 64-bit integers: the RAFT shaders (export, seam flow) then fail to compile.
+        run: |
+          gh release download v1.8.2502 --repo microsoft/DirectXShaderCompiler --pattern "dxc_*.zip" --output dxc.zip
+          Expand-Archive -Path dxc.zip -DestinationPath dxc -Force
+          foreach ($dll in "dxcompiler.dll", "dxil.dll") {
+            if (-not (Test-Path "dxc/bin/x64/$dll")) { throw "$dll is missing from the DXC release" }
+          }
       - name: Assemble portable folder
         shell: pwsh
         run: |
@@ -92,7 +106,9 @@ jobs:
           Copy-Item LICENSE portable-x6desk/LICENSE.txt
           $ffmpegBin = Join-Path $env:VCPKG_INSTALLED_DIR "bin"
           Get-ChildItem -Path $ffmpegBin -Filter *.dll | Copy-Item -Destination portable-x6desk/
-          New-Item -ItemType Directory -Force -Path portable-x6desk/licenses | Out-Null
+          Copy-Item dxc/bin/x64/dxcompiler.dll, dxc/bin/x64/dxil.dll -Destination portable-x6desk/
+          New-Item -ItemType Directory -Force -Path portable-x6desk/licenses/dxc | Out-Null
+          Get-ChildItem -Path dxc -File -Filter LICENSE* | Copy-Item -Destination portable-x6desk/licenses/dxc/
           Get-ChildItem -Path crates -Recurse -File | ForEach-Object {
             $name = $_.Name
             $isLicense = $name.StartsWith("LICENSE")

@@ -32,6 +32,7 @@ use crate::{
     pic::{Codec, St, OUT as MIN_OUT},
 };
 use super::worker::DecoderBackend;
+use super::ffmpeg_backend::{add_time, COPY_US, TIMED_FRAMES, TRANSFER_US, UPLOAD_US, WAIT_US};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Deref,
@@ -43,6 +44,7 @@ use std::{
 };
 
 pub const OUT: usize = MIN_OUT;
+const ACQUIRE_WAIT: Duration = Duration::from_secs(5);
 const TIMESTAMP_TOKEN_STEP: i64 = 10_000_000; // One second in MF's 100-ns clock.
 const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
     .union(wgpu::TextureUsages::COPY_SRC)
@@ -124,9 +126,13 @@ impl Ring {
         }
         // Validate the full output before waiting: malformed MFT samples must
         // not stall the decode producer while a renderer releases a ring slot.
-        if !self.wait_for_slot(frame, SLOT_WAIT) {
+        let started = Instant::now();
+        let free = self.wait_for_slot(frame, SLOT_WAIT);
+        add_time(&WAIT_US, started);
+        if !free {
             return Err(Error::Full);
         }
+        let started = Instant::now();
         let layout = |rows| wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(row_bytes_u32),
@@ -144,6 +150,15 @@ impl Ring {
             layout((height / 2) as u32),
             wgpu::Extent3d { width: uv.width(), height: uv.height(), depth_or_array_layers: 1 },
         );
+        add_time(&UPLOAD_US, started);
+        let n = TIMED_FRAMES.fetch_add(1, Relaxed) + 1;
+        if n % 240 == 0 {
+            let ms = |total: &AtomicU64| total.swap(0, Relaxed) as f64 / 240_000.0;
+            eprintln!(
+                "x5desk: decode timing per frame ({}x{}): GPU readback {:.1} ms, repack {:.1} ms, wait for slot {:.1} ms, upload {:.1} ms",
+                y.width(), y.height(), ms(&TRANSFER_US), ms(&COPY_US), ms(&WAIT_US), ms(&UPLOAD_US)
+            );
+        }
         self.mark_ready(frame);
         Ok(())
     }
@@ -151,11 +166,18 @@ impl Ring {
     /// Wait until the MFT worker has copied this presentation frame into its
     /// ring slot. MFT output can be reordered, so a later frame is not exposed
     /// until every preceding frame is ready.
-    pub fn acquire(&self, _gpu: &Gpu, frame: u64) {
+    ///
+    /// Gives up after [`ACQUIRE_WAIT`] and returns false, so a failed decoder
+    /// cannot freeze its consumer for good.
+    pub fn acquire(&self, _gpu: &Gpu, frame: u64) -> bool {
         let pending = self.ready_pending.lock().unwrap_or_else(|e| e.into_inner());
-        let _pending = self.ready_changed.wait_while(pending, |_| {
-            self.done.load(Relaxed) <= frame
-        }).unwrap_or_else(|e| e.into_inner());
+        let (_pending, result) = self.ready_changed
+            .wait_timeout_while(pending, ACQUIRE_WAIT, |_| self.done.load(Relaxed) <= frame)
+            .unwrap_or_else(|e| e.into_inner());
+        if result.timed_out() {
+            eprintln!("x5desk: decoded frame {frame} did not arrive within {ACQUIRE_WAIT:?}");
+        }
+        !result.timed_out()
     }
 
     /// Release a sampled frame and every earlier frame, matching the ordered
@@ -299,6 +321,15 @@ impl Decoder {
     pub fn with_out<P: AsRef<[u8]>>(
         gpu: &Gpu, codec: Codec, params: &[P], w: u32, h: u32, out: usize,
     ) -> Result<Decoder> {
+        Self::reduced(gpu, codec, params, w, h, out, 1)
+    }
+
+    /// As [`Decoder::with_out`], delivering pictures with width and height divided by `div` (1, 2 or 4): the ring,
+    /// `w`, `h` and `view` are all in the reduced size. For previews.
+    pub fn reduced<P: AsRef<[u8]>>(
+        gpu: &Gpu, codec: Codec, params: &[P], w: u32, h: u32, out: usize, div: u32,
+    ) -> Result<Decoder> {
+        let div = div.clamp(1, 4);
         if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 {
             return Err(Error::Bad("picture size must be positive and even"));
         }
@@ -329,6 +360,14 @@ impl Decoder {
             return Err(Error::Bad("coded picture size must be even"));
         }
 
+        // the decoder works at the coded size; what it delivers may be smaller
+        let (coded_w, coded_h) = (w, h);
+        let (w, h) = ((w / div) & !1, (h / div) & !1);
+        let view = match div {
+            1 => view,
+            _ => [view[0] / div, view[1] / div, (view[2] / div) & !1, (view[3] / div) & !1],
+        };
+
         let (y_format, uv_format) = if deep {
             (wgpu::TextureFormat::R16Unorm, wgpu::TextureFormat::Rg16Unorm)
         } else {
@@ -356,15 +395,16 @@ impl Decoder {
         // fall back to Media Foundation: its output timestamps are unreliable
         // on affected systems and can no longer be mapped to presentation slots.
         let worker: Box<dyn DecoderBackend> = {
-            let decoder = super::ffmpeg_backend::D3d11vaDecoder::new(codec, w, h, deep)
+            let mut decoder = super::ffmpeg_backend::D3d11vaDecoder::new(codec, coded_w, coded_h, deep, adapter.vendor)
                 .map_err(|error| Error::Gpu(format!(
                     "Windows FFmpeg D3D11VA {} decoder startup failed on {} ({}x{}): {error}",
                     if codec == Codec::H265 { "HEVC" } else { "H.264" },
-                    adapter.name, w, h
+                    adapter.name, coded_w, coded_h
                 )))?;
-            eprintln!("x5desk: FFmpeg D3D11VA {} decoder ready on {} ({}x{})",
+            decoder.reduce(div, w, h);
+            eprintln!("x5desk: FFmpeg D3D11VA {} decoder ready on {} ({}x{}, delivering {}x{})",
                 if codec == Codec::H265 { "HEVC" } else { "H.264" },
-                adapter.name, w, h);
+                adapter.name, coded_w, coded_h, w, h);
             Box::new(decoder)
         };
 
@@ -405,7 +445,11 @@ impl Decoder {
         }
         self.timestamps.clear();
         self.pending_outputs.clear();
-        self.pending_frame = None;
+        // A frame waiting for a ring slot was just marked ready above: its index
+        // is used up, else the next picture would count as ready before upload.
+        if self.pending_frame.take().is_some() {
+            self.frame = self.frame.saturating_add(1);
+        }
         self.parameter_sets_pending = true;
         self.drain_requested = false;
         match &mut self.st {

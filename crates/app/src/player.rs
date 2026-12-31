@@ -346,6 +346,8 @@ pub(crate) struct Src {
     bg: [Vec<stitch::Src>; 2],
     cal: Calib,
     fr: Frame,
+    /// lens picture width of the file (`fr.w`, but for a reduced preview)
+    full_w: f32,
     blend: f64,
     /// RAFT stitch size
     pano: [u32; 2],
@@ -361,10 +363,11 @@ impl Src {
         files: &[PathBuf],
         m: &Meta,
         iw: f32,
+        div: u32,
         ctx: &egui::Context,
     ) -> Result<Src, String> {
         let c = ctx.clone();
-        let v = Video::open(g, files, move || c.request_repaint())?;
+        let v = Video::open(g, files, div, move || c.request_repaint())?;
         let cal = export::recorded_calibration(m)?;
         let [x, y, w, h] = v.view;
         let (lens, fr) = if v.rings.len() == 1 {
@@ -402,6 +405,7 @@ impl Src {
         let pw = ((fr.w as f32 * 1.8) as u32)
             .next_multiple_of(64)
             .clamp(1024, 5760);
+        let full_w = if v.rings.len() == 1 { fr.w as f32 } else { v.full[0] as f32 };
         Ok(Src {
             id: SRC_ID.fetch_add(1, Relaxed),
             v,
@@ -410,6 +414,7 @@ impl Src {
             bg,
             cal,
             fr,
+            full_w,
             blend,
             pano: [pw, pw / 2],
             // the `.lrv` has its own trailer
@@ -1057,6 +1062,8 @@ pub struct Player {
     vol: f32,
     /// Preview render scale, relative to the available display pixels.
     preview_scale: f32,
+    /// the preview quality changed: reopen the video before the next frame is drawn
+    reload: bool,
     /// User playback preferences are saved; test-hook runs must leave preferences alone.
     persist_volume: bool,
     pub eye: Eye,
@@ -1144,8 +1151,10 @@ impl Player {
             vec![first.clone()]
         };
         // the proxy alone: the X5's full-resolution lens size
-        let s = Src::open(g, cx, &files, &meta, 3840.0, ctx)?;
-        let iw = if cur == 0 { s.fr.w as f32 } else { 3840.0 };
+        let preview_scale = if test.is_some() { 1.0 } else { crate::settings::preview_scale() };
+        let div = crate::settings::preview_div(preview_scale);
+        let s = Src::open(g, cx, &files, &meta, 3840.0, div, ctx)?;
+        let iw = if cur == 0 { s.full_w } else { 3840.0 };
         let t = test.as_ref();
         let stab = Stab::new(
             gyro,
@@ -1187,7 +1196,8 @@ impl Player {
             playing: false,
             looping: false,
             vol: if test.is_some() { 1.0 } else { crate::settings::playback_volume() },
-            preview_scale: if test.is_some() { 1.0 } else { crate::settings::preview_scale() },
+            preview_scale,
+            reload: false,
             persist_volume: test.is_none(),
             eye: Eye::default(),
             view: Eye::default().view(),
@@ -1339,14 +1349,34 @@ impl Player {
             (1, Some(l)) => vec![l.clone()],
             _ => return,
         };
-        let s = match Src::open(&self.g, &self.cx, &files, &self.meta, self.iw, &self.ctx) {
+        self.open_src(i, files);
+    }
+
+    /// Reopens the video shown, at the preview quality now set.
+    fn reopen(&mut self) {
+        let files = match &self.work.lrv {
+            Some(l) if self.cur == 1 => vec![l.clone()],
+            _ => self.work.main.clone(),
+        };
+        self.open_src(self.cur, files);
+    }
+
+    fn open_src(&mut self, i: usize, files: Vec<PathBuf>) {
+        let div = crate::settings::preview_div(self.preview_scale);
+        let s = match Src::open(&self.g, &self.cx, &files, &self.meta, self.iw, div, &self.ctx) {
             Ok(s) => s,
             Err(e) => {
-                self.note = Some(tr!("proxy: {e}", e));
+                self.note = Some(match i {
+                    1 => tr!("proxy: {e}", e),
+                    _ => e,
+                });
                 return;
             }
         };
-        let t = self.held.map_or(0.0, |p| p.t);
+        let t = match self.want {
+            Some(k) => self.s().v.times[k],
+            None => self.held.map_or(0.0, |p| p.t),
+        };
         if let Some(h) = self.held.take() {
             self.s().v.release(&self.g, &h);
         }
@@ -1355,6 +1385,7 @@ impl Player {
         let k = clip::frame_at(&s.v.times, t);
         self.src[i] = Some(s);
         self.cur = i;
+        (self.pano, self.dirty) = (None, true);
         self.seek(k);
     }
 
@@ -1867,6 +1898,10 @@ impl Player {
 
     /// The player; the picture's rect.
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: &RenderState) -> egui::Rect {
+        // here, not at the click: nothing drawn this frame refers to the old video yet
+        if std::mem::take(&mut self.reload) {
+            self.reopen();
+        }
         let (space, left, right, shift) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Space),
@@ -1933,15 +1968,7 @@ impl Player {
                                     self.side(ui);
                                     viewer::section(ui, true, |ui| {
                                         caps(ui, "Preview resolution");
-                                        for (scale, label) in [(1.0, "100 %"), (0.75, "75 %"), (0.5, "50 %"), (0.25, "25 %")] {
-                                            if ui.radio_value(&mut self.preview_scale, scale, label).changed() {
-                                                if self.persist_volume {
-                                                    crate::settings::save_preview_scale(scale);
-                                                }
-                                                self.dirty = true;
-                                                ui.ctx().request_repaint();
-                                            }
-                                        }
+                                        self.quality(ui);
                                     });
                                 });
                         });
@@ -2047,23 +2074,23 @@ impl Player {
                     .on_hover_text(t("Playback pacing over the picture"));
                 ui.separator();
                 ui.label(t("Preview resolution"));
-                for (scale, label) in [
-                    (1.0, "100 %"),
-                    (0.75, "75 %"),
-                    (0.5, "50 %"),
-                    (0.25, "25 %"),
-                ] {
-                    if ui.radio_value(&mut self.preview_scale, scale, label).changed() {
-                        if self.persist_volume {
-                            crate::settings::save_preview_scale(scale);
-                        }
-                        self.dirty = true;
-                        ui.ctx().request_repaint();
-                    }
-                }
+                self.quality(ui);
             });
             viewer::full(ui);
         });
+    }
+
+    /// The preview quality's three stages.
+    fn quality(&mut self, ui: &mut egui::Ui) {
+        for (scale, label) in crate::settings::PREVIEW_STAGES {
+            if ui.radio_value(&mut self.preview_scale, scale, t(label)).changed() {
+                if self.persist_volume {
+                    crate::settings::save_preview_scale(scale);
+                }
+                (self.reload, self.dirty) = (true, true);
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     /// The side panel: View, Stabilise, Follow a subject, Privacy, Auto edit.
@@ -2321,8 +2348,9 @@ impl Player {
         let r = self.eye.fit(rect);
         let live = self.hand(ui, &resp, r);
         let ppp = ui.ctx().pixels_per_point();
-        let size = [r.width(), r.height()]
-            .map(|x| ((x * ppp * self.preview_scale).round() as u32).max(1));
+        // Windows decodes smaller pictures instead and draws them at the panel's size
+        let shrink = if cfg!(windows) { 1.0 } else { self.preview_scale };
+        let size = [r.width(), r.height()].map(|x| ((x * ppp * shrink).round() as u32).max(1));
         if self.fresh || self.dirty || size != self.size {
             self.render(rs, size);
         }
@@ -3109,7 +3137,7 @@ mod tests {
         let ctx = egui::Context::default();
         let f = d.join("v635.insv");
         let m = Trailer::open(&f).unwrap().meta;
-        let mut s = Src::open(&g, &cx, std::slice::from_ref(&f), &m, 3840.0, &ctx).unwrap();
+        let mut s = Src::open(&g, &cx, std::slice::from_ref(&f), &m, 3840.0, 1, &ctx).unwrap();
         s.v.seek(&g, 0, None);
         let t0 = Instant::now();
         let p = loop {

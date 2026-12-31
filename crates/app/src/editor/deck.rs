@@ -77,6 +77,14 @@ impl Info {
     }
 }
 
+/// The preview reduction of the editor's decks: the players' preview quality (tests: full size).
+pub fn preview_div() -> u32 {
+    match cfg!(test) {
+        true => 1,
+        false => crate::settings::preview_div(crate::settings::preview_scale()),
+    }
+}
+
 pub struct Deck {
     g: Arc<Gpu>,
     pub path: String,
@@ -87,6 +95,8 @@ pub struct Deck {
     /// timeline clip and edit generation it serves
     pub k: Option<(usize, u64)>,
     tinted: bool,
+    /// the preview reduction it was opened with
+    pub div: u32,
 }
 
 impl Deck {
@@ -97,14 +107,16 @@ impl Deck {
         i: &Info,
         ctx: &eframe::egui::Context,
     ) -> Result<Deck, String> {
+        let div = preview_div();
         Ok(Deck {
             g: g.clone(),
             path: path.into(),
-            s: Src::open(g, cx, &i.files, &i.meta, 3840.0, ctx)?,
+            s: Src::open(g, cx, &i.files, &i.meta, 3840.0, div, ctx)?,
             held: None,
             want: None,
             k: None,
             tinted: false,
+            div,
         })
     }
 

@@ -65,7 +65,7 @@ pub fn list(i: &wgpu::Instance) -> Vec<(wgpu::AdapterInfo, [String; 2], bool)> {
     // Runtime codec initialization is performed by FFmpeg when a decoder or
     // encoder is created; adapter enumeration must not depend on Media Foundation.
     let dec = "FFmpeg D3D11VA (H.264/HEVC)".to_string();
-    let enc = "FFmpeg AMF (AMD only)".to_string();
+    let enc = "FFmpeg AMF (AMD) or Quick Sync (Intel)".to_string();
     adapters.iter().map(|a| {
         let info = a.get_info();
         (info.clone(), [dec.clone(), enc.clone()], default.as_ref() == Some(&info))

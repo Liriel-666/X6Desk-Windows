@@ -19,10 +19,6 @@ cubecl-runtime = { version = "0.11", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 burn = { workspace = true, features = ["vulkan"] }
 
-# Windows also opens Vulkan (video/gpu.rs); enable CubeCL's native SPIR-V compiler instead of WGSL.
-[target.'cfg(target_os = "windows")'.dependencies]
-burn = { workspace = true, features = ["vulkan"] }
-
 [target.'cfg(target_os = "macos")'.dependencies]
 burn = { workspace = true, features = ["metal"] }
 

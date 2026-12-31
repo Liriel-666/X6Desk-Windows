@@ -32,6 +32,9 @@ pub struct Movie {
     vol: f32,
     /// Preview render scale, shared with the INSV player.
     preview_scale: f32,
+    /// the preview quality changed: reopen the video before the next frame is drawn
+    reload: bool,
+    cx: Ctx,
     held: Option<Pic>,
     /// a seek target not shown yet; resume the audio once it is
     want: Option<usize>,
@@ -56,6 +59,68 @@ pub struct Movie {
     pub err: Option<String>,
 }
 
+/// What depends on the decoded picture size: the bind groups of the ring's slots and the RGBA picture.
+fn picture(
+    g: &Gpu,
+    pipe: &wgpu::RenderPipeline,
+    v: &Video,
+) -> (Vec<wgpu::BindGroup>, wgpu::Texture, wgpu::TextureView) {
+    let d = &g.device;
+    let [x, y, w, h] = v.view;
+    let rgba = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("movie"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FMT,
+        // copied out by the tests
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let rv = rgba.create_view(&Default::default());
+    let o = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("movie window"),
+        size: 16,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let deep = v.rings[0].deep();
+    g.queue
+        .write_buffer(&o, 0, bytemuck::cast_slice(&[x, y, deep as u32, 0]));
+    let bg = (0..v.rings[0].slots() as u64)
+        .map(|s| {
+            // the plane's own format: R8 / RG8, or R16 / RG16 for P010
+            let [y, uv] = v.rings[0].planes(s);
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("movie"),
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&y),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&uv),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: o.as_entire_binding(),
+                    },
+                ],
+            })
+        })
+        .collect();
+    (bg, rgba, rv)
+}
+
 impl Movie {
     pub fn open(
         g: &Arc<Gpu>,
@@ -65,28 +130,11 @@ impl Movie {
         eye: Option<Eye>,
     ) -> Result<Movie, String> {
         let c = ctx.clone();
-        let v = Video::open(g, &[p.to_path_buf()], move || c.request_repaint())?;
+        let preview_scale = crate::settings::preview_scale();
+        let div = crate::settings::preview_div(preview_scale);
+        let v = Video::open(g, &[p.to_path_buf()], div, move || c.request_repaint())?;
         let (audio, clock, a_off, sound) = player::audio(p, v.end);
         let d = &g.device;
-        let [x, y, w, h] = v.view;
-        let rgba = d.create_texture(&wgpu::TextureDescriptor {
-            label: Some("movie"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FMT,
-            // copied out by the tests
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let rv = rgba.create_view(&Default::default());
         let m = d.create_shader_module(wgpu::include_wgsl!("movie.wgsl"));
         let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("movie"),
@@ -109,39 +157,7 @@ impl Movie {
             multiview_mask: None,
             cache: None,
         });
-        let o = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("movie window"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let deep = v.rings[0].deep();
-        g.queue
-            .write_buffer(&o, 0, bytemuck::cast_slice(&[x, y, deep as u32, 0]));
-        let bg = (0..v.rings[0].slots() as u64)
-            .map(|s| {
-                // the plane's own format: R8 / RG8, or R16 / RG16 for P010
-                let [y, uv] = v.rings[0].planes(s);
-                d.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("movie"),
-                    layout: &pipe.get_bind_group_layout(0),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&y),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&uv),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: o.as_entire_binding(),
-                        },
-                    ],
-                })
-            })
-            .collect();
+        let (bg, rgba, rv) = picture(g, &pipe, &v);
         let eye = eye.unwrap_or_default();
         let mut movie = Movie {
             g: g.clone(),
@@ -154,7 +170,9 @@ impl Movie {
             a_off,
             sound,
             vol: 1.0,
-            preview_scale: crate::settings::preview_scale(),
+            preview_scale,
+            reload: false,
+            cx: cx.clone(),
             held: None,
             want: None,
             resume: false,
@@ -181,12 +199,38 @@ impl Movie {
     }
 
     fn sphere(&self) -> bool {
-        self.rgba.width() == 2 * self.rgba.height()
+        let [w, h] = self.v.full;
+        w == 2 * h
+    }
+
+    /// Reopens the video at the preview quality now set, at the frame shown.
+    fn reopen(&mut self, ctx: &egui::Context) {
+        let c = ctx.clone();
+        let div = crate::settings::preview_div(self.preview_scale);
+        let v = match Video::open(&self.g, std::slice::from_ref(&self.path), div, move || c.request_repaint()) {
+            Ok(v) => v,
+            Err(e) => {
+                self.err = Some(e);
+                return;
+            }
+        };
+        let k = self.want.or(self.held.map(|p| p.k)).unwrap_or(0);
+        if let Some(h) = self.held.take() {
+            self.v.release(&self.g, &h);
+        }
+        if let Some((id, rs)) = self.flat.take() {
+            rs.renderer.write().free_texture(&id);
+        }
+        (self.bg, self.rgba, self.rv) = picture(&self.g, &self.pipe, &v);
+        self.pano = self.cx.pano(&self.rv);
+        self.v = v;
+        (self.fresh, self.dirty, self.err) = (false, true, None);
+        self.seek(k);
     }
 
     /// The length (s) and the picture's size.
     pub fn facts(&self) -> (f64, [u32; 2]) {
-        (self.v.end, [self.rgba.width(), self.rgba.height()])
+        (self.v.end, self.v.full)
     }
 
     /// A frame is shown and no seek is pending.
@@ -296,6 +340,10 @@ impl Movie {
     /// The side panel's View section (a flat video: it shows as it is), the seek bar and the transport row, the
     /// picture with its overlays.
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: &RenderState) {
+        // here, not at the click: nothing drawn this frame refers to the old picture yet
+        if std::mem::take(&mut self.reload) {
+            self.reopen(ui.ctx());
+        }
         let (space, left, right) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Space),
@@ -381,8 +429,10 @@ impl Movie {
                                         self.dirty |= self.eye.steer(ui, &resp, r, &mut self.view);
                                     }
                                     let ppp = ui.ctx().pixels_per_point();
+                                    // Windows decodes smaller pictures instead and draws them at the panel's size
+                                    let shrink = if cfg!(windows) { 1.0 } else { self.preview_scale };
                                     let size = [r.width(), r.height()]
-                                        .map(|x| ((x * ppp * self.preview_scale).round() as u32).max(1));
+                                        .map(|x| ((x * ppp * shrink).round() as u32).max(1));
                                     if let Some(p) = self.held
                                         && (self.fresh || self.dirty || (sphere && size != self.size))
                                     {
@@ -460,7 +510,7 @@ impl Movie {
                                 true => self.dirty |= viewer::view(ui, &mut self.eye, &mut self.view),
                                 false => {
                                     caps(ui, "View");
-                                    let [w, h] = [self.rgba.width(), self.rgba.height()];
+                                    let [w, h] = self.v.full;
                                     let s = tr!(
                                         "A flat video ({w} × {h}, not 2:1): it shows as it is.",
                                         w,
@@ -471,10 +521,10 @@ impl Movie {
                             });
                             viewer::section(ui, true, |ui| {
                                 caps(ui, "Preview resolution");
-                                for (scale, label) in [(1.0, "100 %"), (0.75, "75 %"), (0.5, "50 %"), (0.25, "25 %")] {
-                                    if ui.radio_value(&mut self.preview_scale, scale, label).changed() {
+                                for (scale, label) in crate::settings::PREVIEW_STAGES {
+                                    if ui.radio_value(&mut self.preview_scale, scale, t(label)).changed() {
                                         crate::settings::save_preview_scale(scale);
-                                        self.dirty = true;
+                                        (self.reload, self.dirty) = (true, true);
                                         ui.ctx().request_repaint();
                                     }
                                 }

@@ -18,6 +18,8 @@ wgpu-hal = { workspace = true, features = ["vulkan"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, features = ["dx12"] }
 ffmpeg = { package = "ffmpeg-the-third", version = "6.0.0", default-features = false, features = ["codec", "format", "software-scaling"] }
+# the video processor that shrinks preview pictures
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 # VideoToolbox decode and encode into IOSurfaces that Metal (wgpu's backend there) copies from and to
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu-hal = { workspace = true, features = ["metal"] }
