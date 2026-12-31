@@ -463,6 +463,11 @@ impl HwEncoder {
         unsafe {
             use ffmpeg::ffi::*;
             let context = video.as_mut_ptr();
+            // The Windows HEVC MFT is more reliable when its 8-bit profile is
+            // explicit instead of leaving AVCodecContext.profile unspecified.
+            if vendor == Vendor::MediaFoundation && codec == Codec::H265 {
+                (*context).profile = ffmpeg::ffi::FF_PROFILE_HEVC_MAIN;
+            }
             if let Rate::Cbr(rate) | Rate::Vbr(rate, _) = cfg.rate {
                 let bits = rate.saturating_mul(u64::from(cfg.vbv)) / 1000;
                 (*context).rc_buffer_size = i32::try_from(bits).unwrap_or(i32::MAX);
