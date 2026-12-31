@@ -199,6 +199,7 @@ fn shots(g: &Gpu, cx: &stitch::Ctx, p: &std::path::Path) -> Result<Shots, String
     let v = crate::player::Look::Perspective.view();
     let mut bufs = vec![];
     for &k in &ks {
+        crate::export::wait_idle();
         // per thumbnail: a surface configure the UI retries waits for one, not the file's batch
         let _g = crate::GATE.read();
         c.frames(
@@ -235,6 +236,8 @@ fn shots(g: &Gpu, cx: &stitch::Ctx, p: &std::path::Path) -> Result<Shots, String
                 Ok(())
             },
         )?;
+        // lets wgpu free the last thumbnail's textures before the next ones are made
+        let _ = g.device.poll(wgpu::PollType::Poll);
     }
     bufs.iter()
         .map(|(t, b)| {

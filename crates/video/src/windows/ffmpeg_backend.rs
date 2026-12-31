@@ -92,7 +92,7 @@ type DecoderKey = (bool, u32, u32, bool, u32);
 
 /// Open decoders nobody uses. Opening one creates a D3D11 device and its
 /// surfaces, far too slow to repeat for every timeline thumbnail.
-static IDLE: Mutex<Vec<(DecoderKey, ffmpeg::decoder::Video)>> = Mutex::new(Vec::new());
+static IDLE: Mutex<Vec<(DecoderKey, ffmpeg::decoder::Video, Option<Scaler>)>> = Mutex::new(Vec::new());
 const IDLE_MAX: usize = 4;
 
 impl Drop for D3d11vaDecoder {
@@ -106,7 +106,8 @@ impl Drop for D3d11vaDecoder {
         if idle.len() >= IDLE_MAX {
             idle.remove(0);
         }
-        idle.push((self.key, decoder));
+        let scaler = self.scaler.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        idle.push((self.key, decoder, scaler));
     }
 }
 
@@ -116,10 +117,10 @@ impl D3d11vaDecoder {
         let key = (codec == Codec::H265, width, height, deep, vendor);
         let reused = {
             let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-            idle.iter().position(|(k, _)| *k == key).map(|i| idle.remove(i).1)
+            idle.iter().position(|(k, ..)| *k == key).map(|i| idle.remove(i))
         };
-        if let Some(decoder) = reused {
-            return Ok(Self { decoder: Mutex::new(Some(decoder)), key, deep, width, height, div: 1, scaler: Mutex::new(None) });
+        if let Some((_, decoder, scaler)) = reused {
+            return Ok(Self { decoder: Mutex::new(Some(decoder)), key, deep, width, height, div: 1, scaler: Mutex::new(scaler) });
         }
         let codec_name = match codec { Codec::H264 => "h264", Codec::H265 => "hevc" };
         let codec_impl = ffmpeg::decoder::find_by_name(codec_name)
@@ -207,23 +208,25 @@ impl D3d11vaDecoder {
             // the picture without the surface's padding
             let (full_width, full_height) = (hardware.width() as usize, hardware.height() as usize);
             let started = Instant::now();
-            let mut scaled = None;
             if div > 1 && !GPU_SCALE_FAILED.load(Relaxed) && !scale_on_cpu() {
-                let attempt = unsafe {
-                    if scaler.as_ref().is_some_and(|s| !s.fits(hardware.as_ptr())) {
-                        *scaler = None;
-                    }
-                    match scaler {
-                        Some(s) => s.scale(&mut hardware),
-                        None => Scaler::new(hardware.as_ptr(), div, deep).and_then(|new| {
-                            let frame = scaler.insert(new).scale(&mut hardware)?;
-                            eprintln!("x5desk: preview pictures are shrunk by {div} on the GPU");
-                            Ok(frame)
-                        }),
-                    }
-                };
+                let bytes = if deep { 2 } else { 1 };
+                let full_row = coded_width.checked_mul(bytes).ok_or("D3D11VA row size overflow")?;
+                let y_len = full_row.checked_mul(coded_height).ok_or("D3D11VA luma size overflow")?;
+                let mut data = vec![0u8; y_len + y_len / 2];
+                let first = scaler.is_none();
+                let attempt =
+                    unsafe { Scaler::read(scaler, hardware.as_ptr(), div, deep, &mut data, full_row, coded_height) };
                 match attempt {
-                    Ok(frame) => scaled = Some(frame),
+                    Ok(()) => {
+                        if first {
+                            eprintln!("x5desk: preview pictures are shrunk by {div} on the GPU");
+                        }
+                        add_time(&TRANSFER_US, started);
+                        let timestamp_100ns = hardware.timestamp().or_else(|| hardware.pts())
+                            .ok_or_else(|| "FFmpeg D3D11VA output frame has no presentation timestamp".to_string())?;
+                        result.push(DecodedFrame { timestamp_100ns, data });
+                        continue;
+                    }
                     Err(error) => {
                         *scaler = None;
                         if !GPU_SCALE_FAILED.swap(true, Relaxed) {
@@ -232,12 +235,12 @@ impl D3d11vaDecoder {
                     }
                 }
             }
-            let on_cpu = div > 1 && scaled.is_none();
+            let on_cpu = div > 1;
             let mut software = ffmpeg::frame::Video::empty();
             let transfer = unsafe {
                 ffmpeg::ffi::av_hwframe_transfer_data(
                     software.as_mut_ptr(),
-                    scaled.as_ref().unwrap_or(&hardware).as_ptr(),
+                    hardware.as_ptr(),
                     0,
                 )
             };
