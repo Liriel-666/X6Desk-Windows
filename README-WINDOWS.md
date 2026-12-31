@@ -44,3 +44,4 @@ See [X6_COMPATIBILITY.md](X6_COMPATIBILITY.md) for the concrete blockers and val
 - Extract the portable ZIP to a normal writable folder rather than running it from inside the ZIP.
 - When reporting a problem, include the Windows version, GPU model and driver version, the exact build/workflow run, and the relevant log output.
 - Test with copies of source footage. Do not use experimental builds as the only copy of important recordings.
+- Preview resolution (player, media library, editor): Full, HQ (half width and height) or SD (a quarter). HQ and SD shrink the decoded pictures on the GPU, so playback needs less work; small videos are reduced less. Export always uses the full source and the resolution chosen in the export dialog. If reduced pictures look wrong, set the environment variable X6DESK_SCALER=cpu.

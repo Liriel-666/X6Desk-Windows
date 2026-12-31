@@ -3,11 +3,12 @@
 //! Hardware encoding uses AMD AMF or Intel Quick Sync (QSV). Frames are already read back
 //! as tightly packed NV12/P010 by the shared export pipeline; FFmpeg owns the
 //! AMF codec context and returns ordinary H.264/HEVC access units.
+use super::scale::{shrink, Scaler};
 use super::worker::{DecodedFrame, DecoderBackend, EncodedPacket, EncoderBackend};
 use crate::{pic::Codec, stream::{Cfg, Rate}};
 use ffmpeg;
 use std::{
-    sync::{atomic::{AtomicU64, Ordering::Relaxed}, Mutex, OnceLock},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Mutex, OnceLock},
     time::Instant,
 };
 
@@ -68,9 +69,22 @@ pub(crate) struct D3d11vaDecoder {
     decoder: Mutex<Option<ffmpeg::decoder::Video>>,
     key: DecoderKey,
     deep: bool,
-    /// Coded picture size, which is also the size of the upload ring's textures.
+    /// Size of the upload ring's textures: the coded picture size divided by `div`.
     width: u32,
     height: u32,
+    /// Preview reduction: 1 (full), 2 or 4.
+    div: u32,
+    /// Shrinks on the GPU when `div` is above 1; made at the first frame.
+    scaler: Mutex<Option<Scaler>>,
+}
+
+/// Set once the GPU's scaler fails: from then on reduced pictures are shrunk on the CPU.
+static GPU_SCALE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// `X6DESK_SCALER=cpu` shrinks on the CPU, for a driver whose GPU scaler gives wrong pictures.
+fn scale_on_cpu() -> bool {
+    static CPU: OnceLock<bool> = OnceLock::new();
+    *CPU.get_or_init(|| std::env::var_os("X6DESK_SCALER").is_some_and(|v| v == "cpu"))
 }
 
 /// What an open decoder can be reused for: codec, coded size, bit depth, GPU vendor.
@@ -105,7 +119,7 @@ impl D3d11vaDecoder {
             idle.iter().position(|(k, _)| *k == key).map(|i| idle.remove(i).1)
         };
         if let Some(decoder) = reused {
-            return Ok(Self { decoder: Mutex::new(Some(decoder)), key, deep, width, height });
+            return Ok(Self { decoder: Mutex::new(Some(decoder)), key, deep, width, height, div: 1, scaler: Mutex::new(None) });
         }
         let codec_name = match codec { Codec::H264 => "h264", Codec::H265 => "hevc" };
         let codec_impl = ffmpeg::decoder::find_by_name(codec_name)
@@ -162,7 +176,12 @@ impl D3d11vaDecoder {
             .map_err(|error| format!("opening FFmpeg D3D11VA {codec_name} decoder failed: {error}"))?;
         let decoder = opened.video()
             .map_err(|error| format!("opening FFmpeg D3D11VA video decoder failed: {error}"))?;
-        Ok(Self { decoder: Mutex::new(Some(decoder)), key, deep, width, height })
+        Ok(Self { decoder: Mutex::new(Some(decoder)), key, deep, width, height, div: 1, scaler: Mutex::new(None) })
+    }
+
+    /// Delivers pictures divided by `div`, into a ring of `width`×`height`.
+    pub(crate) fn reduce(&mut self, div: u32, width: u32, height: u32) {
+        (self.div, self.width, self.height) = (div, width, height);
     }
 
     fn collect_frames(
@@ -170,6 +189,8 @@ impl D3d11vaDecoder {
         deep: bool,
         coded_width: usize,
         coded_height: usize,
+        div: u32,
+        scaler: &mut Option<Scaler>,
     ) -> Result<Vec<DecodedFrame>, String> {
         let mut result = Vec::new();
         loop {
@@ -183,12 +204,40 @@ impl D3d11vaDecoder {
             if hardware.format() != ffmpeg::format::Pixel::D3D11 {
                 return Err(format!("FFmpeg decoder did not return D3D11 hardware frames (format {:?})", hardware.format()));
             }
-            let mut software = ffmpeg::frame::Video::empty();
+            // the picture without the surface's padding
+            let (full_width, full_height) = (hardware.width() as usize, hardware.height() as usize);
             let started = Instant::now();
+            let mut scaled = None;
+            if div > 1 && !GPU_SCALE_FAILED.load(Relaxed) && !scale_on_cpu() {
+                let attempt = unsafe {
+                    if scaler.as_ref().is_some_and(|s| !s.fits(hardware.as_ptr())) {
+                        *scaler = None;
+                    }
+                    match scaler {
+                        Some(s) => s.scale(&mut hardware),
+                        None => Scaler::new(hardware.as_ptr(), div, deep).and_then(|new| {
+                            let frame = scaler.insert(new).scale(&mut hardware)?;
+                            eprintln!("x5desk: preview pictures are shrunk by {div} on the GPU");
+                            Ok(frame)
+                        }),
+                    }
+                };
+                match attempt {
+                    Ok(frame) => scaled = Some(frame),
+                    Err(error) => {
+                        *scaler = None;
+                        if !GPU_SCALE_FAILED.swap(true, Relaxed) {
+                            eprintln!("x5desk: GPU preview scaling unavailable, shrinking on the CPU instead: {error}");
+                        }
+                    }
+                }
+            }
+            let on_cpu = div > 1 && scaled.is_none();
+            let mut software = ffmpeg::frame::Video::empty();
             let transfer = unsafe {
                 ffmpeg::ffi::av_hwframe_transfer_data(
                     software.as_mut_ptr(),
-                    hardware.as_ptr(),
+                    scaled.as_ref().unwrap_or(&hardware).as_ptr(),
                     0,
                 )
             };
@@ -213,8 +262,11 @@ impl D3d11vaDecoder {
             }
             // FFmpeg reports the cropped picture (e.g. 1920x1080), while the ring
             // holds the coded size (1920x1088). Pad the difference.
-            let width = (software.width() as usize).min(coded_width);
-            let height = (software.height() as usize).min(coded_height);
+            let step = div as usize;
+            let width = if div > 1 { (full_width / step) & !1 } else { software.width() as usize };
+            let height = if div > 1 { (full_height / step) & !1 } else { software.height() as usize };
+            let width = width.min(coded_width);
+            let height = height.min(coded_height);
             let bytes_per_sample = if deep { 2 } else { 1 };
             let row = width.checked_mul(bytes_per_sample).ok_or("D3D11VA row size overflow")?;
             let full_row = coded_width.checked_mul(bytes_per_sample).ok_or("D3D11VA row size overflow")?;
@@ -222,6 +274,12 @@ impl D3d11vaDecoder {
             let mut data = vec![0u8; y_len + y_len / 2];
             for (plane, rows, offset) in [(0usize, height, 0), (1usize, height / 2, y_len)] {
                 let stride = software.stride(plane);
+                if on_cpu {
+                    let comps = plane + 1;
+                    let target = data.get_mut(offset..).ok_or("D3D11VA plane offset is out of range")?;
+                    shrink(target, full_row, software.data(plane), stride, width / comps, rows, step, comps, deep)?;
+                    continue;
+                }
                 if stride < row {
                     return Err(format!("D3D11VA plane {plane} stride {stride} is smaller than {row}"));
                 }
@@ -248,7 +306,8 @@ impl D3d11vaDecoder {
 
 impl D3d11vaDecoder {
     fn collect(&self, decoder: &mut ffmpeg::decoder::Video) -> Result<Vec<DecodedFrame>, String> {
-        Self::collect_frames(decoder, self.deep, self.width as usize, self.height as usize)
+        let mut scaler = self.scaler.lock().unwrap_or_else(|e| e.into_inner());
+        Self::collect_frames(decoder, self.deep, self.width as usize, self.height as usize, self.div, &mut scaler)
     }
 }
 

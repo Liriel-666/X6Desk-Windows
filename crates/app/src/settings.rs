@@ -31,6 +31,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Condvar, Mutex, OnceLock,
+        atomic::{AtomicU32, Ordering::Relaxed},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -344,13 +345,39 @@ pub fn playback_volume() -> f32 {
         .unwrap_or(1.0)
 }
 
-/// Read the preview render scale, from native size down to one quarter.
+/// The preview quality's three stages as they are stored: full, HQ (half width and height) and SD (a quarter).
+pub const PREVIEW_STAGES: [(f32, &str); 3] = [(1.0, "Full"), (0.5, "HQ"), (0.25, "SD")];
+
+/// What the picture's width and height are divided by at preview stage `scale`.
+pub fn preview_div(scale: f32) -> u32 {
+    match scale {
+        s if s >= 0.75 => 1,
+        s if s >= 0.375 => 2,
+        _ => 4,
+    }
+}
+
+/// The stage now set, as `f32` bits; 0 until first read. The editor asks every frame.
+static PREVIEW: AtomicU32 = AtomicU32::new(0);
+
+/// Read the preview quality: one of [`PREVIEW_STAGES`]' values.
 pub fn preview_scale() -> f32 {
+    match PREVIEW.load(Relaxed) {
+        0 => {
+            let scale = stored_preview_scale();
+            PREVIEW.store(scale.to_bits(), Relaxed);
+            scale
+        }
+        bits => f32::from_bits(bits),
+    }
+}
+
+fn stored_preview_scale() -> f32 {
     file()
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|s| s.lines().find_map(|l| l.strip_prefix("preview_scale=").and_then(|v| v.parse::<f32>().ok())))
         .filter(|v| v.is_finite())
-        .map(|v| v.clamp(0.25, 1.0))
+        .map(|v| 1.0 / preview_div(v) as f32)
         .unwrap_or(1.0)
 }
 
@@ -387,6 +414,7 @@ pub fn save_playback_volume(volume: f32) {
 
 /// Save the player's preview render scale.
 pub fn save_preview_scale(scale: f32) {
+    PREVIEW.store((1.0 / preview_div(scale) as f32).to_bits(), Relaxed);
     save_scalar("preview_scale", scale, 0.25, 1.0);
 }
 

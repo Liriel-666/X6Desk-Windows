@@ -3,4 +3,5 @@ pub mod gpu;
 pub mod decode;
 pub mod encode;
 pub(crate) mod ffmpeg_backend;
+mod scale;
 pub(crate) mod worker;

@@ -152,6 +152,15 @@ enum Plan {
     Go(usize),
 }
 
+/// The reduction used for a `w`×`h` video when the preview asks for `div`: halved until the short side of the
+/// reduced picture has at least 270 pixels.
+fn effective_div(mut div: u32, w: u32, h: u32) -> u32 {
+    while div > 1 && w.min(h) / div < 270 {
+        div /= 2;
+    }
+    div.max(1)
+}
+
 /// Seek to frame `t`, with `nk` = the next frame to queue, `pos` = the next sample to decode, `q0` = the first queued
 /// frame and `s` = the sample decoding to `t` starts at: keep the queue from `t` on if it holds `t`; else decode on
 /// when `t` lies ahead and `s` is not past `pos`; else restart at `s`.
@@ -171,6 +180,8 @@ pub struct Video {
     pub rings: Vec<Arc<Ring>>,
     /// display window (x, y, w, h) of the first stream's pictures
     pub view: [u32; 4],
+    /// the file's picture size: `view`'s, but for a reduced preview
+    pub full: [u32; 2],
     /// presentation time of each frame (ascending), and the end of the last one (s)
     pub times: Arc<[f64]>,
     pub end: f64,
@@ -179,9 +190,13 @@ pub struct Video {
 
 impl Video {
     /// The video tracks of `files` in order (at most two) on a new media thread; `wake` runs after each queued frame.
+    ///
+    /// `div` (1, 2 or 4) is the preview reduction: width and height of the decoded pictures are divided by it, on
+    /// Windows only. Small videos are reduced less, and the `.lrv` proxy not at all.
     pub fn open(
         g: &Arc<Gpu>,
         files: &[PathBuf],
+        div: u32,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Video, String> {
         let (mut mp4s, mut st) = (vec![], vec![]);
@@ -211,6 +226,8 @@ impl Video {
         // never decoded, so no frames (a stream copy cut at an open GOP's I picture)
         let skip = skipped(m, tr, n)?;
         ord.retain(|s| !skip.contains(s));
+        let lrv = files[0].extension().is_some_and(|x| x.eq_ignore_ascii_case("lrv"));
+        let div = effective_div(if lrv { 1 } else { div }, tr.width, tr.height);
         let mut decs = vec![];
         for &(i, t) in &st {
             let tr = &mp4s[i].tracks[t];
@@ -220,7 +237,10 @@ impl Video {
                 _ => unreachable!(),
             };
             // decoding runs as far ahead of a consumer holding one frame as without B-frames (2 frames, OUT slots)
+            #[cfg(not(target_os = "windows"))]
             let d = Decoder::with_out(g, c, ps, tr.width, tr.height, w + OUT - 2);
+            #[cfg(target_os = "windows")]
+            let d = Decoder::reduced(g, c, ps, tr.width, tr.height, w + OUT - 2, div);
             // its copies go on wgpu's queue: under GATE, as the app's other submits
             #[cfg(target_os = "macos")]
             let d = d.map(|d| d.gated(&crate::GATE));
@@ -238,6 +258,10 @@ impl Video {
         });
         let rings = decs.iter().map(|d| d.ring.clone()).collect();
         let view = decs[0].view;
+        let full = match cfg!(target_os = "windows") && div > 1 {
+            true => [tr.width, tr.height],
+            false => [view[2], view[3]],
+        };
         let (g, s, t) = (g.clone(), sh.clone(), times.clone());
         let th = crate::gpu::spawn("media", move || {
             run(&g, &s, &mp4s, &st, decs, n, &ord, &t, &sync, wake)
@@ -248,6 +272,7 @@ impl Video {
             th: Some(th),
             rings,
             view,
+            full,
             times,
             end,
             epoch: 0,
@@ -566,6 +591,14 @@ fn run(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The preview reduction stops where the picture would get smaller than 270 lines.
+    #[test]
+    fn preview_reduction() {
+        let d = |div, w, h| effective_div(div, w, h);
+        assert_eq!([d(1, 3840, 3840), d(2, 3840, 3840), d(4, 3840, 3840)], [1, 2, 4]);
+        assert_eq!([d(4, 1920, 1080), d(4, 1280, 720), d(4, 640, 360)], [4, 2, 1]);
+    }
     use std::{path::Path, time::Instant};
 
     #[test]
@@ -982,7 +1015,7 @@ pub(crate) mod tests {
                 ord.len()
             );
             assert!(late > 0, "{name}: no B-frames");
-            let mut v = Video::open(&g, std::slice::from_ref(&p), || {}).unwrap();
+            let mut v = Video::open(&g, std::slice::from_ref(&p), 1, || {}).unwrap();
             assert_eq!(v.rings[0].slots(), w + OUT - 2);
             let [_, _, vw, _] = v.view.map(|x| x as usize);
             let mut held = None;
@@ -1108,7 +1141,7 @@ pub(crate) mod tests {
                     "{name}: {what} {k}"
                 );
             };
-            let mut v = Video::open(&g, std::slice::from_ref(&p), || {}).unwrap();
+            let mut v = Video::open(&g, std::slice::from_ref(&p), 1, || {}).unwrap();
             let mut held = None;
             // the target, the frame decoding restarts at: a random access point for one on it or just after it,
             // the GOP before for a leading frame
@@ -1162,7 +1195,7 @@ pub(crate) mod tests {
                 s.len()
             );
             assert!(kept > 0 && n + kept == s.len(), "{name}: cut");
-            let mut v = Video::open(&g, std::slice::from_ref(&c), || {}).unwrap();
+            let mut v = Video::open(&g, std::slice::from_ref(&c), 1, || {}).unwrap();
             assert_eq!(v.times.len(), n, "{name}: cut frames");
             for k in [1, n - 1, 3, 0] {
                 check(&ff, a, k, &show(&g, &mut v, k, &mut held), "cut seek");
@@ -1196,7 +1229,7 @@ pub(crate) mod tests {
         }
         let _e = crate::gpu::Engine::busy();
         let g = Arc::new(Gpu::new().unwrap());
-        let mut v = Video::open(&g, std::slice::from_ref(&p), || {}).unwrap();
+        let mut v = Video::open(&g, std::slice::from_ref(&p), 1, || {}).unwrap();
         assert!(v.rings[0].deep());
         let (mut held, k) = (None, 30);
         let px = show(&g, &mut v, k, &mut held);
@@ -1226,7 +1259,7 @@ pub(crate) mod tests {
         let p = d.join("v635.insv");
         let _e = crate::gpu::Engine::busy();
         let g = Arc::new(Gpu::new().unwrap());
-        let mut v = Video::open(&g, std::slice::from_ref(&p), || {}).unwrap();
+        let mut v = Video::open(&g, std::slice::from_ref(&p), 1, || {}).unwrap();
         assert_eq!((v.rings.len(), v.times.len()), (2, 175));
         let (mut held, mut checked): (Option<Pic>, bool) = (None, false);
         // repeated and backward targets, inside and past the decoded queue

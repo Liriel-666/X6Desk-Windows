@@ -321,6 +321,15 @@ impl Decoder {
     pub fn with_out<P: AsRef<[u8]>>(
         gpu: &Gpu, codec: Codec, params: &[P], w: u32, h: u32, out: usize,
     ) -> Result<Decoder> {
+        Self::reduced(gpu, codec, params, w, h, out, 1)
+    }
+
+    /// As [`Decoder::with_out`], delivering pictures with width and height divided by `div` (1, 2 or 4): the ring,
+    /// `w`, `h` and `view` are all in the reduced size. For previews.
+    pub fn reduced<P: AsRef<[u8]>>(
+        gpu: &Gpu, codec: Codec, params: &[P], w: u32, h: u32, out: usize, div: u32,
+    ) -> Result<Decoder> {
+        let div = div.clamp(1, 4);
         if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 {
             return Err(Error::Bad("picture size must be positive and even"));
         }
@@ -351,6 +360,14 @@ impl Decoder {
             return Err(Error::Bad("coded picture size must be even"));
         }
 
+        // the decoder works at the coded size; what it delivers may be smaller
+        let (coded_w, coded_h) = (w, h);
+        let (w, h) = ((w / div) & !1, (h / div) & !1);
+        let view = match div {
+            1 => view,
+            _ => [view[0] / div, view[1] / div, (view[2] / div) & !1, (view[3] / div) & !1],
+        };
+
         let (y_format, uv_format) = if deep {
             (wgpu::TextureFormat::R16Unorm, wgpu::TextureFormat::Rg16Unorm)
         } else {
@@ -378,15 +395,16 @@ impl Decoder {
         // fall back to Media Foundation: its output timestamps are unreliable
         // on affected systems and can no longer be mapped to presentation slots.
         let worker: Box<dyn DecoderBackend> = {
-            let decoder = super::ffmpeg_backend::D3d11vaDecoder::new(codec, w, h, deep, adapter.vendor)
+            let mut decoder = super::ffmpeg_backend::D3d11vaDecoder::new(codec, coded_w, coded_h, deep, adapter.vendor)
                 .map_err(|error| Error::Gpu(format!(
                     "Windows FFmpeg D3D11VA {} decoder startup failed on {} ({}x{}): {error}",
                     if codec == Codec::H265 { "HEVC" } else { "H.264" },
-                    adapter.name, w, h
+                    adapter.name, coded_w, coded_h
                 )))?;
-            eprintln!("x5desk: FFmpeg D3D11VA {} decoder ready on {} ({}x{})",
+            decoder.reduce(div, w, h);
+            eprintln!("x5desk: FFmpeg D3D11VA {} decoder ready on {} ({}x{}, delivering {}x{})",
                 if codec == Codec::H265 { "HEVC" } else { "H.264" },
-                adapter.name, w, h);
+                adapter.name, coded_w, coded_h, w, h);
             Box::new(decoder)
         };
 

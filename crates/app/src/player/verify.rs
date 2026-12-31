@@ -55,7 +55,7 @@ impl Rig {
 
     /// A source opened as the player opens it, seeking frame `k`.
     fn src(&self, files: &[PathBuf], m: &Meta, iw: f32, k: usize) -> Src {
-        let mut s = Src::open(&self.g, &self.cx, files, m, iw, &self.ctx).unwrap();
+        let mut s = Src::open(&self.g, &self.cx, files, m, iw, 1, &self.ctx).unwrap();
         s.v.seek(&self.g, k, None);
         s
     }
@@ -123,7 +123,7 @@ impl Rig {
         s.pv.pose(o);
         let mut e = self.g.device.create_command_encoder(&Default::default());
         if colour {
-            s.pv.colour(&mut e, src);
+            s.pv.colour(&mut e, src, false);
         }
         let v = t.create_view(&Default::default());
         let size = [t.width(), t.height()];
@@ -726,10 +726,10 @@ fn seam_cost() {
                     let src = s.src(&p);
                     let mut e = r.g.device.create_command_encoder(&Default::default());
                     s.pv.pose(&o);
-                    s.pv.colour(&mut e, src);
+                    s.pv.colour(&mut e, src, false);
                     let run = seam.as_mut().is_some_and(|f| {
                         f.pv.pose(&o);
-                        f.frame(&mut e, src)
+                        f.frame(&mut e, src, false)
                     });
                     let pv = seam.as_ref().filter(|f| f.has);
                     pv.map_or(&s.pv, |f| &f.pv).render(
