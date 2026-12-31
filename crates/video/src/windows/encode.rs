@@ -10,11 +10,10 @@ use crate::{
     stream::{Cfg, Packet, Rate},
 };
 use super::ffmpeg_backend::{HwEncoder, Vendor};
-use std::sync::atomic::AtomicU8;
 use std::{
     collections::VecDeque,
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU8, Ordering, Ordering::Relaxed},
         Arc, Condvar, Mutex,
     },
 };
