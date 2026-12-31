@@ -1,8 +1,8 @@
 //! FFmpeg-backed Windows codec implementations.
 //!
-//! Hardware encoding uses AMD AMF or Intel Quick Sync (QSV). Frames are already read back
-//! as tightly packed NV12/P010 by the shared export pipeline; FFmpeg owns the
-//! AMF codec context and returns ordinary H.264/HEVC access units.
+//! Encoding uses AMD AMF, Intel Quick Sync (QSV), or the Windows Media Foundation
+//! software MFT. Frames are already read back as tightly packed NV12/P010 by
+//! the shared export pipeline; FFmpeg returns ordinary H.264/HEVC access units.
 use super::scale::{shrink, Scaler};
 use super::worker::{DecodedFrame, DecoderBackend, EncodedPacket, EncoderBackend};
 use crate::{pic::Codec, stream::{Cfg, Rate}};
@@ -356,6 +356,7 @@ impl DecoderBackend for D3d11vaDecoder {
 pub(crate) enum Vendor {
     Amf,
     Qsv,
+    MediaFoundation,
 }
 
 impl Vendor {
@@ -363,6 +364,7 @@ impl Vendor {
         match self {
             Vendor::Amf => "AMD AMF",
             Vendor::Qsv => "Intel Quick Sync",
+            Vendor::MediaFoundation => "Windows Media Foundation CPU",
         }
     }
 }
@@ -387,6 +389,11 @@ impl HwEncoder {
             (Codec::H265, _, Vendor::Amf) => "hevc_amf",
             (Codec::H265, _, Vendor::Qsv) => "hevc_qsv",
             (Codec::H264, true, _) => return Err("H.264 10-bit encoding is not supported".into()),
+            (Codec::H264, false, Vendor::MediaFoundation) => "h264_mf",
+            (Codec::H265, false, Vendor::MediaFoundation) => "hevc_mf",
+            (Codec::H265, true, Vendor::MediaFoundation) => {
+                return Err("the Windows CPU HEVC encoder supports 8-bit Main profile only; disable 10-bit output or choose a hardware encoder".into());
+            },
         };
         let codec_impl = ffmpeg::encoder::find_by_name(name)
             .ok_or_else(|| format!("FFmpeg encoder {name} is not present in this FFmpeg build"))?;
@@ -416,18 +423,28 @@ impl HwEncoder {
                         // 0 would mean "not set" to QSV, so the lowest QP is 1.
                         (*context).global_quality = i32::from(qp.max(1)) * ffmpeg::ffi::FF_QP2LAMBDA as i32;
                     },
+                    Vendor::MediaFoundation => {
+                        // MF exposes a 0..100 quality mode rather than a fixed QP.
+                        options.set("rate_control", "quality");
+                        let quality = (51u32.saturating_sub(u32::from(qp.min(51)))) * 100 / 51;
+                        options.set("quality", &quality.to_string());
+                    },
                 }
             }
             Rate::Cbr(rate) => {
-                if vendor == Vendor::Amf {
-                    options.set("rc", "cbr");
+                match vendor {
+                    Vendor::Amf => options.set("rc", "cbr"),
+                    Vendor::MediaFoundation => options.set("rate_control", "cbr"),
+                    Vendor::Qsv => {}
                 }
                 video.set_bit_rate(rate as usize);
                 video.set_max_bit_rate(rate as usize);
             }
             Rate::Vbr(average, peak) => {
-                if vendor == Vendor::Amf {
-                    options.set("rc", "vbr_peak");
+                match vendor {
+                    Vendor::Amf => options.set("rc", "vbr_peak"),
+                    Vendor::MediaFoundation => options.set("rate_control", "pc_vbr"),
+                    Vendor::Qsv => {}
                 }
                 video.set_bit_rate(average as usize);
                 video.set_max_bit_rate(peak.max(average) as usize);
@@ -437,6 +454,9 @@ impl HwEncoder {
             // Requested key frames must be IDR; keep few pictures in flight.
             options.set("forced_idr", "1");
             options.set("async_depth", "1");
+        } else if vendor == Vendor::MediaFoundation {
+            // Do not request D3D11 hardware MFTs: this is the CPU-only setting.
+            options.set("hw_encoding", "0");
         }
         // Colour description for the stream's VUI; without it players guess,
         // and full-range pictures show with crushed shadows and highlights.
@@ -473,13 +493,13 @@ impl HwEncoder {
     fn make_frame(&self, bytes: &[u8], timestamp: i64) -> std::result::Result<ffmpeg::frame::Video, String> {
         let bytes_per_sample = if self.deep { 2usize } else { 1usize };
         let row = (self.width as usize).checked_mul(bytes_per_sample)
-            .ok_or_else(|| "AMF input row size overflow".to_string())?;
+            .ok_or_else(|| "encoder input row size overflow".to_string())?;
         let y_len = row.checked_mul(self.height as usize)
-            .ok_or_else(|| "AMF luma size overflow".to_string())?;
+            .ok_or_else(|| "encoder luma size overflow".to_string())?;
         let expected = y_len.checked_add(y_len / 2)
-            .ok_or_else(|| "AMF frame size overflow".to_string())?;
+            .ok_or_else(|| "encoder frame size overflow".to_string())?;
         if bytes.len() != expected {
-            return Err(format!("AMF input frame has {} bytes; expected {expected}", bytes.len()));
+            return Err(format!("encoder input frame has {} bytes; expected {expected}", bytes.len()));
         }
         let format = if self.deep { ffmpeg::format::Pixel::P010LE } else { ffmpeg::format::Pixel::NV12 };
         let mut frame = ffmpeg::frame::Video::new(format, self.width, self.height);
@@ -490,14 +510,14 @@ impl HwEncoder {
         ] {
             let stride = frame.stride(plane);
             if stride < row {
-                return Err(format!("FFmpeg AMF plane {plane} stride {stride} is smaller than row size {row}"));
+                return Err(format!("FFmpeg encoder plane {plane} stride {stride} is smaller than row size {row}"));
             }
             let target = frame.data_mut(plane);
             for y in 0..rows {
                 let src_start = y * row;
                 let dst_start = y * stride;
                 target.get_mut(dst_start..dst_start + row)
-                    .ok_or_else(|| format!("FFmpeg AMF plane {plane} buffer is too small"))?
+                    .ok_or_else(|| format!("FFmpeg encoder plane {plane} buffer is too small"))?
                     .copy_from_slice(&source[src_start..src_start + row]);
             }
         }
@@ -521,7 +541,7 @@ impl HwEncoder {
                 }
                 Err(ffmpeg::Error::Other { errno }) if errno == FFMPEG_EAGAIN_ERRNO => break,
                 Err(ffmpeg::Error::Eof) => break,
-                Err(error) => return Err(format!("reading AMD AMF output packet failed: {error}")),
+                Err(error) => return Err(format!("reading FFmpeg encoder output packet failed: {error}")),
             }
         }
         Ok(packets)
@@ -547,9 +567,9 @@ impl EncoderBackend for HwEncoder {
             Err(ffmpeg::Error::Other { errno }) if errno == FFMPEG_EAGAIN_ERRNO => {
                 packets.extend(Self::collect_packets(&mut encoder, timestamp)?);
                 encoder.send_frame(&frame)
-                    .map_err(|error| format!("submitting frame to AMD AMF failed after draining: {error}"))?;
+                    .map_err(|error| format!("submitting frame to FFmpeg encoder failed after draining: {error}"))?;
             }
-            Err(error) => return Err(format!("submitting frame to AMD AMF failed: {error}")),
+            Err(error) => return Err(format!("submitting frame to FFmpeg encoder failed: {error}")),
         }
         packets.extend(Self::collect_packets(&mut encoder, timestamp)?);
         Ok(packets)
@@ -562,11 +582,11 @@ impl EncoderBackend for HwEncoder {
             Err(ffmpeg::Error::Other { errno }) if errno == FFMPEG_EAGAIN_ERRNO => {
                 let mut packets = Self::collect_packets(&mut encoder, 0)?;
                 encoder.send_eof()
-                    .map_err(|error| format!("starting AMD AMF drain failed: {error}"))?;
+                    .map_err(|error| format!("starting FFmpeg encoder drain failed: {error}"))?;
                 packets.extend(Self::collect_packets(&mut encoder, 0)?);
                 return Ok(packets);
             }
-            Err(error) => return Err(format!("starting AMD AMF drain failed: {error}")),
+            Err(error) => return Err(format!("starting FFmpeg encoder drain failed: {error}")),
         }
         Self::collect_packets(&mut encoder, 0)
     }

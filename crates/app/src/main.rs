@@ -965,6 +965,9 @@ impl App {
             Some(t) => settings::Prefs::hook(t.prefs.clone()),
             None => settings::Prefs::load(settings::file()),
         };
+        // Apply the persisted Windows export encoder choice before any export can start.
+        #[cfg(target_os = "windows")]
+        video::windows::encode::set_preference(&prefs.encoder);
         // `lang=`: picked as in Settings
         prefs.lang = test.as_ref().and_then(|t| t.lang).or(prefs.lang);
         l10n::set(prefs.locale());

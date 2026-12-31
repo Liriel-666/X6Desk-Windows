@@ -60,7 +60,9 @@ jobs:
           if ($encoders -notmatch "hevc_amf") { throw "FFmpeg build does not expose hevc_amf" }
           if ($encoders -notmatch "h264_qsv") { throw "FFmpeg build does not expose h264_qsv" }
           if ($encoders -notmatch "hevc_qsv") { throw "FFmpeg build does not expose hevc_qsv" }
-          Write-Host "FFmpeg D3D11VA, H.264/HEVC AMF and Quick Sync are available in the SDK build."
+          if ($encoders -notmatch "h264_mf") { throw "FFmpeg build does not expose h264_mf (Media Foundation CPU encoder)" }
+          if ($encoders -notmatch "hevc_mf") { throw "FFmpeg build does not expose hevc_mf (Media Foundation CPU encoder)" }
+          Write-Host "FFmpeg D3D11VA, AMF, Quick Sync and Media Foundation software encoders are available in the SDK build."
           if (-not (Test-Path (Join-Path $installedRoot "include/libavcodec/avcodec.h"))) { throw "FFmpeg development headers were not installed" }
           if (-not (Test-Path (Join-Path $installedRoot "lib/avcodec.lib"))) { throw "FFmpeg MSVC import library was not installed" }
           if (-not (Test-Path (Join-Path $installedRoot "lib/avformat.lib"))) { throw "FFmpeg avformat import library was not installed" }

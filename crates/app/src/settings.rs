@@ -1583,9 +1583,10 @@ impl Settings {
                         let width = ui.available_width();
                         if let Some(i) = menu(ui, width, 32.0, &items[at], &items, Some(at), None) {
                             self.p.encoder = choices[i].0.into();
+                            video::windows::encode::set_preference(&self.p.encoder);
                             self.p.save();
                         }
-                        note(ui, "Selects the encoder used for video export. Automatic lets X6Desk choose; changing this does not change the GPU used for rendering.");
+                        note(ui, "Selects the encoder used for video export. Software uses the Windows CPU encoder (8-bit only); changing this does not change the GPU used for rendering.");
                     }
                 })
                 .response

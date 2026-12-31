@@ -10,6 +10,7 @@ use crate::{
     stream::{Cfg, Packet, Rate},
 };
 use super::ffmpeg_backend::{HwEncoder, Vendor};
+use std::sync::atomic::AtomicU8;
 use std::{
     collections::VecDeque,
     sync::{
@@ -17,6 +18,20 @@ use std::{
         Arc, Condvar, Mutex,
     },
 };
+
+/// 0 automatic, 1 Intel QSV, 2 AMD AMF, 3 Windows Media Foundation software.
+static ENCODER_PREFERENCE: AtomicU8 = AtomicU8::new(0);
+
+/// Apply the saved Settings preference to subsequent exports.
+pub fn set_preference(value: &str) {
+    let preference = match value {
+        "intel" => 1,
+        "amd" => 2,
+        "software" => 3,
+        _ => 0,
+    };
+    ENCODER_PREFERENCE.store(preference, Ordering::Relaxed);
+}
 
 pub const SLOTS: usize = 4;
 const WAIT: std::time::Duration = std::time::Duration::from_millis(50);
@@ -496,12 +511,13 @@ impl Encoder {
     pub fn new(gpu: &Gpu, cfg: &Cfg) -> Result<Encoder> {
         validate_config(cfg)?;
         let adapter = gpu.adapter.get_info();
-        // The encoder of the rendering GPU first, the other as a fallback (the
-        // frames pass through system memory, so either works). X6DESK_ENCODER
-        // = amf | qsv forces one.
-        let order = match std::env::var("X6DESK_ENCODER").ok().as_deref() {
-            Some("amf") => vec![Vendor::Amf],
-            Some("qsv") => vec![Vendor::Qsv],
+        // Explicit Settings choices are strict: software must never fall back to
+        // AMF/QSV, and a requested vendor must not silently select another one.
+        // Automatic prefers the rendering GPU's vendor, then tries the other.
+        let order = match ENCODER_PREFERENCE.load(Ordering::Relaxed) {
+            1 => vec![Vendor::Qsv],
+            2 => vec![Vendor::Amf],
+            3 => vec![Vendor::MediaFoundation],
             _ if adapter.vendor == 0x8086 => vec![Vendor::Qsv, Vendor::Amf],
             _ => vec![Vendor::Amf, Vendor::Qsv],
         };
@@ -517,7 +533,7 @@ impl Encoder {
             }
         }
         let Some((encoder, vendor)) = opened else {
-            return Err(Error::Gpu(format!("no Windows hardware encoder started: {}", failures.join("; "))));
+            return Err(Error::Gpu(format!("no Windows encoder started: {}", failures.join("; "))));
         };
         for failure in &failures {
             eprintln!("x5desk: {failure}");
