@@ -6,9 +6,23 @@
 use super::worker::{DecodedFrame, DecoderBackend, EncodedPacket, EncoderBackend};
 use crate::{pic::Codec, stream::{Cfg, Rate}};
 use ffmpeg;
-use std::sync::{Mutex, OnceLock};
+use std::{
+    sync::{atomic::{AtomicU64, Ordering::Relaxed}, Mutex, OnceLock},
+    time::Instant,
+};
 
 const FFMPEG_EAGAIN_ERRNO: i32 = 11;
+
+/// Where the decode time goes, in microseconds summed over all decoders (for the log).
+pub(super) static TRANSFER_US: AtomicU64 = AtomicU64::new(0);
+pub(super) static COPY_US: AtomicU64 = AtomicU64::new(0);
+pub(super) static WAIT_US: AtomicU64 = AtomicU64::new(0);
+pub(super) static UPLOAD_US: AtomicU64 = AtomicU64::new(0);
+pub(super) static TIMED_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn add_time(total: &AtomicU64, since: Instant) {
+    total.fetch_add(since.elapsed().as_micros() as u64, Relaxed);
+}
 
 static FFMPEG_INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 
@@ -170,6 +184,7 @@ impl D3d11vaDecoder {
                 return Err(format!("FFmpeg decoder did not return D3D11 hardware frames (format {:?})", hardware.format()));
             }
             let mut software = ffmpeg::frame::Video::empty();
+            let started = Instant::now();
             let transfer = unsafe {
                 ffmpeg::ffi::av_hwframe_transfer_data(
                     software.as_mut_ptr(),
@@ -180,6 +195,8 @@ impl D3d11vaDecoder {
             if transfer < 0 {
                 return Err(format!("transferring D3D11VA frame to system memory failed ({transfer})"));
             }
+            add_time(&TRANSFER_US, started);
+            let started = Instant::now();
             // av_hwframe_transfer_data copies pixel planes, but does not
             // guarantee that AVFrame timing metadata is copied. Preserve PTS,
             // packet DTS and other properties explicitly before reading the
@@ -219,6 +236,7 @@ impl D3d11vaDecoder {
             let timestamp_100ns = software.timestamp()
                 .or_else(|| software.pts())
                 .ok_or_else(|| "FFmpeg D3D11VA output frame has no presentation timestamp".to_string())?;
+            add_time(&COPY_US, started);
             result.push(DecodedFrame {
                 timestamp_100ns,
                 data,

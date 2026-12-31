@@ -32,6 +32,7 @@ use crate::{
     pic::{Codec, St, OUT as MIN_OUT},
 };
 use super::worker::DecoderBackend;
+use super::ffmpeg_backend::{add_time, COPY_US, TIMED_FRAMES, TRANSFER_US, UPLOAD_US, WAIT_US};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Deref,
@@ -125,9 +126,13 @@ impl Ring {
         }
         // Validate the full output before waiting: malformed MFT samples must
         // not stall the decode producer while a renderer releases a ring slot.
-        if !self.wait_for_slot(frame, SLOT_WAIT) {
+        let started = Instant::now();
+        let free = self.wait_for_slot(frame, SLOT_WAIT);
+        add_time(&WAIT_US, started);
+        if !free {
             return Err(Error::Full);
         }
+        let started = Instant::now();
         let layout = |rows| wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(row_bytes_u32),
@@ -145,6 +150,15 @@ impl Ring {
             layout((height / 2) as u32),
             wgpu::Extent3d { width: uv.width(), height: uv.height(), depth_or_array_layers: 1 },
         );
+        add_time(&UPLOAD_US, started);
+        let n = TIMED_FRAMES.fetch_add(1, Relaxed) + 1;
+        if n % 240 == 0 {
+            let ms = |total: &AtomicU64| total.swap(0, Relaxed) as f64 / 240_000.0;
+            eprintln!(
+                "x5desk: decode timing per frame ({}x{}): GPU readback {:.1} ms, repack {:.1} ms, wait for slot {:.1} ms, upload {:.1} ms",
+                y.width(), y.height(), ms(&TRANSFER_US), ms(&COPY_US), ms(&WAIT_US), ms(&UPLOAD_US)
+            );
+        }
         self.mark_ready(frame);
         Ok(())
     }
