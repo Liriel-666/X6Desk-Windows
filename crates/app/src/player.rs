@@ -27,7 +27,7 @@ use crate::{
 };
 use eframe::{egui, egui_wgpu::RenderState};
 use media::{
-    audio,
+    audio, foa,
     insv::{Meta, Trailer},
     mp4::{Codec, Mp4},
 };
@@ -777,6 +777,18 @@ impl Seam {
     }
 }
 
+/// Linux and macOS: a strained tick at `now` counted in `w` (the second since the first strained tick in it, and their
+/// count); true at the tick that makes them a tenth of a second's frames at `fps`, once per such second.
+#[cfg(unix)]
+fn strain(w: &mut Option<(Instant, u32)>, now: Instant, fps: f64) -> bool {
+    let (t0, n) = w.get_or_insert((now, 0));
+    if now - *t0 >= Duration::from_secs(1) {
+        (*t0, *n) = (now, 0);
+    }
+    *n += 1;
+    *n == (fps / 10.0).ceil().max(1.0) as u32
+}
+
 /// Lens picture copies for a RAFT job: luma and chroma per lens, through one staging buffer.
 pub(crate) struct Snap {
     y: [wgpu::Texture; 2],
@@ -853,6 +865,35 @@ impl Drop for Tgt {
 }
 
 const NS: usize = 4096;
+
+/// The Viewer's plain keys pressed in a pass ([`keys`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pressed {
+    pub play: bool,
+    /// a frame back or on (-1, 1)
+    pub step: Option<isize>,
+    /// with Shift a second back or on
+    pub hop: Option<f64>,
+}
+
+/// The player's plain keys in input `i`, none while `busy` (`menu::busy`: a menu's arrows and Space are its own) and
+/// none with Cmd held (the menus' keys; off macOS Ctrl, nor Alt there): Space plays or pauses, ← and → a frame, with
+/// Shift a second.
+pub fn keys(i: &egui::InputState, busy: bool) -> Pressed {
+    use crate::menu::bare;
+    use egui::Key as K;
+    if busy {
+        return Pressed::default();
+    }
+    let arrow = bare(i, K::ArrowLeft)
+        .map(|s| (-1, s))
+        .or(bare(i, K::ArrowRight).map(|s| (1, s)));
+    Pressed {
+        play: bare(i, K::Space).is_some(),
+        step: arrow.filter(|a| !a.1).map(|a| a.0),
+        hop: arrow.filter(|a| a.1).map(|a| a.0 as f64),
+    }
+}
 
 /// Pacing statistics over the last `NS` UI frames while playing.
 struct Stats {
@@ -978,10 +1019,14 @@ fn lost(e: &std::io::Error) -> bool {
 
 /// The audio player of `p` on the output picked in Settings, or the silent clock when it has no AAC track or there
 /// is no output device; its clock; the audio track's presentation offset (edit list) in seconds; whether it has sound.
-pub(crate) fn audio(p: &Path, end: f64) -> (Aud, audio::Clock, f64, bool) {
+/// `mode`: a recording's audio mode in its trailer, checked against the track (`foa::check`).
+pub(crate) fn audio(p: &Path, end: f64, mode: Option<u32>) -> (Aud, audio::Clock, f64, bool) {
     let off = Mp4::open(p)
         .ok()
         .and_then(|m| {
+            if let Some(x) = mode {
+                foa::check(p, x, &m.tracks);
+            }
             m.tracks
                 .iter()
                 .find(|t| matches!(t.codec, Codec::Aac { .. }))
@@ -1081,6 +1126,10 @@ pub struct Player {
     /// the RAFT seam option: RAFT on played frames too; its state for the source playing
     pub flow: bool,
     seam: Option<Seam>,
+    /// Linux and macOS: the outputs' strained ticks ([`crate::live::Source::strained`]) in the second since the first
+    /// of them
+    #[cfg(unix)]
+    strain: Option<(Instant, u32)>,
     stats: Stats,
     show_stats: bool,
     /// test hook: measure for this long once playing, then report; repaint period instead of vblank; no
@@ -1130,20 +1179,7 @@ impl Player {
         gyro: &mpsc::Sender<gyro::Req>,
         test: Option<Test>,
     ) -> Result<Player, String> {
-        let first = work
-            .main
-            .first()
-            .or(work.lrv.as_ref())
-            .ok_or(t("nothing to play"))?
-            .clone();
-        let tr = Trailer::open(&first).map_err(|e| tr!("no Insta360 trailer ({e})", e))?;
-        let marks = tr
-            .marks()
-            .map_err(|e| format!("{}: {e}", first.display()))?;
-        let meta = tr.meta;
-        if meta.calib.is_empty() {
-            return Err(t("no lens calibration in the trailer").into());
-        }
+        let (first, marks, meta) = Player::trailer(&work)?;
         let cur = work.main.is_empty() as usize;
         let files = if cur == 0 {
             work.main.clone()
@@ -1168,7 +1204,7 @@ impl Player {
             Some((g.clone(), cx.clone())),
             ctx,
         );
-        let (audio, clock, a_off, sound) = audio(&first, s.v.end);
+        let (audio, clock, a_off, sound) = audio(&first, s.v.end, Some(meta.audio_mode));
         let mut src = [None, None];
         src[cur] = Some(s);
         let mut p = Player {
@@ -1214,6 +1250,8 @@ impl Player {
             // Optical-flow seam refinement is expensive during playback; keep it opt-in on Windows.
             flow: !cfg!(windows),
             seam: None,
+            #[cfg(unix)]
+            strain: None,
             stats: Stats::new(),
             show_stats: false,
             measure: None,
@@ -1326,18 +1364,59 @@ impl Player {
         self.audio.cmd(Cmd::Pause);
     }
 
-    fn step(&mut self, d: isize) {
+    /// The first file of `work` and its trailer as [`Player::open`] reads them first: the highlight marks, the
+    /// metadata with a lens calibration; why it does not open.
+    fn trailer(work: &Work) -> Result<(PathBuf, Vec<f64>, Meta), String> {
+        let first = (work.main.first().or(work.lrv.as_ref()))
+            .ok_or(t("nothing to play"))?
+            .clone();
+        let tr = Trailer::open(&first).map_err(|e| tr!("no Insta360 trailer ({e})", e))?;
+        let marks = tr
+            .marks()
+            .map_err(|e| format!("{}: {e}", first.display()))?;
+        let meta = tr.meta;
+        if meta.calib.is_empty() {
+            return Err(t("no lens calibration in the trailer").into());
+        }
+        Ok((first, marks, meta))
+    }
+
+    /// Whether `work` opens as far as its trailer and lens calibration say, no decoder made: an agent's open checks it
+    /// before the open item goes (`Library::open_agent`). Why not.
+    pub fn check(work: &Work) -> Result<(), String> {
+        let (.., meta) = Player::trailer(work)?;
+        Calib::parse(&meta.calib).map(drop)
+    }
+
+    /// Shows the frame at `t` s from the first frame (past the end: the last) as the seek bar does
+    /// ([`clip::frame_at`]; nothing when it shows that frame already): agents' `seek` (`library::agent`).
+    pub fn seek_t(&mut self, t: f64) {
+        let times = &self.s().v.times;
+        let (j, k) = (
+            clip::frame_at(times, times[0] + t),
+            self.want.or(self.held.map(|p| p.k)).unwrap_or(0),
+        );
+        if j != k {
+            self.seek(j);
+        }
+    }
+
+    /// The frame sought, else the one shown (0 before the first).
+    pub(crate) fn at(&self) -> usize {
+        self.want.or(self.held.map(|p| p.k)).unwrap_or(0)
+    }
+
+    /// A frame back or on (`d`), paused.
+    pub(crate) fn step(&mut self, d: isize) {
         if self.playing {
             self.pause();
         }
-        let k = self.want.or(self.held.map(|p| p.k)).unwrap_or(0);
-        self.seek(k.saturating_add_signed(d));
+        self.seek(self.at().saturating_add_signed(d));
     }
 
     /// A second back or on (`dt`) from the frame shown, as the editor's Shift+arrows; playing goes on.
-    fn hop(&mut self, dt: f64) {
-        let k = self.want.or(self.held.map(|p| p.k)).unwrap_or(0);
-        let j = hop(&self.s().v.times, k, dt);
+    pub(crate) fn hop(&mut self, dt: f64) {
+        let j = hop(&self.s().v.times, self.at(), dt);
         self.seek(j);
     }
 
@@ -1530,7 +1609,14 @@ impl Player {
             .flatten()
             .map(|l| (now_i - l).as_secs_f32() * 1e3);
         if self.playing {
-            match self.tick {
+            // all covered (macOS), the window presents without waiting for vblank: a timer, as with `novsync`, at twice
+            // the clip's rate (60 Hz at least), so no frame is skipped for want of a repaint
+            let hid = crate::hidden().then(|| {
+                let s = self.s();
+                let fps = s.v.times.len() as f64 / s.v.end.max(1e-3);
+                Duration::from_secs_f64(1.0 / (2.0 * fps).max(60.0))
+            });
+            match self.tick.or(hid) {
                 Some(d) => self.ctx.request_repaint_after(d),
                 None => self.ctx.request_repaint(),
             }
@@ -1779,14 +1865,20 @@ impl Player {
         }
     }
 
-    /// Nothing pending: a frame is shown and, paused, its RAFT stitch too (or RAFT is off); a requested
-    /// measurement is done.
-    pub fn idle(&self) -> bool {
+    /// A frame is shown (no seek under way) with its stabilisation and, paused, its RAFT stitch (or RAFT is off): what
+    /// agents' frames wait for (`library::agent`), not the runs the test hook's [`Player::idle`] waits for too.
+    pub fn settled(&self) -> bool {
         let raft = self.playing
             || self.raft_off
             || self
                 .held
                 .is_some_and(|p| self.pano.as_ref().is_some_and(|x| x.0 == self.pose(&p).1));
+        self.want.is_none() && self.held.is_some() && self.stab.ready() && raft
+    }
+
+    /// Nothing pending: [`Player::settled`]; a requested measurement, tracking and auto framing runs, the blur
+    /// preview's and tracking pick's searches, the hook's box and restabilisation done.
+    pub fn idle(&self) -> bool {
         let faces = !(self.blur || self.plates)
             || self.playing
             || (self.fkey()).is_some_and(|k| self.regs.as_ref().is_some_and(|r| r.0 == k));
@@ -1794,10 +1886,7 @@ impl Player {
             && (!self.arm
                 || self.playing
                 || (self.pkey()).is_some_and(|k| self.dets.as_ref().is_some_and(|x| x.0 == k)));
-        self.want.is_none()
-            && self.held.is_some()
-            && self.stab.ready()
-            && raft
+        self.settled()
             && self.measure.is_none_or(|_| self.done)
             && self.tbox.is_none()
             && self.restab.is_none()
@@ -1902,25 +1991,20 @@ impl Player {
         if std::mem::take(&mut self.reload) {
             self.reopen();
         }
-        let (space, left, right, shift) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::Space),
-                i.key_pressed(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::ArrowRight),
-                i.modifiers.shift,
-            )
-        });
-        if space {
+        let busy = crate::menu::busy(ui.ctx());
+        let p = ui.input(|i| keys(i, busy));
+        if p.play {
             if self.playing {
                 self.pause()
             } else {
                 self.play()
             }
         }
-        match (left || right, shift) {
-            (true, true) => self.hop(if left { -1.0 } else { 1.0 }),
-            (true, false) => self.step(if left { -1 } else { 1 }),
-            _ => {}
+        if let Some(d) = p.step {
+            self.step(d)
+        }
+        if let Some(d) = p.hop {
+            self.hop(d)
         }
 
         // Library::ui is already inside the app's central area. Allocate the
@@ -2535,6 +2619,125 @@ impl Player {
         (self.view, self.eye) = (self.eye.turn(to, &self.view), to);
         self.dirty = true;
     }
+
+    /// The view shown.
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// Shows preset `e` with view `v` (agents' `set_view`, `library::agent::aim`); `looked`: where it looks was set,
+    /// which takes over from the follow view as a hand on the picture does.
+    pub fn set_view(&mut self, e: Eye, v: View, looked: bool) {
+        (self.eye, self.view, self.dirty) = (e, v, true);
+        if looked {
+            (self.follow, self.framing) = (false, false);
+        }
+    }
+
+    /// One pass of the window asked for, which shows a change made from another thread (agents' `seek`, `play`,
+    /// `pause`, `set_view`): only a pass ticks the player and draws the Viewer, and a playing one asks for its own.
+    pub fn wake(&self) {
+        self.ctx.request_repaint()
+    }
+
+    /// What agents read of it (`library::agent`).
+    pub fn shows(&self) -> Shows {
+        let s = self.s();
+        let times = &s.v.times;
+        let k = self.want.or(self.held.map(|p| p.k)).unwrap_or(0);
+        let path = match self.cur {
+            0 => self.work.main.first(),
+            _ => self.work.lrv.as_ref(),
+        };
+        let raft = |p: &Pic| self.pano.as_ref().is_some_and(|x| x.0 == self.pose(p).1);
+        Shows {
+            path: path.cloned().unwrap_or_default(),
+            proxy: self.cur == 1,
+            len: s.v.end - times[0],
+            frames: times.len(),
+            fps: times.len() as f64 / s.v.end.max(1e-3),
+            // a trailer without it: the lens pictures', twice as wide
+            size: match self.facts().1 {
+                [0, _] | [_, 0] => [2 * self.iw as u32, self.iw as u32],
+                d => d,
+            },
+            k,
+            t: times[k] - times[0],
+            held: self.held.map(|p| (p.k, p.t - times[0])),
+            raft: !self.playing && self.held.is_some_and(|p| raft(&p)),
+            playing: self.playing,
+            eye: self.eye,
+            view: self.view,
+            shape: self.size,
+        }
+    }
+
+    /// The frame shown drawn off the screen at `size` as the live outputs draw it ([`crate::live::Source::draw`]: the
+    /// view, the paused frame's RAFT stitch, never the privacy preview's blur) and submitted, for agents' `view_frame`
+    /// (`library::agent`, holding GATE shared as the outputs' thread does) to read back once it let the player go
+    /// ([`Drawn::read`]). None while none is shown.
+    pub fn picture(&mut self, [w, h]: [u32; 2]) -> Option<Drawn> {
+        self.held?;
+        let t = self.g.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("agent's frame"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FMT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        crate::live::Source::draw(self, &t.create_view(&Default::default()), [w, h], false);
+        Some(Drawn(self.g.clone(), t))
+    }
+
+    /// What runs on this clip that closing it ends ([`Drop`]): subject tracking, auto framing's analysis.
+    pub fn runs(&self) -> Option<&'static str> {
+        let on = |t: &Option<Arc<ai::Track>>| t.as_ref().is_some_and(|t| !t.st().over());
+        match (on(&self.trk), on(&self.frm)) {
+            (true, _) => Some("subject tracking"),
+            (_, true) => Some("auto framing's analysis"),
+            _ => None,
+        }
+    }
+}
+
+/// An agent's frame drawn and submitted ([`Player::picture`]).
+pub struct Drawn(Arc<Gpu>, wgpu::Texture);
+
+impl Drawn {
+    /// Its RGBA8 rows, read back: waits for all the GPU's work so far (the window's, the outputs', exports'), so not
+    /// under the player's lock, which the window and the outputs' thread take every frame.
+    pub fn read(&self) -> Vec<u8> {
+        stitch::read_texture(&self.0.device, &self.0.queue, &self.1)
+    }
+}
+
+/// What agents read of a player ([`Player::shows`]): the file playing (the `.lrv` while it plays the proxy), its
+/// length from the first frame, its frames and rate, the picture's equirect size (the trailer's, else its lens
+/// pictures'); the frame shown or a seek's target and its time from the first frame, the frame drawn now and its time
+/// (none before the first), whether that is the paused frame's RAFT stitch; whether it plays, the view; the Viewer's
+/// picture as drawn last (px; 0: never).
+pub struct Shows {
+    pub path: PathBuf,
+    pub proxy: bool,
+    pub len: f64,
+    pub frames: usize,
+    pub fps: f64,
+    pub size: [u32; 2],
+    pub k: usize,
+    pub t: f64,
+    pub held: Option<(usize, f64)>,
+    pub raft: bool,
+    pub playing: bool,
+    pub eye: Eye,
+    pub view: View,
+    pub shape: [u32; 2],
 }
 
 /// The player as a live source: the frame shown now, drawn like the viewer draws it (the RAFT stitch when paused);
@@ -2632,9 +2835,24 @@ impl crate::live::Source for Player {
         self.tap.as_ref()?.as_ref().map(|t| &t.asc[..])
     }
 
-    fn audio(&mut self, f: &mut dyn FnMut(u64, &[u8])) {
+    fn audio(&mut self, f: &mut dyn FnMut(Option<u64>, &[u8])) {
         if let (Some(c), Some(Some(t))) = (self.clock.get(), &mut self.tap) {
             t.take(c, crate::live::mono(), f);
+        }
+    }
+
+    /// RAFT seams back off as for a late frame (in time they give up), once per second in which a tenth of the ticks
+    /// or more were strained: the outputs need the GPU they take. A short burst (a catch-up, going live) costs one
+    /// step, which frames on time undo.
+    #[cfg(unix)]
+    fn strained(&mut self) {
+        let s = self.src[self.cur].as_ref().unwrap();
+        let (id, fps) = (s.id, s.v.times.len() as f64 / s.v.end.max(1e-3));
+        if strain(&mut self.strain, Instant::now(), fps)
+            && let Some(f) = self.seam.as_mut().filter(|f| self.playing && f.id == id)
+            && f.pace(true, fps)
+        {
+            self.note = Some(t("RAFT seam: the GPU can't keep up while playing").into());
         }
     }
 
@@ -2673,6 +2891,32 @@ mod verify;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use child::Only;
+
+    /// Linux and macOS: the outputs' strained ticks step RAFT back once per second with a tenth of its ticks strained: a
+    /// burst of 5 (going live, a catch-up) one step, not the 5 that turned RAFT off at 29.97 fps; 3 a second for 5 s, 5
+    /// steps.
+    #[cfg(unix)]
+    #[test]
+    fn strain_steps() {
+        let (t0, fps) = (Instant::now(), 30000.0 / 1001.0);
+        let ms = |m: u64| t0 + Duration::from_millis(m);
+        let mut w = None;
+        let burst = (0..5).filter(|&i| strain(&mut w, ms(i * 34), fps)).count();
+        assert_eq!(burst, 1);
+        let mut w = None;
+        let steady = (0..5)
+            .flat_map(|s| (0..3).map(move |i| 2000 + s * 1000 + i * 100))
+            .filter(|&m| strain(&mut w, ms(m), fps))
+            .count();
+        assert_eq!(steady, 5);
+        // 2 a second: no step
+        let mut w = None;
+        let few = (0..10)
+            .filter(|&i| strain(&mut w, ms(i * 500), fps))
+            .count();
+        assert_eq!(few, 0);
+    }
 
     /// Shift+← / → go a second from the frame shown, to the frame showing then: at 30 fps 30 frames, from a frame
     /// between the start and a second the first, near the end the last.
@@ -2873,25 +3117,28 @@ mod tests {
     }
 
     /// The audio goes to the default output only when the stream on the picked device failed (media hands cpal's
-    /// error over inside an `Other`): a 5.1 AAC-LC file, which symphonia's decoder refuses (`Other` as well), is no
-    /// stream failure and goes to the silent clock without a second open, nor is a file without an AAC track.
+    /// error over inside an `Other`): a file whose AAC layout only a program config element gives (ffmpeg's of the
+    /// quad layout), which `media::audio::Aac::of` refuses (`Other` as well), is no stream failure and goes to the
+    /// silent clock without a second open, nor is a file without an AAC track.
     #[test]
     fn fallback_kind() {
         let f = std::env::var_os("X5_FIXTURES")
             .map_or_else(std::env::temp_dir, PathBuf::from)
-            .join(format!("x5desk-six-{}.mp4", std::process::id()));
+            .join(format!("x5desk-pce-{}.mp4", std::process::id()));
         let o = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=1"])
-            .args(["-ac", "6", "-c:a", "aac"])
+            .args(["-af", "aformat=channel_layouts=quad", "-c:a", "aac"])
             .arg(&f)
             .status()
             .expect("ffmpeg");
         assert!(o.success());
         let r = audio::Player::open_on(&f, None).map(|_| ());
-        let (_, _, _, sound) = audio(&f, 1.0);
+        let (_, _, _, sound) = audio(&f, 1.0, None);
         std::fs::remove_file(&f).unwrap();
         let e = r.unwrap_err();
-        println!("5.1 AAC: {e} ({:?}), sound {sound}", e.kind());
+        println!("a PCE: {e} ({:?}), sound {sound}", e.kind());
+        assert!(e.to_string().contains("program config element"), "{e}");
         assert!(e.kind() == std::io::ErrorKind::Other && !lost(&e) && !sound);
         let dev = cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable);
         assert!(lost(&std::io::Error::other(dev)));
@@ -2913,6 +3160,7 @@ mod tests {
             .map_or_else(std::env::temp_dir, PathBuf::from)
             .join(format!("x5desk-noaudio-{}.mp4", std::process::id()));
         let o = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-y", "-i"])
             .arg(d.join("v635.lrv"))
             .args(["-map", "0:v", "-c", "copy"])
@@ -2920,7 +3168,7 @@ mod tests {
             .status()
             .expect("ffmpeg");
         assert!(o.success());
-        let (a, c, off, sound) = audio(&f, 5.77);
+        let (a, c, off, sound) = audio(&f, 5.77, None);
         std::fs::remove_file(&f).unwrap();
         assert!(!sound);
         assert_eq!(off, 0.0);
@@ -3200,6 +3448,168 @@ mod tests {
         }
         assert_eq!(runs, 3);
         s.v.release(&g, &p);
+    }
+
+    /// Linux: the player as the outputs see it, `back` false keeping their strained ticks from it (no back-off).
+    #[cfg(target_os = "linux")]
+    struct Strain {
+        p: Player,
+        back: bool,
+        strained: u32,
+        steps: u32,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl crate::live::Source for Strain {
+        fn name(&self) -> &str {
+            crate::live::Source::name(&self.p)
+        }
+
+        /// The player's own back-off (its frames late) left out: it depends on the phase of the clip's clock against the
+        /// outputs', another each run.
+        fn tick(&mut self, at: u64) {
+            let was = self.p.seam.as_ref().map(|f| (f.n, f.off));
+            crate::live::Source::tick(&mut self.p, at);
+            if let (Some(f), Some(w)) = (&mut self.p.seam, was)
+                && f.n > w.0
+            {
+                (f.n, f.off) = w;
+            }
+        }
+
+        fn ready(&self) -> bool {
+            self.p.ready()
+        }
+
+        fn draw(&mut self, t: &wgpu::TextureView, size: [u32; 2], pano: bool) {
+            crate::live::Source::draw(&mut self.p, t, size, pano)
+        }
+
+        fn asc(&mut self) -> Option<&[u8]> {
+            None
+        }
+
+        fn audio(&mut self, _: &mut dyn FnMut(Option<u64>, &[u8])) {}
+
+        fn strained(&mut self) {
+            self.strained += 1;
+            if self.back {
+                let n = self.p.seam.as_ref().map(|f| f.n);
+                self.p.strained();
+                self.steps += (self.p.seam.as_ref().map(|f| f.n) != n) as u32;
+            }
+        }
+    }
+
+    /// A measurement (Linux): v635 playing with the RAFT seam option into both OBS sources for 20 s, without the
+    /// back-off and with it: the strained ticks, the frames between RAFT runs at the end (`off`: it gave up), and when
+    /// the GPU finished the view's frames after their tick. `cargo test --release -p app raft_outputs -- --ignored
+    /// --nocapture`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn raft_outputs() {
+        use crate::live::{Hook, Live, Src};
+        use live::obs::{Client, Msg};
+        use std::{
+            os::fd::{AsFd, AsRawFd},
+            sync::atomic::AtomicBool,
+        };
+        let d = PathBuf::from(std::env::var_os("X5_SAMPLES").expect("X5_SAMPLES"));
+        let _e = crate::gpu::Engine::busy();
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = Ctx::new(&g.device, &g.queue);
+        let ctx = egui::Context::default();
+        let run =
+            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        for back in [false, true] {
+            let w = crate::library::pair(&d.join("v635.insv"));
+            let mut p =
+                Player::open(&g, &cx, w, &ctx, &still(&g, &cx), &gyro::worker(), None).unwrap();
+            (p.looping, p.flow, p.view.yaw) = (true, true, 90.0);
+            p.play();
+            let src = Arc::new(Mutex::new(Strain {
+                p,
+                back,
+                strained: 0,
+                steps: 0,
+            }));
+            let sock = run.join(format!(
+                "x5desk-raft-{}-{back}/obs.sock",
+                std::process::id()
+            ));
+            let hook = Hook {
+                obs: true,
+                fps: Some(60),
+                sock: Some(sock.clone()),
+                ..Default::default()
+            };
+            let mut l = Live::new(&g, &cx, &ctx, Some(hook));
+            l.tick(Some(src.clone() as Src));
+            let stop = Arc::new(AtomicBool::new(false));
+            // the view's frames: ms from their tick to the GPU done with them
+            let ms = Arc::new(Mutex::new(vec![]));
+            let th = [1, 2].map(|id| {
+                let (mut c, stop) = (Client::connect(&sock, 0, &[]).unwrap(), stop.clone());
+                let ms = ms.clone();
+                thread::spawn(move || {
+                    while !stop.load(Relaxed) {
+                        match c.recv(Some(Duration::from_millis(5))) {
+                            Ok(Msg::Hello(_)) => c.select(id).unwrap(),
+                            Ok(Msg::Frame { src, f, sync, .. }) => {
+                                let mut pf = libc::pollfd {
+                                    fd: sync.as_ref().unwrap().as_fd().as_raw_fd(),
+                                    events: libc::POLLIN,
+                                    revents: 0,
+                                };
+                                assert_eq!(unsafe { libc::poll(&mut pf, 1, 5000) }, 1);
+                                if id == 2 {
+                                    let t = (crate::live::mono() - f.ts) as f64 / 1e6;
+                                    ms.lock().unwrap().push(t);
+                                }
+                                c.done(src, f.buf).unwrap();
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+            });
+            // from the first flow on (it compiles kernels first)
+            let t0 = Instant::now();
+            while !src.lock().unwrap().p.seam.as_ref().is_some_and(|f| f.has) {
+                assert!(t0.elapsed().as_secs() < 120, "no flow");
+                thread::sleep(Duration::from_millis(10));
+            }
+            let (a, i) = (src.lock().unwrap().strained, ms.lock().unwrap().len());
+            let mut ns = vec![];
+            for _ in 0..20 {
+                thread::sleep(Duration::from_secs(1));
+                let s = src.lock().unwrap();
+                let f = s.p.seam.as_ref().unwrap();
+                ns.push(if f.off { 0 } else { f.n });
+            }
+            let (k, steps) = {
+                let s = src.lock().unwrap();
+                (s.strained - a, s.steps)
+            };
+            stop.store(true, Relaxed);
+            th.into_iter().for_each(|t| t.join().unwrap());
+            drop(l);
+            let _ = std::fs::remove_dir(sock.parent().unwrap());
+            let mut ms = ms.lock().unwrap().split_off(i);
+            ms.sort_by(f64::total_cmp);
+            let q = |x: f64| ms[((ms.len() - 1) as f64 * x) as usize];
+            println!(
+                "back-off {back}: {k} strained ticks in 20 s, {steps} steps, frames between RAFT runs each second \
+                 (0: given up) {ns:?}; {} frames done after ms p50 {:.1} p90 {:.1} p99 {:.1} max {:.1}, {} over 17 ms",
+                ms.len(),
+                q(0.5),
+                q(0.9),
+                q(0.99),
+                q(1.0),
+                ms.iter().filter(|&&x| x > 17.0).count()
+            );
+        }
     }
 
     /// The RAFT seam option while playing v635 (drawn as the live output draws, 640 × 360, across the seam): off, a

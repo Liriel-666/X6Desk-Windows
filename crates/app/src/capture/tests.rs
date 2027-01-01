@@ -114,6 +114,7 @@ fn replay_path() {
     }
     let f = c.feed.as_ref().unwrap().lock().unwrap();
     let (k, s) = (f.counts(), &f.stats);
+    let shown = s.shown;
     println!("replay: {}", f.report());
     assert!(f.err().is_none(), "{:?}", f.err());
     assert_eq!(f.from, "v3");
@@ -130,6 +131,8 @@ fn replay_path() {
     // the view, and the whole sphere at the same size; into `X5_FIXTURES` for a look if set
     let px = stitch::read_texture(&g.device, &g.queue, &t);
     drop(f);
+    // the hook's `capture: preview` count (`main::preview_said`) is the preview's own
+    assert_eq!(c.pictures(), Some(shown));
     {
         let mut f = c.feed.as_ref().unwrap().lock().unwrap();
         f.eye = Eye::of(Look::Equirect);
@@ -165,7 +168,7 @@ fn idle_without_conf() {
     until(&mut c, 20.0, |c| c.st.on);
     assert_eq!(c.st.mode.as_deref(), Some("VIDEO_NORMAL"));
     assert!(
-        c.st.conf.is_none() && c.idle(),
+        c.st.conf.is_none() && c.idle(false),
         "waits for a /CONF that is not there"
     );
 }
@@ -183,8 +186,78 @@ fn idle_webcam_error() {
         ..Default::default()
     };
     let mut c = Capture::new(&g, &cx, &egui::Context::default(), Taps::default(), Some(h));
-    until(&mut c, 10.0, |c| c.idle());
+    until(&mut c, 10.0, |c| c.idle(false));
     assert!(c.done && c.web.as_ref().unwrap().lock().unwrap().err().is_some());
+}
+
+/// `capture` with no camera: the live preview asked for waits while a camera may come, and is ready once the Camera
+/// place has none to come (it used to wait for the 120 s late path).
+#[test]
+fn idle_no_camera() {
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = Ctx::new(&g.device, &g.queue);
+    let h = Hook {
+        on: true,
+        ..Default::default()
+    };
+    let mut c = Capture::new(&g, &cx, &egui::Context::default(), Taps::default(), Some(h));
+    c.tick();
+    assert!(c.feed.is_none() && !c.idle(false) && c.idle(true));
+}
+
+/// The live preview's pictures shown, as the test hook says them (`capture: preview`, `main::preview_said`): its
+/// feed's own count while the screen shows the preview; none without a feed, nor on Webcam Mode (the webcam's pictures
+/// are not the preview's).
+#[test]
+fn preview_pictures() {
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = Ctx::new(&g.device, &g.queue);
+    let h = Hook {
+        on: true,
+        ..Default::default()
+    };
+    let mut c = Capture::new(&g, &cx, &egui::Context::default(), Taps::default(), Some(h));
+    assert_eq!((c.src, c.pictures()), (Src::Preview, None), "no feed");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let f = Arc::new(Mutex::new(Feed::new(
+        &g,
+        &cx,
+        rx,
+        Arc::default(),
+        "test",
+        || {},
+    )));
+    f.lock().unwrap().stats.shown = 7;
+    c.feed = Some(f.clone());
+    assert_eq!(c.pictures(), Some(7));
+    f.lock().unwrap().stats.shown = 150;
+    assert_eq!(c.pictures(), Some(150));
+    c.src = Src::Webcam;
+    assert_eq!(c.pictures(), None, "Webcam Mode");
+    c.src = Src::Preview;
+    c.feed = None;
+    drop((tx, f));
+    assert_eq!(c.pictures(), None);
+}
+
+/// Webcam Mode's UVC capture where it doesn't run (V4L2: 64-bit Linux) is neither started nor waited for; on Linux it
+/// starts (and fails: a hook run without `realcam` opens no device). A capture replayed runs anywhere.
+#[test]
+fn webcam_here() {
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = Ctx::new(&g.device, &g.queue);
+    let h = Hook {
+        on: true,
+        webcam: Some(webcam::Input::Uvc(2880, 1440)),
+        ..Default::default()
+    };
+    let mut c = Capture::new(&g, &cx, &egui::Context::default(), Taps::default(), Some(h));
+    c.real = false;
+    c.tick();
+    assert_eq!((c.web_ok(), c.web.is_some()), (webcam::UVC, webcam::UVC));
+    until(&mut c, 10.0, |c| c.idle(false));
+    c.web_in = webcam::Input::File("/nonexistent/x5.mjpg".into());
+    assert!(c.web_ok());
 }
 
 /// The replayed preview (sent in pairs, as the X5 does) as a live source: 10 s of a 30 fps output clock taking and
@@ -552,10 +625,47 @@ fn stale_report() {
     let (b, _eb, _sb) = sim(0);
     set(&b, 2);
     c.tick();
-    let (on, note, idle) = (c.st.on, c.st.note.clone(), c.idle());
+    let (on, note, idle) = (c.st.on, c.st.note.clone(), c.idle(false));
     // the new session's requests end with its session, so the screen's worker can quit
     b.close().wait().unwrap();
     assert!(!on && note.is_none() && !idle, "{on} {note:?} {idle}");
+}
+
+/// What an agents' host takes from the screen: the worker's commands and a tee of its reports; an asked command's
+/// outcome reaches the tee, and the screen's own channel too.
+#[test]
+fn host_seams() {
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = Ctx::new(&g.device, &g.queue);
+    let tap = Taps::default();
+    let mut c = Capture::new(&g, &cx, &egui::Context::default(), tap.clone(), None);
+    let (cam, _e, _s) = Camera::sim(|_, _| (200, vec![]), |_| None, 1).unwrap();
+    {
+        let mut t = tap.lock().unwrap();
+        (t.cam, t.sid) = (Some(cam.clone()), 1);
+    }
+    until(&mut c, 10.0, |c| c.st.on);
+    let rx = c.tee();
+    let ask = Cmd::Ask {
+        n: 5,
+        c: Box::new(Cmd::Mark),
+        seen: None,
+    };
+    c.cmds().send(ask).unwrap();
+    let t = Instant::now();
+    let (sid, out) = loop {
+        let (sid, st) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if let Some(o) = st.out {
+            break (sid, o);
+        }
+        assert!(t.elapsed() < Duration::from_secs(10));
+    };
+    assert_eq!((sid, out.0), (1, 5));
+    until(&mut c, 10.0, |c| {
+        c.st.out.as_ref().is_some_and(|o| o.0 == 5)
+    });
+    drop(c);
+    cam.close().wait().unwrap();
 }
 
 /// A Capture screen and a camera worker on the real X5 (no window), what the worker reported, every notification
@@ -565,6 +675,7 @@ struct Real {
     c: Capture,
     w: Worker,
     cam: Camera,
+    #[cfg_attr(not(unix), allow(dead_code))]
     notes: Arc<Mutex<Vec<(Instant, Note)>>>,
     album: Vec<Item>,
     albums: usize,
@@ -775,6 +886,7 @@ impl Real {
     }
 
     /// The shutter in a photo mode: the new photo's URI (the screen's note).
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn photo(&mut self) -> Result<String, String> {
         let (t, prev) = (Instant::now(), self.c.st.note.clone());
         self.c.w.tx.send(Cmd::Shoot).unwrap();
@@ -1264,6 +1376,7 @@ fn shutter_cmds() {
 }
 
 /// The camera's wall clock in a file name (`IMG_20261025_034512_00_123.jpg`) read in this computer's zone, unix s.
+#[cfg(unix)]
 fn named(u: &str) -> Option<i64> {
     let p: Vec<&str> = crate::album::name(u).split('_').collect();
     let n = |s: &str, a: usize, b: usize| s.get(a..b)?.parse::<i32>().ok();
@@ -1278,6 +1391,7 @@ fn named(u: &str) -> Option<i64> {
     }
 }
 
+#[cfg(unix)]
 fn unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1285,6 +1399,7 @@ fn unix() -> i64 {
 }
 
 /// Notifications by kind, as `kind ×count`.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn codes(notes: &[(Instant, Note)]) -> String {
     let mut v: Vec<(String, usize)> = vec![];
     for (_, n) in notes {
@@ -1310,6 +1425,7 @@ fn codes(notes: &[(Instant, Note)]) -> String {
 /// after the manual one; a favourite on an existing clip and off again; a 5 s clip in VIDEO_NORMAL with a highlight
 /// mark (the clip's HIGHLIGHT trailer record) and the notifications meanwhile; the photo and the clip in the album,
 /// then deleted from it. Mode, settings and file list end as they began, also when a check fails.
+#[cfg(unix)]
 #[test]
 fn real_writes() {
     let Some(d) = std::env::var_os("X5_CAMERA_WRITE").map(PathBuf::from) else {
@@ -1595,7 +1711,7 @@ fn real_ilog() {
 }
 
 /// A RenderState on `g` for one frame of a screen without a window.
-fn render(g: &Gpu) -> RenderState {
+pub(crate) fn render(g: &Gpu) -> RenderState {
     let f = wgpu::TextureFormat::Bgra8Unorm;
     RenderState {
         adapter: g.adapter.clone(),
@@ -1682,6 +1798,7 @@ fn webcam_looks() {
 /// screen's stream at 2880 × 1440 with the views of the 360 picture on offer, its size switched to 1920 × 1080 while
 /// the Live screen's output holds the source (as during one of its passes) with none on offer, stopped and started,
 /// and the device free for a new stream the moment the screen is gone.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn real_webcam() {
     let Ok(dev) = media::uvc::Uvc::find() else {
@@ -1999,4 +2116,98 @@ fn follow_cost() {
             Ok(())
         })
         .unwrap();
+}
+
+/// The menus' shutter press (`menu::Cmd::Shutter`): it presses only when the shutter is usable and still does what the
+/// item showed, so a Stop Recording seen before the recording ended by itself starts no new one; the shutter's face
+/// follows its words (a photo, a mode's start or stop, the self-timer's cancel, none in a live mode); the shutter drawn
+/// takes the press it asked for by that rule (`Capture::menu_hit`), once; a press no shutter took (not drawn) comes
+/// back from `drop_press` once, and the next pass has none.
+#[test]
+fn menu_press() {
+    use crate::menu::{Run, Shutter};
+    use pb::{LapseMode as L, RecordMode as R, take_photo::Kind as P};
+    let (photo, start, stop) = (
+        Shutter::Photo.code(),
+        Shutter::Start(Run::Rec).code(),
+        Shutter::Stop(Run::Rec).code(),
+    );
+    assert!(super::menu_press(photo, photo, true));
+    assert!(!super::menu_press(photo, photo, false), "not usable");
+    assert!(
+        !super::menu_press(photo, start, true),
+        "Photo against Start"
+    );
+    assert!(
+        !super::menu_press(stop, start, true),
+        "the recording ended by itself"
+    );
+    assert!(super::menu_press(stop, stop, true));
+    let cancel = Shutter::Cancel.code();
+    assert!(super::menu_press(cancel, cancel, true));
+    assert!(
+        !super::menu_press(cancel, photo, true),
+        "the self-timer ran out"
+    );
+    assert!(!super::menu_press(0, 0, true), "the placeholder");
+    let f = |s, run, timer| super::face(s, run, timer);
+    assert_eq!(
+        f(Shot::Photo(P::Single), false, false),
+        Some(Shutter::Photo)
+    );
+    assert_eq!(
+        f(Shot::Photo(P::Single), false, true),
+        Some(Shutter::Cancel)
+    );
+    assert_eq!(
+        f(Shot::Rec(R::Normal), false, false),
+        Some(Shutter::Start(Run::Rec))
+    );
+    assert_eq!(
+        f(Shot::Rec(R::Normal), true, false),
+        Some(Shutter::Stop(Run::Rec))
+    );
+    assert_eq!(
+        f(Shot::Lapse(L::Video), true, false),
+        Some(Shutter::Stop(Run::Lapse))
+    );
+    assert_eq!(
+        f(Shot::Lapse(L::Interval), false, false),
+        Some(Shutter::Start(Run::Interval))
+    );
+    assert_eq!(
+        f(Shot::Lapse(L::Starlapse), false, false),
+        Some(Shutter::Start(Run::Star))
+    );
+    assert_eq!(f(Shot::None, false, false), None);
+    for c in 0..16 {
+        if let Some(s) = Shutter::of(c) {
+            assert_eq!(s.code(), c);
+        }
+    }
+    assert_eq!((Shutter::of(0), Shutter::of(3)), (None, None));
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = Ctx::new(&g.device, &g.queue);
+    let mut c = Capture::new(&g, &cx, &egui::Context::default(), Taps::default(), None);
+    assert_eq!(c.drop_press(), None);
+    c.menu_shutter(stop);
+    assert_eq!(
+        c.drop_press(),
+        Some(stop),
+        "not drawn: dropped at the pass's end"
+    );
+    assert_eq!(c.drop_press(), None, "the next pass has none");
+    // the shutter drawn: Stop Recording seen, the recording ended by itself since
+    c.menu_shutter(stop);
+    assert!(
+        !c.menu_hit(start, true),
+        "the shutter drawn: ended by itself"
+    );
+    assert_eq!(c.drop_press(), None, "taken, though not pressed");
+    c.menu_shutter(photo);
+    assert!(!c.menu_hit(photo, false), "the shutter drawn: not usable");
+    c.menu_shutter(photo);
+    assert!(c.menu_hit(photo, true), "the shutter drawn: pressed");
+    assert!(!c.menu_hit(photo, true), "pressed once");
+    assert!(!c.marking(), "no session");
 }

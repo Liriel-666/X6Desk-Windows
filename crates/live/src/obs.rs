@@ -1,46 +1,54 @@
 //! OBS frame protocol between the app (server: several sources, several clients) and our OBS
-//! plugin (client). Self-contained, std and libc only, so the plugin can share this file.
+//! plugin (client). Self-contained, std, libc and (macOS) mach2 only, so the plugin can share this file.
 //!
 //! Copyright 2026 Andreas Monitzer. This file alone is available under the PolyForm Noncommercial License 1.0.0
 //! (as all of x5desk) or, at your option, the GNU General Public License, version 2 or any later version: the GPL'd
 //! OBS plugin (`crates/obs`) compiles it in. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR GPL-2.0-or-later
 //!
-//! A `SOCK_SEQPACKET` Unix socket, by default `$XDG_RUNTIME_DIR/x5desk/obs.sock`; one message per
-//! packet, native byte order (same host). Header [`Hdr`], then `len` bytes of payload; file
-//! descriptors travel with `SCM_RIGHTS`.
+//! The transport is per OS (`wire`): on Linux a Unix socket with file descriptors (`obs_unix.rs`), on macOS Mach
+//! messages with port descriptors (`obs_mach.rs`). Each message is a header [`Hdr`], then `len` bytes of payload,
+//! native byte order (same host), with its handles.
 //!
-//! | kind   | from   | payload | fds |
+//! | kind   | from   | payload | handles (fds, or port descriptors on macOS) |
 //! |--------|--------|---------|-----|
 //! | hello  | client | the formats it imports, each `fourcc u32, n u32, modifier[n] u64` (none: LINEAR only); `src` = the source to receive, 0 for none; switching drops the frames it holds | |
 //! | hello  | server | its sources as `id u32, n u32, name[n]`; the reply to hello, and again on changes | |
 //! | format | server | [`Format`] | |
-//! | frame  | server | [`Frame`] | one DMA-BUF per plane, then the sync_file if `sync` |
+//! | frame  | server | [`Frame`] | one DMA-BUF (macOS: IOSurface port) per plane, then the sync_file if `sync` |
 //! | done   | client | `buf u32`: the client no longer reads that buffer of source `src` | |
 //! | audio  | server | `ts u64, rate u32, ch u32`, then interleaved f32 | |
 //! | bye    | either | none; from the server `src` = the source that ended, 0 = shutting down | |
 //!
-//! Timestamps are `CLOCK_MONOTONIC` ns, the clock of OBS's `os_gettime_ns`. A client holds each
-//! frame it gets until it answers `done`; one that holds [`HOLD`] frames misses the next ones, so
-//! a stalled client pins neither buffers nor file descriptors beyond that, and resumes with the
-//! newest frame. A full socket also just misses the message (the server never blocks); only a
-//! broken connection or a bad message drops a client. A client's sends don't block either: with
-//! the app stalled they return `WouldBlock`, and the client retries.
+//! Timestamps are `CLOCK_MONOTONIC` ns on Linux, `CLOCK_UPTIME_RAW` ns on macOS: the clock of OBS's
+//! `os_gettime_ns`. A client holds each frame it gets until it answers `done`; one that holds [`HOLD`]
+//! frames misses the next ones, so a stalled client pins neither buffers nor handles beyond that, and
+//! resumes with the newest frame. A full socket or queue also just misses the message (the server never
+//! blocks); only a broken connection or a bad message drops a client. A client's sends don't block either:
+//! with the app stalled they return `WouldBlock`, and the client retries.
 //!
 //! Modifiers: every client takes LINEAR. The app exports a source in a modifier all its clients
 //! list ([`Server::modifiers`]) and re-exports when [`Server::poll`] reports a change that alters
-//! that list; each [`Frame`] names its modifier.
+//! that list; each [`Frame`] names its modifier. macOS: frames are AR24 (BGRA) IOSurfaces, modifier 0,
+//! one plane, no sync; clients send no modifiers.
+
+#[cfg(target_os = "linux")]
+#[path = "obs_unix.rs"]
+mod wire;
+#[cfg(target_os = "macos")]
+#[path = "obs_mach.rs"]
+mod wire;
+
+pub use wire::{Handle, Ref, path};
+#[cfg(target_os = "macos")]
+pub use wire::{Port, PortRef};
 
 use std::{
     ffi::OsStr,
-    fs::DirBuilder,
     io,
     mem::{self, size_of, size_of_val},
-    os::{
-        fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
-        unix::{ffi::OsStrExt, fs::DirBuilderExt},
-    },
-    path::{Path, PathBuf},
-    ptr, slice,
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    slice,
     time::Duration,
 };
 
@@ -53,8 +61,12 @@ pub const AUDIO: u8 = 4;
 pub const BYE: u8 = 5;
 pub const DONE: u8 = 6;
 /// Frames a client may hold, sent and not yet `done`: our plugin's queue of 2, the frame it shows and the one before
-/// until OBS's GPU is done with it.
+/// until OBS's GPU is done with it. macOS: one more, as on Metal (no fence) a replaced frame goes back two OBS ticks
+/// later, so two wait for that.
+#[cfg(not(target_os = "macos"))]
 pub const HOLD: usize = 4;
+#[cfg(target_os = "macos")]
+pub const HOLD: usize = 5;
 /// Largest message, header included. Longer audio is split.
 pub const MAX: usize = 65536;
 /// Largest client message, header included (a hello with its formats).
@@ -78,7 +90,7 @@ pub struct Hdr {
     pub magic: u32,
     pub ver: u16,
     pub kind: u8,
-    /// File descriptors attached.
+    /// Handles attached: file descriptors, or port descriptors on macOS.
     pub fds: u8,
     pub src: u32,
     /// Payload bytes after the header.
@@ -112,9 +124,9 @@ pub struct Frame {
     pub fourcc: u32,
     /// The exporter's buffer index, so a client can cache its import of a recycled buffer.
     pub buf: u32,
-    /// Plane fds attached (set by [`Server::frame`]).
+    /// Plane handles attached (set by [`Server::frame`]).
     pub planes: u32,
-    /// 1 if a sync_file follows the plane fds (set by [`Server::frame`]).
+    /// 1 if a sync_file follows the plane handles (set by [`Server::frame`]).
     pub sync: u32,
     pub off: [u32; 4],
     pub stride: [u32; 4],
@@ -143,158 +155,68 @@ fn bad(m: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, m)
 }
 
-fn cvt(r: isize) -> io::Result<usize> {
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(r as usize)
-    }
+/// How long a receive waits: `Now` (nothing there: `WouldBlock`), `For` (nothing by then: `TimedOut`), `Ever`.
+#[derive(Clone, Copy)]
+enum Wait {
+    Now,
+    For(Duration),
+    Ever,
 }
 
-fn iov(b: &[u8]) -> libc::iovec {
-    libc::iovec {
-        iov_base: b.as_ptr() as *mut _,
-        iov_len: b.len(),
-    }
-}
-
+/// Builds the header and sends one message; never blocks. `h.len() <= 5`.
 fn send(
-    fd: RawFd,
+    c: &wire::Conn,
     kind: u8,
     src: u32,
     p: &[u8],
     tail: &[u8],
-    fds: &[RawFd],
-    flags: i32,
+    h: &[Ref<'_>],
 ) -> io::Result<()> {
-    let h = Hdr {
+    let hdr = Hdr {
         magic: MAGIC,
         ver: VERSION,
         kind,
-        fds: fds.len() as u8,
+        fds: h.len() as u8,
         src,
         len: (p.len() + tail.len()) as u32,
     };
-    let mut v = [iov(bytes(&h)), iov(p), iov(tail)];
-    let mut c = [0u64; 8];
-    let mut m: libc::msghdr = unsafe { mem::zeroed() };
-    m.msg_iov = v.as_mut_ptr();
-    m.msg_iovlen = v.len() as _;
-    if !fds.is_empty() {
-        let n = size_of_val(fds) as u32;
-        m.msg_control = c.as_mut_ptr().cast();
-        m.msg_controllen = unsafe { libc::CMSG_SPACE(n) } as _;
-        unsafe {
-            let h = libc::CMSG_FIRSTHDR(&m);
-            (*h).cmsg_level = libc::SOL_SOCKET;
-            (*h).cmsg_type = libc::SCM_RIGHTS;
-            (*h).cmsg_len = libc::CMSG_LEN(n) as _;
-            ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(h).cast(), fds.len());
-        }
-    }
-    cvt(unsafe { libc::sendmsg(fd, &m, flags | libc::MSG_NOSIGNAL) }).map(drop)
+    c.send(&[bytes(&hdr), p, tail], h)
 }
 
-/// One message into `b`, its fds into `fds`; returns the checked header.
-fn recv(fd: RawFd, b: &mut [u8], fds: &mut [Option<OwnedFd>; 5], flags: i32) -> io::Result<Hdr> {
-    fds.iter_mut().for_each(|f| *f = None);
-    let mut v = iov(b);
-    let mut c = [0u64; 8];
-    let mut m: libc::msghdr = unsafe { mem::zeroed() };
-    m.msg_iov = &mut v;
-    m.msg_iovlen = 1;
-    m.msg_control = c.as_mut_ptr().cast();
-    m.msg_controllen = size_of_val(&c) as _;
-    let n = cvt(unsafe { libc::recvmsg(fd, &mut m, flags | libc::MSG_CMSG_CLOEXEC) })?;
-    // own every fd first, so none leaks whatever else is wrong
-    let mut k = 0;
-    unsafe {
-        let mut h = libc::CMSG_FIRSTHDR(&m);
-        while !h.is_null() {
-            if (*h).cmsg_level == libc::SOL_SOCKET && (*h).cmsg_type == libc::SCM_RIGHTS {
-                let d = libc::CMSG_DATA(h).cast::<RawFd>();
-                for i in
-                    0..((*h).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / size_of::<RawFd>()
-                {
-                    let f = OwnedFd::from_raw_fd(d.add(i).read_unaligned());
-                    if let Some(s) = fds.get_mut(k) {
-                        *s = Some(f);
-                    }
-                    k += 1;
-                }
-            }
-            h = libc::CMSG_NXTHDR(&m, h);
-        }
-    }
-    if n == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    if m.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
-        return Err(bad("truncated message"));
-    }
-    let h: Hdr = read(&b[..n])?;
-    if h.magic != MAGIC || h.ver != VERSION {
+/// One message into `b`, its handles into `h`; returns the checked header and where the payload starts in `b`.
+fn recv(
+    c: &wire::Conn,
+    b: &mut [u8],
+    h: &mut [Option<Handle>; 5],
+    w: Wait,
+) -> io::Result<(Hdr, usize)> {
+    let (r, k) = c.recv(b, h, w)?;
+    let n = r.len();
+    let m: Hdr = read(&b[r.clone()])?;
+    if m.magic != MAGIC || m.ver != VERSION {
         return Err(bad("not x5desk OBS protocol version 1"));
     }
-    if h.len as usize != n - HDR || h.fds as usize != k {
+    // the transport may pad the payload (Mach: to 4 bytes)
+    if m.len as usize > n - HDR || n - HDR >= m.len as usize + wire::PAD || m.fds as usize != k {
         return Err(bad("message length or fd count mismatch"));
     }
-    Ok(h)
+    Ok((m, r.start + HDR))
 }
 
-fn sock(flags: i32) -> io::Result<OwnedFd> {
-    let fd = cvt(unsafe {
-        libc::socket(
-            libc::AF_UNIX,
-            libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | flags,
-            0,
-        )
-    } as isize)?;
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+/// A `u64` buffer as bytes: 8-aligned, as the Mach structs received into it need.
+fn as_bytes(b: &mut [u64]) -> &mut [u8] {
+    unsafe { slice::from_raw_parts_mut(b.as_mut_ptr().cast::<u8>(), b.len() * 8) }
 }
 
-fn addr(p: &Path) -> io::Result<libc::sockaddr_un> {
-    let mut a: libc::sockaddr_un = unsafe { mem::zeroed() };
-    a.sun_family = libc::AF_UNIX as _;
-    let b = p.as_os_str().as_bytes();
-    if b.len() >= a.sun_path.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "socket path too long",
-        ));
-    }
-    a.sun_path.iter_mut().zip(b).for_each(|(d, s)| *d = *s as _);
-    Ok(a)
-}
-
-/// Never waits: a server whose listen backlog is full gives `WouldBlock`.
-fn connect(p: &Path) -> io::Result<OwnedFd> {
-    let (a, s) = (addr(p)?, sock(libc::SOCK_NONBLOCK)?);
-    let n = size_of_val(&a) as u32;
-    cvt(
-        unsafe { libc::connect(s.as_raw_fd(), (&a as *const libc::sockaddr_un).cast(), n) }
-            as isize,
-    )?;
-    Ok(s)
-}
-
-/// `$XDG_RUNTIME_DIR/x5desk/obs.sock`
-pub fn path() -> io::Result<PathBuf> {
-    let d = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty());
-    let d =
-        d.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is not set"))?;
-    Ok(Path::new(&d).join("x5desk/obs.sock"))
-}
-
-/// A broken connection, unlike a full socket or a transient limit such as `ETOOMANYREFS` (this
-/// user's fds in flight on all Unix sockets exceed `RLIMIT_NOFILE`).
+/// A broken connection, unlike a full socket or queue or a transient limit such as `ETOOMANYREFS` (this
+/// user's fds in flight on all Unix sockets exceed `RLIMIT_NOFILE`) or a Mach kernel shortage.
 fn gone(e: &io::Error) -> bool {
     use io::ErrorKind::*;
     matches!(e.kind(), BrokenPipe | ConnectionReset | NotConnected)
 }
 
 struct Cl {
-    fd: OwnedFd,
+    conn: wire::Conn,
     src: u32,
     /// Buffers of `src` it holds: `held[..n]`.
     held: [u32; HOLD],
@@ -311,8 +233,7 @@ struct Src {
 
 /// The app side. Driven by the caller: [`Server::poll`] accepts clients and reads their messages.
 pub struct Server {
-    l: OwnedFd,
-    path: PathBuf,
+    l: wire::Listener,
     cl: Vec<Cl>,
     src: Vec<Src>,
     /// a client came, left, or changed its source or formats since the last poll
@@ -320,29 +241,11 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listens at `p`, replacing a stale socket; fails with `AddrInUse` if another server answers.
+    /// Listens at `p` (Linux: a socket path, replacing a stale socket; macOS: a Mach service name); fails with
+    /// `AddrInUse` if another server holds it.
     pub fn bind(p: &Path) -> io::Result<Self> {
-        if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-            DirBuilder::new().recursive(true).mode(0o700).create(d)?;
-        }
-        match connect(p) {
-            Err(e) if e.kind() != io::ErrorKind::WouldBlock => {}
-            _ => return Err(io::ErrorKind::AddrInUse.into()),
-        }
-        match std::fs::remove_file(p) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        let (a, l) = (addr(p)?, sock(libc::SOCK_NONBLOCK)?);
-        let n = size_of_val(&a) as u32;
-        cvt(
-            unsafe { libc::bind(l.as_raw_fd(), (&a as *const libc::sockaddr_un).cast(), n) }
-                as isize,
-        )?;
-        cvt(unsafe { libc::listen(l.as_raw_fd(), 16) } as isize)?;
         Ok(Self {
-            l,
-            path: p.into(),
+            l: wire::Listener::bind(p)?,
             cl: vec![],
             src: vec![],
             changed: false,
@@ -352,15 +255,9 @@ impl Server {
     /// Accepts clients and answers their messages; never blocks. True when a client came, left, or
     /// changed its source or formats since the last call: check [`Server::modifiers`] then.
     pub fn poll(&mut self) -> bool {
-        let fl = libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
-        while let Ok(fd) =
-            cvt(
-                unsafe { libc::accept4(self.l.as_raw_fd(), ptr::null_mut(), ptr::null_mut(), fl) }
-                    as isize,
-            )
-        {
+        while let Some(conn) = self.l.accept() {
             self.cl.push(Cl {
-                fd: unsafe { OwnedFd::from_raw_fd(fd as RawFd) },
+                conn,
                 src: 0,
                 held: [0; HOLD],
                 n: 0,
@@ -368,15 +265,18 @@ impl Server {
             });
             self.changed = true;
         }
-        let (mut b, mut fds) = ([0u8; MAX_HELLO], Default::default());
+        let (mut b, mut fds) = (
+            [0u64; (MAX_HELLO + wire::OVER).div_ceil(8)],
+            Default::default(),
+        );
+        let b = as_bytes(&mut b);
         let mut i = 0;
         while i < self.cl.len() {
             let ok = loop {
                 let c = &mut self.cl[i];
-                let fd = c.fd.as_raw_fd();
-                match recv(fd, &mut b, &mut fds, libc::MSG_DONTWAIT) {
-                    Ok(h) if h.kind == HELLO => {
-                        let (mut p, mut m) = (&b[HDR..HDR + h.len as usize], vec![]);
+                match recv(&c.conn, b, &mut fds, Wait::Now) {
+                    Ok((h, o)) if h.kind == HELLO => {
+                        let (mut p, mut m) = (&b[o..o + h.len as usize], vec![]);
                         while let Ok([f, n]) = read::<[u32; 2]>(p) {
                             let Some(v) = p.get(8..8 + 8 * n as usize) else {
                                 break;
@@ -395,19 +295,18 @@ impl Server {
                         c.mods = m;
                         self.changed = true;
                         let f = self.src.iter().find(|s| s.id == h.src).and_then(|s| s.fmt);
-                        let r = send(fd, HELLO, 0, &self.list(), &[], &[], libc::MSG_DONTWAIT);
+                        let (l, c) = (self.list(), &self.cl[i].conn);
+                        let r = send(c, HELLO, 0, &l, &[], &[]);
                         if r.and_then(|_| {
-                            f.map_or(Ok(()), |f| {
-                                send(fd, FORMAT, h.src, bytes(&f), &[], &[], libc::MSG_DONTWAIT)
-                            })
+                            f.map_or(Ok(()), |f| send(c, FORMAT, h.src, bytes(&f), &[], &[]))
                         })
                         .is_err_and(|e| gone(&e))
                         {
                             break false;
                         }
                     }
-                    Ok(h) if h.kind == DONE => {
-                        let Ok(buf) = read::<u32>(&b[HDR..HDR + h.len as usize]) else {
+                    Ok((h, o)) if h.kind == DONE => {
+                        let Ok(buf) = read::<u32>(&b[o..o + h.len as usize]) else {
                             break false;
                         };
                         // a done for a source it switched away from no longer counts
@@ -418,7 +317,7 @@ impl Server {
                             c.held[k] = c.held[c.n];
                         }
                     }
-                    Ok(h) if h.kind == BYE => break false,
+                    Ok((h, _)) if h.kind == BYE => break false,
                     Ok(_) => {}
                     Err(e) => break e.kind() == io::ErrorKind::WouldBlock,
                 }
@@ -452,7 +351,7 @@ impl Server {
         src: u32,
         p: &[u8],
         tail: &[u8],
-        fds: &[RawFd],
+        h: &[Ref<'_>],
         buf: Option<u32>,
     ) -> usize {
         let mut n = 0;
@@ -460,15 +359,7 @@ impl Server {
             if src != 0 && c.src != src || buf.is_some() && c.n == HOLD {
                 return true;
             }
-            match send(
-                c.fd.as_raw_fd(),
-                kind,
-                src,
-                p,
-                tail,
-                fds,
-                libc::MSG_DONTWAIT,
-            ) {
+            match send(&c.conn, kind, src, p, tail, h) {
                 Ok(()) => {
                     if let Some(b) = buf {
                         c.held[c.n] = b;
@@ -557,29 +448,25 @@ impl Server {
             .any(|c| c.src == id && c.held[..c.n].contains(&buf))
     }
 
-    /// Sends a frame of source `id` with its plane DMA-BUFs (at most 4) and the sync_file that
-    /// signals when they are written; returns how many clients got it. Those hold `f.buf` until
+    /// Sends a frame of source `id` with its planes (at most 4; Linux: DMA-BUFs, macOS: IOSurface ports) and the
+    /// sync_file that signals when they are written; returns how many clients got it. Those hold `f.buf` until
     /// done.
     pub fn frame(
         &mut self,
         id: u32,
         f: &Frame,
-        planes: &[BorrowedFd],
-        sync: Option<BorrowedFd>,
+        planes: &[Ref<'_>],
+        sync: Option<Ref<'_>>,
     ) -> usize {
         assert!(planes.len() <= 4, "{} planes", planes.len());
         let (n, s) = (planes.len(), sync.is_some() as usize);
-        let mut fds = [-1; 5];
-        fds.iter_mut()
-            .zip(&planes[..n])
-            .for_each(|(d, p)| *d = p.as_raw_fd());
-        fds[n] = sync.map_or(-1, |s| s.as_raw_fd());
+        let h: Vec<Ref<'_>> = planes.iter().copied().chain(sync).collect();
         let f = Frame {
             planes: n as u32,
             sync: s as u32,
             ..*f
         };
-        self.cast(FRAME, id, bytes(&f), &[], &fds[..n + s], Some(f.buf))
+        self.cast(FRAME, id, bytes(&f), &[], &h, Some(f.buf))
     }
 
     /// Sends interleaved PCM of source `id`, split to fit [`MAX`]; returns how many clients got
@@ -607,9 +494,9 @@ impl Server {
 }
 
 impl Drop for Server {
+    /// Bye to all; then the listener removes the socket file (Linux) or the service (macOS).
     fn drop(&mut self) {
         self.cast(BYE, 0, &[], &[], &[], None);
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -622,8 +509,8 @@ pub enum Msg<'a> {
     Frame {
         src: u32,
         f: Frame,
-        planes: [Option<OwnedFd>; 4],
-        sync: Option<OwnedFd>,
+        planes: [Option<Handle>; 4],
+        sync: Option<Handle>,
     },
     Audio {
         src: u32,
@@ -638,18 +525,18 @@ pub enum Msg<'a> {
 
 /// The plugin side: `recv` waits, sending never does.
 pub struct Client {
-    fd: OwnedFd,
+    conn: wire::Conn,
     /// the hello payload: the formats it imports
     fmts: Vec<u8>,
-    /// u64 so that the PCM after the 32 bytes of headers is f32-aligned.
+    /// u64 so that the PCM after the headers is f32-aligned, and the Mach structs in it are aligned.
     b: Box<[u64]>,
-    fds: [Option<OwnedFd>; 5],
+    h: [Option<Handle>; 5],
 }
 
 impl Client {
     /// Connects for source `src`, importing the (fourcc, modifiers) in `fmts` besides LINEAR
     /// (e.g. what `gs_query_dmabuf_modifiers_for_format` lists). `WouldBlock` if the server
-    /// doesn't accept connections (a full listen backlog).
+    /// doesn't accept connections (a full listen backlog or service queue).
     pub fn connect(p: &Path, src: u32, fmts: &[(u32, &[u64])]) -> io::Result<Self> {
         let mut f = vec![];
         for (fourcc, m) in fmts {
@@ -663,13 +550,11 @@ impl Client {
                 "formats exceed MAX_HELLO",
             ));
         }
-        let fd = connect(p)?;
-        cvt(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, 0) } as isize)?;
         let c = Self {
-            fd,
+            conn: wire::Conn::connect(p)?,
             fmts: f,
-            b: vec![0; MAX / 8].into(),
-            fds: Default::default(),
+            b: vec![0; (MAX + wire::OVER).div_ceil(8)].into(),
+            h: Default::default(),
         };
         c.select(src)?;
         Ok(c)
@@ -680,55 +565,22 @@ impl Client {
     /// Never blocks: `WouldBlock` while the server reads nothing (a stalled app); send it again
     /// later.
     pub fn select(&self, src: u32) -> io::Result<()> {
-        send(
-            self.fd.as_raw_fd(),
-            HELLO,
-            src,
-            &self.fmts,
-            &[],
-            &[],
-            libc::MSG_DONTWAIT,
-        )
+        send(&self.conn, HELLO, src, &self.fmts, &[], &[])
     }
 
     /// Hands buffer `buf` of source `src` back. Every frame received needs this, or after
     /// [`HOLD`] of them no more arrive. Never blocks: `WouldBlock` as for [`Client::select`],
     /// and the buffer counts as held until a later call gets through.
     pub fn done(&self, src: u32, buf: u32) -> io::Result<()> {
-        send(
-            self.fd.as_raw_fd(),
-            DONE,
-            src,
-            &buf.to_ne_bytes(),
-            &[],
-            &[],
-            libc::MSG_DONTWAIT,
-        )
+        send(&self.conn, DONE, src, &buf.to_ne_bytes(), &[], &[])
     }
 
     /// The next message: `TimedOut` after `timeout`, `UnexpectedEof` once the server is gone.
     pub fn recv(&mut self, timeout: Option<Duration>) -> io::Result<Msg<'_>> {
-        let fd = self.fd.as_raw_fd();
-        if let Some(t) = timeout {
-            let mut p = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            if cvt(unsafe {
-                let ms = t.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128);
-                libc::poll(&mut p, 1, ms as i32)
-            } as isize)?
-                == 0
-            {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-        }
-        let b = unsafe {
-            slice::from_raw_parts_mut(self.b.as_mut_ptr().cast::<u8>(), self.b.len() * 8)
-        };
-        let h = recv(fd, b, &mut self.fds, 0)?;
-        let p = &b[HDR..HDR + h.len as usize];
+        let w = timeout.map_or(Wait::Ever, Wait::For);
+        let b = as_bytes(&mut self.b);
+        let (h, o) = recv(&self.conn, b, &mut self.h, w)?;
+        let p = &b[o..o + h.len as usize];
         Ok(match h.kind {
             HELLO => {
                 let (mut v, mut p) = (vec![], p);
@@ -749,16 +601,12 @@ impl Client {
                 if n > 4 || n + (f.sync != 0) as usize != h.fds as usize {
                     return Err(bad("frame fd count mismatch"));
                 }
-                let mut planes: [Option<OwnedFd>; 4] = Default::default();
+                let mut planes: [Option<Handle>; 4] = Default::default();
                 planes
                     .iter_mut()
-                    .zip(&mut self.fds[..n])
+                    .zip(&mut self.h[..n])
                     .for_each(|(d, s)| *d = s.take());
-                let sync = if f.sync != 0 {
-                    self.fds[n].take()
-                } else {
-                    None
-                };
+                let sync = if f.sync != 0 { self.h[n].take() } else { None };
                 Msg::Frame {
                     src: h.src,
                     f,
@@ -769,6 +617,7 @@ impl Client {
             AUDIO => {
                 let a: Pcm = read(p)?;
                 let s = &p[size_of::<Pcm>()..];
+                debug_assert!((s.as_ptr() as usize).is_multiple_of(4));
                 let pcm = unsafe { slice::from_raw_parts(s.as_ptr().cast::<f32>(), s.len() / 4) };
                 Msg::Audio {
                     src: h.src,
@@ -786,14 +635,6 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = send(
-            self.fd.as_raw_fd(),
-            BYE,
-            0,
-            &[],
-            &[],
-            &[],
-            libc::MSG_DONTWAIT,
-        );
+        let _ = send(&self.conn, BYE, 0, &[], &[], &[]);
     }
 }

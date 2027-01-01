@@ -50,9 +50,9 @@ impl Item {
     }
 }
 
-/// The file name of `u`: a camera's URI (`/DCIM/Camera01/x.insv`) or a local file's path. On Windows a path
-/// that starts with a drive or `\\\\` has `\\`s too; a camera's URI never is split there, so a `\\` in its names
-/// stays in them for [`safe`] to refuse.
+/// The file name of `u`: a camera's URI (`/DCIM/Camera01/x.insv`) or a local file's path. On Windows a path that
+/// starts with a drive or `\\` has `\`s too; a camera's URI never is split there, so a `\` in its names stays in them
+/// for [`safe`] to refuse.
 pub fn name(u: &str) -> &str {
     let local = cfg!(windows) && (u.as_bytes().get(1) == Some(&b':') || u.starts_with(r"\\"));
     u.rsplit(|c| c == '/' || (local && c == '\\'))
@@ -483,12 +483,18 @@ mod tests {
     fn names() {
         assert_eq!(name("/DCIM/Camera01/VID_1.insv"), "VID_1.insv");
         assert_eq!(name("VID_1.insv"), "VID_1.insv");
+        // a local file's absolute path: its separators, and on Windows `\` is one
         let local = std::env::temp_dir().join("dl").join("VID_1.insv");
         assert_eq!(name(&local.display().to_string()), "VID_1.insv");
         assert_eq!(
             name(r"C:\dl\VID_1.insv"),
-            if cfg!(windows) { "VID_1.insv" } else { r"C:\dl\VID_1.insv" }
+            if cfg!(windows) {
+                "VID_1.insv"
+            } else {
+                r"C:\dl\VID_1.insv"
+            }
         );
+        // a camera's URI is never split at a `\`: `safe` refuses what is left
         assert_eq!(name(r"/DCIM/Camera01/..\..\x.bat"), r"..\..\x.bat");
     }
 

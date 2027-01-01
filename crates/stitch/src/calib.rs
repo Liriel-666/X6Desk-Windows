@@ -35,13 +35,15 @@ pub struct Calib {
     pub lens_type: u32,
     /// Per-lens square side of the calibration frame (X5: 5376).
     pub side: f64,
-    /// Field of view in degrees (lens type 113 = X5: 200).
+    /// Lens mask field of view in degrees. X6 starts with the X5 mask before any guard correction.
     pub fov: f64,
     pub lens: [Lens; 2],
 }
 
 /// Bare-air lens IDs understood by this parser. X6 ID 193 is a V6-only profile.
 const X5_TYPE: u32 = 113;
+/// X6 v6 calibration, observed with and without premium guards.
+/// The 200° mask is borrowed from the X5, not measured on the X6.
 const X6_TYPE: u32 = 193;
 const X5_FOV: f64 = 200.0;
 const X6_FOV: f64 = 200.0;
@@ -320,6 +322,22 @@ mod tests {
         for (s, v) in [(V1, 1), (V3, 3), (V6, 6)] {
             assert_eq!(Calib::parse(s).unwrap().version, v);
         }
+    }
+
+    /// Only the v6 layout has been observed on the X6.
+    #[test]
+    fn lens_types() {
+        let x6 = V6.replace("_10752_5376_113_", "_15488_7744_193_");
+        let c = Calib::parse(&x6).unwrap();
+        assert_eq!(c.lens_type, 193);
+        assert_eq!((c.version, c.side, c.fov), (6, 7744.0, 200.0));
+        let e = Calib::parse(&V6.replace("_10752_5376_113_", "_10752_5376_999_")).unwrap_err();
+        assert!(e.contains("lens type 999"), "{e}");
+        let v3 = V3.replace("_10752_5376_113_", "_15488_7744_193_");
+        assert!(Calib::parse(&v3).unwrap_err().contains("v3"));
+        // v1 keeps the type in its last token: lens_ver << 8 | lens_type
+        let v1 = V1.replace("_1137", &format!("_{}", (4 << 8) | 193));
+        assert!(Calib::parse(&v1).unwrap_err().contains("v1"));
     }
 
     #[test]

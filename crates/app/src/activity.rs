@@ -3,7 +3,9 @@
 //! Downloads, Exports, Agents) and grouped running, waiting, finished today and earlier, with their counts; Clear
 //! finished. A row per job: its kind's icon and tag, its name, what it is and where it goes, two status lines, the bar
 //! while there is progress, its actions. At the side where files go, the download folder's disk, the camera's
-//! downloads and the agents.
+//! downloads and the agents. While this window has a hosting of agents (unix), the Agents filter shows its header
+//! above the list ([`head`]: who hosts, Pause, Stop agents' jobs, the recent calls); All shows only that agents are
+//! paused, while they are.
 
 use crate::{camera::Cam, capture, export::Exp, l10n::t, theme::*, viewer};
 use egui::{Align, FontId, Layout, Sense, Ui, pos2, vec2};
@@ -12,11 +14,12 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod head;
 mod host;
 #[cfg(test)]
 mod tests;
 
-pub use host::Agents;
+pub use host::{Agents, Own};
 
 /// A job's kind: what the filter shows, its tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,8 +162,11 @@ pub struct Activity {
     /// the kind shown; none: all
     pub show: Option<Kind>,
     pub agents: Agents,
-    /// why the last action failed
-    err: Option<String>,
+    /// the Agents header as the window filled it in this pass (none: it has no hosting); what was pressed on it
+    pub head: Option<head::Head>,
+    pub hit: Option<head::Act>,
+    /// why the last action failed (the window's Show log's too)
+    pub err: Option<String>,
     /// the download folder's disk: when looked up, for which folder, its space
     disk: Option<(Instant, PathBuf, Option<media::part::Space>)>,
 }
@@ -170,6 +176,8 @@ impl Activity {
         Activity {
             show,
             agents,
+            head: None,
+            hit: None,
             err: None,
             disk: None,
         }
@@ -219,7 +227,9 @@ impl Activity {
                         let w = capture::pills_w(ui, &SHOW, 13.0);
                         let (r, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
                         let cur = Some(self.show.map_or(0, |k| 1 + k as usize));
-                        if let Some(i) = capture::pills(ui, r, "activity show", &SHOW, cur, false, &[], 13.0) {
+                        if let Some(i) =
+                            capture::pills(ui, r, "activity show", &SHOW, cur, false, &[], &[], 13.0)
+                        {
                             self.show = i.checked_sub(1).map(|i| KINDS[i])
                         }
                     });
@@ -273,7 +283,21 @@ impl Activity {
                             top: 18,
                             bottom: 24,
                         })
-                        .show(ui, |ui| hit = self.list(ui, &gs))
+                        .show(ui, |ui| {
+                            // the Agents header above the agents' jobs; under All only that agents are paused
+                            if let Some(h) = &mut self.head {
+                                let a = match self.show {
+                                    Some(Kind::Agent) => Some(h.ui(ui)),
+                                    None if h.paused => Some(h.paused_ui(ui)),
+                                    _ => None,
+                                };
+                                if let Some(a) = a {
+                                    self.hit = self.hit.or(a);
+                                    ui.add_space(18.0);
+                                }
+                            }
+                            hit = self.list(ui, &gs)
+                        })
                 })
         });
         let (k, i, a) = hit?;
@@ -428,8 +452,8 @@ impl Activity {
         caps(ui, "Agents");
         viewer::text(
             ui,
-            "Jobs an agent started through x5desk mcp. They run in that server, apart from this window, and write \
-             only into the agent folder. Cancel on one here stops it there.",
+            "Jobs an agent started through x5desk mcp: through this window while it is open, else in an agent's own \
+             x5desk mcp. They write only into the agent folder. Cancel on one here stops it there.",
             12.0,
             SECOND,
         );

@@ -9,8 +9,12 @@
 use crate::l10n::t;
 use eframe::egui::{
     self, Color32, FontFamily, FontId, Pos2, Stroke, TextStyle, Vec2,
+    class::HasClasses,
     epaint::text::{FontData, FontDefinitions, FontTweak, VariationCoords},
-    pos2, vec2,
+    pos2,
+    theme::{DefaultStyle, StyleProvider},
+    vec2,
+    widget_style::{ButtonStyle, StyleArgs},
 };
 use std::sync::{Arc, LazyLock};
 
@@ -33,6 +37,8 @@ pub const OFF: Color32 = rgb(0x5A616B);
 pub const AMBER: Color32 = rgb(0xF5A524);
 /// on amber
 pub const INK: Color32 = rgb(0x1B1300);
+/// under selected text: amber dimmed until [`TEXT`] reads on it, 3:1 from every surface a field or label is on
+pub const SELECTED: Color32 = rgb(0x8A6324);
 /// danger's text
 pub const DANGER: Color32 = rgb(0xFF8A80);
 /// connected; the audio's waveform
@@ -65,8 +71,23 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("mono-medium".into()))
 }
 
+/// egui's buttons, but the picked one of a set on [`LINE`]: egui fills it as it does selected text ([`SELECTED`]).
+struct Buttons;
+
+impl StyleProvider<ButtonStyle> for Buttons {
+    fn style(&mut self, a: &StyleArgs<'_>) -> ButtonStyle {
+        let mut s: ButtonStyle = DefaultStyle.style(a);
+        let fill = &mut s.atom_layout.frame.fill;
+        if a.classes.has_class(&egui::Button::CLASS_SELECTED) && *fill == SELECTED {
+            *fill = LINE
+        }
+        s
+    }
+}
+
 /// The look, app-wide: fonts, type sizes, colours, radii, spacing.
 pub fn apply(ctx: &egui::Context) {
+    ctx.replace_widget_theme::<ButtonStyle>(Buttons);
     let mut f = FontDefinitions::default();
     // egui's own fonts stay behind ours: symbols and emoji (★ ✔ ⚠), scripts Inter lacks
     let [text, mono] =
@@ -125,7 +146,7 @@ pub fn apply(ctx: &egui::Context) {
         v.hyperlink_color = TEXT;
         v.warn_fg_color = DANGER;
         v.error_fg_color = DANGER;
-        v.selection.bg_fill = LINE;
+        v.selection.bg_fill = SELECTED;
         v.selection.stroke = Stroke::new(1.0, TEXT);
         v.text_cursor.stroke.color = TEXT;
         // sheets: the only shadows
@@ -371,6 +392,51 @@ pub fn caps(ui: &mut egui::Ui, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Selected text reads on its own colour (WCAG's 4.5:1), which shows on every surface under it (3:1); the picked
+    /// button of a set keeps its own, and one not picked its fill.
+    #[test]
+    fn selected() {
+        let lum = |c: Color32| {
+            let f = |x: u8| {
+                let x = x as f32 / 255.0;
+                match x <= 0.04045 {
+                    true => x / 12.92,
+                    false => ((x + 0.055) / 1.055).powf(2.4),
+                }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        };
+        let contrast = |a, b| {
+            let (a, b) = (lum(a), lum(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let c = contrast(TEXT, SELECTED);
+        assert!(c >= 4.5, "text on it {c}");
+        for x in [GROUND, PANEL, SURFACE, RAISED] {
+            let c = contrast(SELECTED, x);
+            assert!(c >= 3.0, "{x:?}: {c}");
+        }
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        // the fills drawn behind a set of two, the first picked, in the second pass (the first has no state of them)
+        let mut fills = vec![];
+        for _ in 0..2 {
+            let mut o = ctx.run_ui(Default::default(), |ui| {
+                _ = ui.selectable_label(true, "a");
+                _ = ui.button("b");
+            });
+            o.textures_delta.clear();
+            fills = (o.shapes.iter())
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert_eq!(fills, [LINE, RAISED]);
+        assert_eq!(ctx.global_style().visuals.selection.bg_fill, SELECTED);
+    }
 
     /// Path data as the icons write it: numbers run together, relative commands, arcs, closed shapes.
     #[test]

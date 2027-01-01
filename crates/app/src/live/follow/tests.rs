@@ -3,6 +3,7 @@ use crate::{
     live::{Hook, Live, Pick, live_line},
     webcam::{Input, Webcam},
 };
+use child::Only;
 use std::{path::PathBuf, sync::mpsc};
 use track::State::*;
 
@@ -275,7 +276,7 @@ impl Source for Fake {
         None
     }
 
-    fn audio(&mut self, _: &mut dyn FnMut(u64, &[u8])) {}
+    fn audio(&mut self, _: &mut dyn FnMut(Option<u64>, &[u8])) {}
 
     fn aim(&mut self) -> Option<(&mut stitch::View, u64, [u32; 2])> {
         (!self.gone).then_some((&mut self.view, self.n, [256, 128]))
@@ -511,8 +512,13 @@ fn pick() {
         assert!(jump < 120.0, "{jump:.0}°/s while sure");
     }
     // the view: the subject's direction smoothed over the window (3 σ, 23 steps), within the cone of the window's
-    // samples around where it is now (and a little more for the samples the poll missed)
-    let (k, d, ..) = *seen.last().unwrap();
+    // samples around where it is now (and a little more for the samples the poll missed). The window ends at the last
+    // sample with weight: missing and lost ones weigh nothing and repeat the last box, so the view holds where the
+    // smoothing had it, which a gap of over 3 σ before the loss (the models held elsewhere) leaves behind that box
+    let d = seen.last().unwrap().1;
+    let k = (seen.iter().rev())
+        .find(|s| sure(s.2) || s.2 == Found)
+        .map_or(seen.last().unwrap().0, |s| s.0);
     let cone = (seen.iter())
         .filter(|s| s.0 + 23 > k)
         .map(|s| a(s.1, d))
@@ -586,7 +592,12 @@ struct Ff(std::process::Child);
 impl Drop for Ff {
     fn drop(&mut self) {
         // SAFETY: a signal to our own child, not reaped yet
-        unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) };
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(self.0.id() as i32, libc::SIGTERM)
+        };
+        #[cfg(not(unix))]
+        let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
@@ -598,6 +609,7 @@ fn measure(name: &str, g: &Arc<Gpu>, s: Src, mut cap: Option<crate::capture::Cap
     // killed and reaped when dropped, also when the test fails: it would hold the GPU lock's descriptor on (a listener
     // left by a failed run held it for an hour); 5 minutes at most anyway
     let _ff = Ff(std::process::Command::new("timeout")
+        .stdio_only()
         .args([
             "300",
             "ffmpeg",

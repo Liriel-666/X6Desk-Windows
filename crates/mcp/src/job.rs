@@ -58,6 +58,15 @@ pub fn host_id() -> String {
     )
 }
 
+/// Handle `h`'s host id and number (none: 0), which order one host's jobs as made whatever the order of their records
+/// (a host moves a render that ended last; a time kept has only ms).
+pub fn seq(h: &str) -> (&str, u64) {
+    match h.rsplit_once('-') {
+        Some((host, n)) => (host, n.parse().unwrap_or(0)),
+        None => (h, 0),
+    }
+}
+
 /// One file of a job: the queue's URI and where it goes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct File {
@@ -520,6 +529,9 @@ mod tests {
         let h1 = j.add(vec!["k".into()], vec![]);
         assert_eq!(h1, "1x3k.9fz2-1");
         assert_eq!(j.add(vec![], vec![]), "1x3k.9fz2-2");
+        assert_eq!(seq("1x3k.9fz2-12"), ("1x3k.9fz2", 12));
+        assert!(seq("1x3k.9fz2-2") < seq("1x3k.9fz2-12"));
+        assert_eq!((seq("old"), seq("old-x")), (("old", 0), ("old", 0)));
         assert_eq!(j.find("1x3k.9fz2-1").unwrap().h, h1);
         assert_eq!(j.find(" 1x3k.9fz2-1 ").unwrap().h, h1);
         assert_eq!(j.which("1x3k.9fz2-2"), Ok(Which::Dl(1)));

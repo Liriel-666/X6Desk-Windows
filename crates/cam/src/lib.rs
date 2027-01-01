@@ -20,14 +20,48 @@ pub mod dl;
 pub mod sim;
 pub mod work;
 
-/// CLOCK_MONOTONIC in ns, the clock the live preview's pictures, the camera clock's offset and the live outputs
-/// (PipeWire, OBS) go by.
+/// The clock the live preview's pictures, the camera clock's offset and the live outputs (PipeWire, OBS) go by, in ns:
+/// CLOCK_MONOTONIC on Linux (V4L2's and ALSA's timestamps, OBS's `os_gettime_ns`), CLOCK_UPTIME_RAW on macOS (OBS's
+/// `os_gettime_ns`, std's `Instant`); it stops in system sleep there.
 #[cfg(unix)]
 pub fn mono() -> u64 {
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_os = "macos"))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
     // SAFETY: clock_gettime only writes the timespec it is given
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    unsafe { libc::clock_gettime(CLOCK, &mut t) };
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+#[cfg(all(test, unix))]
+mod mono_clock {
+    /// The reference clock read independently of `mono`: OBS's `os_gettime_ns` on macOS (CLOCK_UPTIME_RAW through
+    /// `clock_gettime_nsec_np`, hand-declared: libc has only the constant), CLOCK_MONOTONIC on Linux.
+    fn reference() -> u64 {
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
+            }
+            unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+            t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+        }
+    }
+
+    #[test]
+    fn mono_clock() {
+        for _ in 0..1000 {
+            let (a, m, b) = (reference(), super::mono(), reference());
+            assert!(a <= m && m <= b, "{a} <= {m} <= {b}");
+        }
+    }
 }
 
 /// A monotonic clock in ns (no CLOCK_MONOTONIC here): from a day before the first call, so a time taken before it

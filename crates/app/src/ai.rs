@@ -509,6 +509,12 @@ impl Track {
         lock(&self.st).clone()
     }
 
+    /// Test: in state `s`, as its run's thread leaves it ([`Track::new`] alone starts none).
+    #[cfg(test)]
+    pub(crate) fn ended(&self, s: St) {
+        *lock(&self.st) = s
+    }
+
     /// The sample of frame `k`, if tracked (so far).
     pub fn at(&self, k: usize) -> Option<Sample> {
         lock(&self.smp).get(k.checked_sub(self.k0)?).copied()

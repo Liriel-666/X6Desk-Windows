@@ -8,12 +8,33 @@ license.workspace = true
 name = "x5desk"
 path = "src/main.rs"
 
+# the Syphon servers end to end (macOS): its own main, which pumps the main run loop the Syphon directory hears on
+[[test]]
+name = "syphon"
+harness = false
+
+# the window hosting agents end to end (unix): its own main, which runs the cases one after another and skips them
+# where no display exists
+[[test]]
+name = "window"
+harness = false
+
 # macOS: x5desk.app and a disk image with it in target/release, `cargo packager --release` (cargo-packager 0.11:
-# `cargo install cargo-packager --locked`; ARCHITECTURE.md, macOS). `macos.signing-identity` is the maintainer's Apple
-# Development certificate, which runs on Macs of that team and keeps macOS's privacy grants across rebuilds (an ad hoc
-# signature, "-", changes with every build); someone else puts their own there, or "-". A Developer ID Application
-# identity plus Apple credentials in the environment (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID, or APPLE_API_KEY,
-# APPLE_API_ISSUER, APPLE_API_KEY_PATH) sign it for anyone and notarize it.
+# `cargo install cargo-packager --locked`; ARCHITECTURE.md, macOS). `macos.signing-identity` is the maintainer's
+# Developer ID Application certificate, which keeps macOS's privacy grants across rebuilds (an ad hoc signature, "-",
+# changes with every build). It signs the embedded Syphon.framework first, then the app, both with a timestamp, the
+# app with the hardened runtime (cargo-packager 0.11.8 gives the framework none): its library validation loads only a
+# framework of the app's team. Someone else puts their own there, one with a Team ID (Apple Development or Developer ID
+# Application): with an ad hoc one, "-", the bundle packages, but the app refuses the ad hoc framework and the Syphon
+# card shows the load error. The OBS plugin x5desk-obs.plugin (packaging/macos/obs-plugin.sh, which signs it with the
+# same identity) goes into Contents/Resources, where "Install in OBS" copies it from: cargo-packager 0.11.8 fills no
+# Contents/PlugIns, and it signs every Mach-O it finds in the bundle again, so the plugin ends up signed as a whole
+# bundle with the app's identity, hardened runtime and timestamp (and the app's entitlements, should it get any): that
+# signature, not the script's, ships (`codesign -dvvv` and `codesign --verify --strict` on the plugin in the app).
+# APPLE_KEYCHAIN_PROFILE (a notarytool keychain profile), or APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID, or APPLE_API_KEY,
+# APPLE_API_ISSUER, APPLE_API_KEY_PATH, in the environment have cargo-packager notarise and staple the app before it
+# makes the dmg, which it signs but doesn't notarise (untried); the tried way is notarytool on the dmg after packaging,
+# then stapler on the dmg and the app (README.md, macOS).
 [package.metadata.packager]
 product-name = "x5desk"
 identifier = "io.github.anlumo.x5desk"
@@ -22,15 +43,22 @@ category = "Video"
 binaries = [{ path = "x5desk", main = true }]
 # rendered by icon/icon.swift: the catalog (Info.plist's CFBundleIconName), and an icns for what reads none
 icons = ["icon/AppIcon.icns"]
-resources = ["icon/Assets.car"]
-before-packaging-command = "cargo build --release --locked -p app"
+resources = [
+    "icon/Assets.car",
+    # the OBS plugin, from the before-packaging-command
+    { src = "../../target/obs-plugin/x5desk-obs.plugin", target = "x5desk-obs.plugin" },
+]
+# run in this directory: Syphon.framework (a second run of the script does nothing), the OBS plugin, then the binary
+before-packaging-command = "../../packaging/macos/syphon.sh && ../../packaging/macos/obs-plugin.sh && cargo build --release --locked -p app"
 formats = ["app", "dmg"]
 
 [package.metadata.packager.macos]
 # the face detector's Core ML package (crate track) targets macOS 15
 minimum-system-version = "15.0"
 info-plist-path = "macos/Info.plist"
-signing-identity = "Apple Development: Andreas Monitzer (SEVVD2J45G)"
+signing-identity = "Developer ID Application: Andreas Monitzer (G96388C3P5)"
+# the Syphon output's (crate live's `syphon` opens it from Contents/Frameworks), symlinks kept
+frameworks = ["../../target/syphon/Syphon.framework"]
 
 [dependencies]
 proto.workspace = true
@@ -39,6 +67,8 @@ proto.workspace = true
 cam = { workspace = true, features = ["sim"] }
 # `x5desk mcp`: the MCP server, dispatched first thing in `main`
 mcp.workspace = true
+# every child process starts with its stdio and what the window inherited only (the tests' too)
+child.workspace = true
 # `sim`: the simulated camera that replays a recorded live preview (the `replay=` hook, the capture tests)
 link = { workspace = true, features = ["sim"] }
 prost.workspace = true
@@ -57,8 +87,9 @@ effects = { path = "../effects" }
 bytemuck.workspace = true
 glam.workspace = true
 eframe.workspace = true
-# egui 0.37 keeps the symbol fonts (★ ☆ ✔ in the camera screen) behind this feature
-egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
+# egui 0.37 keeps the symbol fonts (★ ☆ ✔ in the camera screen) behind the first feature, the styles of single widgets
+# (theme.rs: a picked button's fill apart from selected text's) behind the second
+egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts", "experimental"] }
 wgpu.workspace = true
 rfd.workspace = true
 libc.workspace = true
@@ -74,15 +105,19 @@ serde_json = "1"
 log = "0.4"
 
 # macOS, already in the tree through wgpu, cubecl and eframe (winit has the versions before): the files Finder asks
-# the app to open (`finder.rs`), whether it runs from a bundle (main.rs `icon`); App Nap and the IOKit registry are
-# cam's
+# the app to open and its Quit, rerouted (`finder.rs`: the app menu's item; the window shown to ask), whether it runs
+# from a bundle (main.rs `icon`), the menu bar (`menu/mac.rs`: its items, the Edit responder, the registered defaults,
+# the test hook's key events); App Nap and the IOKit registry are cam's
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSBundle", "NSNotification", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSDictionary", "NSNotification", "NSObject", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSCell", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSUserInterfaceItemIdentification", "NSView", "NSWindow"] }
 
 [dev-dependencies]
 # Already in the tree through eframe: the UI test runs its event loop off the main thread.
 winit = { version = "0.30", default-features = false }
 # `synth`: the synthetic X5 recording the MCP server's GPU tools render in the process tests (`tests/mcp.rs`)
 export = { workspace = true, features = ["synth"] }
+# its AAC tracks: alone for the editor's and the live outputs' sound, in the recording for the sheet's estimate, the
+# Library's details and `file_info`
+media = { workspace = true, features = ["synth"] }

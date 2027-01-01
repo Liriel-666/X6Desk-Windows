@@ -1174,10 +1174,16 @@ fn luts_match_ffmpeg() {
     for (name, c) in cases {
         let f = dir.join(format!("{name}.cube"));
         std::fs::write(&f, c.to_string()).unwrap();
+        // in a filter graph `\` and the `:` of a drive are escapes and separators
+        let at = f
+            .display()
+            .to_string()
+            .replace('\\', "/")
+            .replace(':', "\\:");
         let filt = if c.d3.is_some() {
-            format!("lut3d=file={}:interp=tetrahedral", f.display())
+            format!("lut3d=file='{at}':interp=tetrahedral")
         } else {
-            format!("lut1d=file={}:interp=linear", f.display())
+            format!("lut1d=file='{at}':interp=linear")
         };
         let o = Command::new("ffmpeg")
             .args(["-v", "error", "-i"])

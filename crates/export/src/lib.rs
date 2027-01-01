@@ -3,12 +3,13 @@
 //! (`stab` poses as the stitch pose) -> 360 equirect or a reframed flat view -> effects on the RGBA frame (an editor
 //! timeline's looks, adjustments and overlays through crate fx, then `Job::fx`) -> NV12 / P010 -> `video::Encoder` on
 //! its own thread -> MP4 (`media::mux`, `sv3d` / `st3d` for 360). Audio: spans played at 1× copy their source's AAC; an
-//! editor timeline that is more than a plain cut mixes its clips' audio, time-stretched to their speed (and
-//! wind-filtered, denoised), with the music and encodes it (`Edit`). Either way the audio ends with the last video
-//! frame. Frame grabs (`Enc::Jpeg`) take the same path into a JPEG (`jpeg`, GPano for 360), their noise reduced first
-//! if asked (`fx::Nlm`, right after the stitch). `Queue` runs jobs one after another on a background thread with
-//! progress and cancel. `source` reads what a recording holds without the GPU. `Job::pre` runs once before a job's
-//! frames and can hand them a hook of its own, run before `Job::fx`.
+//! editor timeline that is more than a plain cut, or whose clips have more than two channels (`copied`: 360° audio),
+//! mixes its clips' audio, time-stretched to their speed (and wind-filtered, denoised), with the music and encodes it
+//! in stereo (`Edit`). Either way the audio ends with the last video frame. Frame grabs (`Enc::Jpeg`) take the same
+//! path into a JPEG (`jpeg`, GPano for 360), their noise reduced first if asked (`fx::Nlm`, right after the stitch).
+//! `Queue` runs jobs one after another on a background thread with progress and cancel. `source` reads what a recording
+//! holds without the GPU. `Job::pre` runs once before a job's frames and can hand them a hook of its own, run before
+//! `Job::fx`.
 //!
 //! Output goes to `<path>.part`, made new at the job's start (or reserved by the caller, `Dest`) and known by its
 //! identity from then on (`media::part`); once complete it is published to `path` without replacing anything there.
@@ -26,6 +27,7 @@ use media::{
     aacenc,
     audio::Aac,
     denoise::{self, Stereo},
+    foa,
     insv::{self, Trailer},
     mix::{self, Kind, Mixer},
     mp4::{self, Mp4},
@@ -63,6 +65,8 @@ pub use calibration::recorded_calibration;
 // This fixture uses video::check test bitstreams, available only on Linux and macOS.
 #[cfg(all(feature = "synth", any(target_os = "linux", target_os = "macos")))]
 pub mod synth;
+#[cfg(all(test, feature = "synth"))]
+mod tests;
 
 /// A frame counts as shown at t this much early (a time rounded to audio samples still shows its frame).
 const EPS: f64 = 1e-3;
@@ -120,7 +124,7 @@ pub struct Seg {
 /// What a job plays.
 pub enum Cut {
     /// Spans of clips one after another at 1×, each source frame once (the clips share a frame rate); their AAC is
-    /// copied.
+    /// copied (one of more than two channels fails the job: `copied`).
     Segs(Vec<Seg>),
     Edit(Box<Edit>),
 }
@@ -130,12 +134,13 @@ pub enum Cut {
 /// its own), its clip's adjustments and look.
 ///
 /// Audio: when every clip plays forwards at 1×, unmuted, at gain 1, and there is no music, no wind filter and no
-/// denoise, the clips' AAC is copied. Otherwise each clip's audio follows its speed curve (`media::stretch`: pitch
-/// kept, 0.5×–2×, silent at other speeds), wind-filtered and then denoised after the stretch when `wind` and `denoise`
-/// are set (as the editor's preview does), under its gain envelope, with 5 ms fades at its ends; freeze frames and
-/// muted clips are silent. The music plays at its offset and gain, ducked by the mixer (`media::mix`, sidechain on the
-/// clip audio, `edit::DUCK` deep) when `edit::Music::duck`; the mix, through the mixer's limiter, is AAC-encoded
-/// (`media::aacenc`).
+/// denoise, the clips' AAC is copied, if all of it is mono or stereo (`copied`). Otherwise each clip's audio, on two
+/// channels (`media::audio::Aac::stereo`: 360° audio's omni channel on both), follows its speed curve
+/// (`media::stretch`: pitch kept, 0.5×–2×, silent at other speeds), wind-filtered and then denoised after the stretch
+/// when `wind` and `denoise` are set (as the editor's preview does), under its gain envelope, with 5 ms fades at its
+/// ends; freeze frames and muted clips are silent. The music plays at its offset and gain, ducked by the mixer
+/// (`media::mix`, sidechain on the clip audio, `edit::DUCK` deep) when `edit::Music::duck`; the mix, through the
+/// mixer's limiter, is AAC-encoded (`media::aacenc`).
 ///
 /// Reversed clips are not supported yet: such a job fails.
 pub struct Edit {
@@ -166,8 +171,8 @@ impl Edit {
     }
 }
 
-/// Nothing but cuts of `tl` at 1× and no `Edit::denoise` or `Edit::wind`: the source audio can be copied (an app's
-/// size estimate asks too).
+/// Nothing but cuts of `tl` at 1× and no `Edit::denoise` or `Edit::wind`: the source audio can be copied, where it is
+/// `copied` (an app's size estimate asks both too).
 pub fn plain(tl: &edit::Timeline, denoise: Option<f32>, wind: Option<f32>) -> bool {
     tl.out.music.is_none()
         && denoise.is_none()
@@ -179,6 +184,14 @@ pub fn plain(tl: &edit::Timeline, denoise: Option<f32>, wind: Option<f32>) -> bo
                 && c.speed.iter().all(|s| s.1 == 1.0)
                 && c.vol.iter().all(|v| v.1 == 1.0)
         })
+}
+
+/// Whether AAC track `t` is copied by a plain cut: mono and stereo are. More channels are mixed to stereo: players take
+/// a four-channel track (the X5's 360° audio) for loudspeakers, not for ambisonics. One the decoder refuses (a layout
+/// in a PCE) or not at the mixer's 48 kHz is copied, as a mix of it would fail.
+pub fn copied(t: &mp4::Track) -> bool {
+    matches!(t.codec, mp4::Codec::Aac { .. })
+        && Aac::of(t).map_or(true, |a| a.ch <= 2 || a.rate as f64 != R)
 }
 
 /// The stitch view of an editor view: yaw, pitch and roll of its orientation; its projection's Panini or planet
@@ -431,6 +444,9 @@ impl Head {
         let fps = [t0.timescale, t0.samples.first().map_or(0, |x| x.dur)];
         if n == 0 || fps[1] == 0 {
             return Err(format!("{}: empty video track", f0.display()));
+        }
+        if let Some((i, _)) = aac {
+            foa::check(&files[i], meta.audio_mode, &mp4[i].tracks);
         }
         Ok(Head {
             tr,
@@ -939,7 +955,7 @@ struct Audio {
     frames: Vec<(usize, usize)>,
 }
 
-/// `fd`: the output frame duration, s.
+/// `fd`: the output frame duration, s. Fails on a span whose track is not the first's kind or not to be `copied`.
 fn audio(p: &Plan, fd: f64) -> Result<Option<Audio>, String> {
     let Some((i, t)) = p.clips[p.spans[0].0].aac else {
         return Ok(None);
@@ -956,6 +972,11 @@ fn audio(p: &Plan, fd: f64) -> Result<Option<Audio>, String> {
                 "segment {j}: no AAC track like the first segment's"
             ));
         };
+        if !copied(tr) {
+            return Err(format!(
+                "segment {j}: audio of more than two channels is mixed, not copied"
+            ));
+        }
         let sh = tr.shift(m.timescale);
         let ss = &tr.samples;
         let at = |s: &mp4::Sample| (s.pts + sh) as f64 / ts as f64;
@@ -1005,7 +1026,7 @@ struct Voice {
     tr: (usize, usize),
     sh: i64,
     dec: Aac,
-    /// next packet; decoded stereo from source frame `s0` (presentation time × 48 kHz)
+    /// next packet; decoded stereo (`Aac::stereo`) from source frame `s0` (presentation time × 48 kHz)
     i: usize,
     pkt: Vec<u8>,
     src: Vec<f32>,
@@ -1045,10 +1066,7 @@ impl Voice {
         let cl = &p.clips[c];
         let (fi, ti) = cl.aac.ok_or("no audio")?;
         let (m, tr) = (&cl.mp4[fi], &cl.mp4[fi].tracks[ti]);
-        let mp4::Codec::Aac { asc, .. } = &tr.codec else {
-            unreachable!("Clip::open takes AAC only")
-        };
-        let dec = Aac::new(asc).map_err(|e| format!("clip {k}: AAC: {e}"))?;
+        let dec = Aac::of(tr).map_err(|e| format!("clip {k}: AAC: {e}"))?;
         if dec.rate as f64 != R {
             return Err(format!(
                 "clip {k}: audio at {} Hz, the mix runs at 48 kHz",
@@ -1129,11 +1147,9 @@ impl Voice {
                     .resize(self.src.len() + 2 * gap.max(0) as usize, 0.0);
                 m.read(&x, &mut self.pkt)
                     .map_err(|e| format!("clip {}: audio: {e}", self.k))?;
-                let ch = self.dec.ch.max(1) as usize;
-                match self.dec.decode(&self.pkt) {
-                    // mono on both sides, else the first two channels
-                    Ok(pcm) => (pcm.chunks_exact(ch))
-                        .for_each(|f| self.src.extend_from_slice(&[f[0], f[ch.min(2) - 1]])),
+                match self.dec.stereo(&self.pkt) {
+                    // mono on both sides
+                    Ok(pcm) => self.src.extend_from_slice(pcm),
                     // a damaged packet: silence for it
                     Err(_) => self.src.resize(self.src.len() + 2 * x.dur as usize, 0.0),
                 }

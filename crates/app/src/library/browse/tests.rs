@@ -119,6 +119,28 @@ fn names() {
     assert_eq!(line(&f, None), "v635_flat1080 · 1080p");
 }
 
+/// The details' 360° audio comes from a video's trailer (audio mode 10): not a stereo recording's, nor one without
+/// sound.
+#[test]
+fn quad_known() {
+    let p = std::env::temp_dir().join(format!("x5desk-known-{}.insv", std::process::id()));
+    let hz = [500.0, 700.0, 900.0, 1100.0];
+    for (hz, want) in [
+        (Some(&hz[..]), true),
+        (Some(&hz[..2]), false),
+        (None, false),
+    ] {
+        let _ = std::fs::remove_file(&p);
+        match hz {
+            Some(hz) => ::export::synth::insv_aac(&p, 30, 64, &media::synth::aac(hz, 1)),
+            None => ::export::synth::insv(&p, 30, 64),
+        }
+        .unwrap();
+        assert_eq!(trailer(&p).unwrap().foa, want, "{hz:?}");
+    }
+    std::fs::remove_file(&p).unwrap();
+}
+
 fn put(p: &Path, t: u64) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, b"x").unwrap();
@@ -157,14 +179,22 @@ fn folders() {
         dl.join("VID_20260116_152935_00_603.insv"),
         old.join("VID_20260101_100000_00_500.insv"),
     ];
+    // the editor's media: a recent one, and two the recents no longer have, one of them gone, which are no items
+    let lost = d.join("card/VID_20260103_100000_00_502.insv");
+    let media = [
+        gone.clone(),
+        lost.clone(),
+        dl.join("VID_20260116_152935_00_603.insv"),
+    ];
     let f = look(
         &recent,
         &down,
+        &media,
         &[dl.clone(), ex.clone()],
         &HashMap::new(),
         0,
     );
-    assert_eq!(f.gone, HashSet::from([gone.clone()]));
+    assert_eq!(f.gone, HashSet::from([gone.clone(), lost]));
     let names = |v: &[Item]| -> Vec<Vec<String>> {
         v.iter()
             .map(|it| it.uris.iter().map(|u| album::name(u).to_owned()).collect())
@@ -206,7 +236,14 @@ fn folders() {
     // the one not there: dated by its name
     assert_eq!(f.items[2][1].date, 20260102100000);
     assert_eq!(f.facts.len(), 6, "{:?}", f.facts.keys());
-    let f2 = look(&recent, &down, &[dl.clone(), ex.clone()], &f.facts, 0);
+    let f2 = look(
+        &recent,
+        &down,
+        &media,
+        &[dl.clone(), ex.clone()],
+        &f.facts,
+        0,
+    );
     assert_eq!(f2.items, f.items);
     std::fs::remove_dir_all(&d).unwrap();
 }

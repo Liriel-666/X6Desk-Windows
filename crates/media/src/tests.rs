@@ -1,6 +1,9 @@
 //! Test helpers. Footage comes from `X5_SAMPLES`; generated fixtures go to `X5_FIXTURES` (default: `out()/fixtures`).
 
-use std::{path::PathBuf, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 /// The sample directory, or None (with a note) when `X5_SAMPLES` is unset.
 pub fn samples() -> Option<PathBuf> {
@@ -40,6 +43,17 @@ pub fn tool(cmd: &str, args: &[&str]) -> String {
     String::from_utf8(o.stdout).unwrap()
 }
 
+/// Whether the ffmpeg CLI has encoder `name` (Homebrew's has no libvorbis), with a note when it has not.
+pub fn encoder(name: &str) -> bool {
+    let has = tool("ffmpeg", &["-hide_banner", "-encoders"])
+        .lines()
+        .any(|l| l.split_whitespace().nth(1) == Some(name));
+    if !has {
+        eprintln!("ffmpeg has no {name}: skipping its cases");
+    }
+    has
+}
+
 pub type Pkt = (i64, i64, u32, u32, u64, bool);
 
 /// ffprobe's packets per stream: (pts, dts, duration, size, pos, key).
@@ -72,4 +86,42 @@ pub fn probe(path: &str) -> Vec<Vec<Pkt>> {
         ));
     }
     v
+}
+
+/// An M4A at `p` from the workspace's AAC encoder and muxer (pts from 0), 48 kHz AAC-LC, 2 s: one channel (300 Hz),
+/// two (500 and 700 Hz), or four: configuration 4, the X5's 360° audio, of the element decoder's tests' joined
+/// elements (`aacsplit`); 0: configuration 0 (a PCE's), which the decoder refuses from the ASC, over packets that are
+/// no audio. Its ASC.
+pub fn m4a(p: &Path, ch: u16) -> Vec<u8> {
+    use crate::{
+        aacsplit::tests::{CONFIGS, asc, join, part, parts},
+        mp4::Codec,
+        mux::Mux,
+    };
+    let (asc, aus) = match ch {
+        1 | 2 => {
+            let x = part(
+                &[&[300.0][..], &[500.0, 700.0]][ch as usize - 1],
+                64000 * ch as u32,
+                false,
+                false,
+            );
+            (x.asc.to_vec(), x.aus)
+        }
+        0 => (asc(0).to_vec(), vec![vec![0x5a; 16]; 94]),
+        _ => (asc(4).to_vec(), join(&parts(), CONFIGS[1].1)),
+    };
+    let mut x = Mux::create(p).unwrap();
+    let codec = Codec::Aac {
+        asc: asc.clone(),
+        rate: 48000,
+        ch,
+    };
+    let t = x.track(codec, 48000, 0, 0, false).unwrap();
+    for (k, a) in aus.iter().enumerate() {
+        let k = k as i64 * 1024;
+        x.write(t, a, k, k, 1024, true).unwrap();
+    }
+    x.finish(false).unwrap();
+    asc
 }

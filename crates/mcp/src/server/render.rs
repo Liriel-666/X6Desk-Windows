@@ -5,8 +5,10 @@
 //! its main files), the backend's check of the source, and once the GPU is up its limits. Then the job is reserved:
 //! the record saved before its `.part` exists, the `.part` made new at the first free name and its identity saved, the
 //! job kept in `runs`; it goes to its lane at once when the GPU is up, else it is parked for the host's start task.
-//! Every reader reads the record ([`crate::renders`]): its end, or the poller's snapshot of the run, never the
-//! backend. A done still answers with a preview image made from its file ([`preview`]).
+//! An export of a host of x5desk's window waits instead while the window encodes (`host::Attach::encoding`: its
+//! `window_encoding` phase says what), and the poller submits it once the window is done ([`release`]). Every reader
+//! reads the record ([`crate::renders`]): its end, or the poller's snapshot of the run, never the backend. A done
+//! still answers with a preview image made from its file ([`preview`]).
 
 use super::*;
 use crate::{
@@ -14,9 +16,9 @@ use crate::{
     job::{Jobs, Which},
     render::{
         Cap, Catalog, GpuInfo, Kind as RKind, Lane, Named, Output, Plan, Preset, Range, Render,
-        Req, RunSt, Start, View as RView, Want,
+        Req, Run, RunSt, Start, View as RView, Want,
     },
-    renders::{ENDED, End, Prog as RProg, RJob, Snap, render_secs},
+    renders::{End, Prog as RProg, RJob, Snap, render_secs},
 };
 use media::part::{Id, Space};
 use std::{
@@ -45,9 +47,10 @@ const NAME: usize = 120;
 /// How long render_still waits by default, s (at most [`WAIT_MAX`]).
 const WAIT: f64 = WAIT_MAX;
 
-/// The preview: its long edge at most, its bytes at most, the qualities tried in turn, the previews kept.
-const PREVIEW: u32 = 1568;
-const PREVIEW_BYTES: usize = 1_000_000;
+/// The preview (a player's frame's too): its long edge at most, its bytes at most, the qualities tried in turn, the
+/// previews kept.
+pub(crate) const PREVIEW: u32 = 1568;
+pub(crate) const PREVIEW_BYTES: usize = 1_000_000;
 const QUALITY: [u8; 3] = [85, 70, 55];
 const PREVIEWS: usize = 8;
 
@@ -295,10 +298,10 @@ render_args! {
         /// "source" (default), or 24, 25, 29.97, 30, 60 (a number or its label)
         fps: Option<FpsArg>,
         /// voice denoise of the audio (RNNoise: wind, hiss, hum, rumble, engines down, speech kept), strength 0-1;
-        /// default 0, off: the source's audio copied (catalog: denoise)
+        /// default 0, off: the source's audio copied, 360° audio mixed to stereo (catalog: denoise)
         denoise: Option<f32>,
         /// wind filter on the audio (wind rumble down, surroundings, engines and voices kept; before denoise),
-        /// strength 0-1; default 0, off: the source's audio copied (catalog: wind)
+        /// strength 0-1; default 0, off: the source's audio copied, 360° audio mixed to stereo (catalog: wind)
         wind: Option<f32>,
         /// output flat only: the view turns onto the recording's main subject (people first, then animals, sports
         /// gear, vehicles), along the direction of travel where none wins; view keeps its projection, roll and fov.
@@ -361,7 +364,8 @@ pub(crate) fn gpu_st(r: &dyn Render) -> GpuSt {
 }
 
 /// What the GPU tools answer while the GPU can't be used; none while it is up, off, starting, or its retry is due.
-fn unusable(st: &GpuSt) -> Option<String> {
+/// `win`: a host of x5desk's window, whose render worker a lost device retires (the next GPU call starts another).
+fn unusable(st: &GpuSt, win: bool) -> Option<String> {
     match st {
         GpuSt::Failed {
             retry_in: Some(d), ..
@@ -379,6 +383,10 @@ fn unusable(st: &GpuSt) -> Option<String> {
                 "GPU tools are unavailable: {why}{step}{again}; the other tools work."
             ))
         }
+        GpuSt::Dead(why) if win => Some(format!(
+            "the GPU device was lost ({why}); x5desk's GPU worker for agents that had it ends, the next GPU call \
+             starts another"
+        )),
         GpuSt::Dead(why) => Some(format!(
             "the GPU device was lost ({why}); GPU tools are off until this MCP server restarts (Claude Code: /mcp, \
              reconnect)"
@@ -902,12 +910,19 @@ fn name(s: &str, kind: RKind) -> Result<String, String> {
 /// Why a timed recording of this host keeps renders off now, if one does (step 3): its stop is this host's timer,
 /// which a crash mid-render would lose.
 fn timed(sh: &Shared, s: &State) -> Option<String> {
-    if let Some(u) = s.rec.as_ref().and_then(|r| r.until) {
-        let t = SystemTime::now() + u.saturating_duration_since(Instant::now());
-        return Some(format!(
-            "the camera records until {} (capture_record, seconds): render after it ends",
-            utc(t)
-        ));
+    if let Some(r) = s.rec.as_ref().filter(|r| r.secs.is_some()) {
+        return Some(match r.until {
+            Some(u) => {
+                let t = SystemTime::now() + u.saturating_duration_since(Instant::now());
+                format!(
+                    "the camera records until {} (capture_record, seconds): render after it ends",
+                    utc(t)
+                )
+            }
+            None => "a timed recording of this host's waits for the camera to begin (capture_record, seconds): \
+                     render after it ends"
+                .into(),
+        });
     }
     (sh.timed.load(Relaxed)).then(|| {
         "a timed capture_record start is under way: render after its recording ends".into()
@@ -924,9 +939,14 @@ impl Drop for Timed<'_> {
 }
 
 /// Marks a timed recording's start under way, unless this host renders or a run of it may still be in a driver call
-/// (one settled stuck): renders and timed recordings exclude each other, both marked under `st`.
+/// of this process (one settled stuck, [`Shared::wedged`]): renders and timed recordings exclude each other, both
+/// marked under `st`.
 pub(super) fn timed_start(sh: &Shared) -> Result<Timed<'_>, String> {
     let _s = sh.st.lock().unwrap();
+    // a yield decides under `st` too
+    if sh.yielding.load(Relaxed) {
+        return Err(sh.gone().into());
+    }
     if sh.wedged.load(Relaxed) {
         return Err("a render of this host is stuck in a GPU driver call: a recording with seconds waits until this \
                     MCP server restarts, since its stop is this host's timer, which a crash there would lose; \
@@ -1142,8 +1162,8 @@ fn fit(i: &GpuInfo, p: &Plan, lane: Lane) -> Result<(), String> {
 
 /// Step 6: the device when it is up, its limits checked; none while it is off or starting (the job parks, and is
 /// checked when it is submitted); why GPU tools can't be used else.
-fn device(st: &GpuSt, p: &Plan, lane: Lane) -> Result<Option<GpuInfo>, String> {
-    if let Some(e) = unusable(st) {
+fn device(st: &GpuSt, p: &Plan, lane: Lane, win: bool) -> Result<Option<GpuInfo>, String> {
+    if let Some(e) = unusable(st, win) {
         return Err(e);
     }
     match st {
@@ -1311,8 +1331,10 @@ fn shown_catalog(c: &Catalog, gpu: Value, raft: Option<&str>, blur: Option<&str>
         },
         "export": {
             "default": "the whole clip at default_preset",
-            "audio": "the source's AAC, copied; wind-filtered or denoised (wind or denoise above 0): decoded, filtered \
-                      (the wind filter first) and encoded again (AAC 192 kbit/s), in step with the video and as long",
+            "audio": "the source's AAC, copied; 360° audio (file_info: ambisonic): mixed to stereo, the \
+                      omnidirectional channel on both sides; that, and audio wind-filtered or denoised (wind or \
+                      denoise above 0), is decoded, filtered (the wind filter first) and encoded again (AAC 192 \
+                      kbit/s), in step with the video and as long",
             "allow_frozen": "false: a picture that can't be decoded fails the export",
             "auto_framing": "flat only: the view follows the main subject the detector picks (people first, then \
                              animals, sports gear, vehicles; a new one only once it clearly wins for a while), along \
@@ -1377,7 +1399,12 @@ pub(crate) fn preview(dst: &Path, id: &Id) -> Result<Preview, String> {
     let mut px = vec![];
     let (w, h) = (media::mjpeg::Mjpeg::default().rgba(&b, &mut px))
         .map_err(|e| format!("{}: {e}", paths::shown(dst)))?;
-    let (w, h) = (w as u32, h as u32);
+    fitted(px, w as u32, h as u32)
+}
+
+/// `px` (RGBA, `w` × `h`) shrunk to a long edge of at most [`PREVIEW`] and encoded at the first of [`QUALITY`] under
+/// [`PREVIEW_BYTES`] (else at the last): a done still's preview, the window's player's frame (`view_frame`).
+pub(crate) fn fitted(px: Vec<u8>, w: u32, h: u32) -> Result<Preview, String> {
     let (nw, nh) = media::scale::fit(w, h, PREVIEW);
     let small = match (nw, nh) == (w, h) {
         true => px,
@@ -1398,7 +1425,7 @@ pub(crate) fn preview(dst: &Path, id: &Id) -> Result<Preview, String> {
             break;
         }
     }
-    last.ok_or_else(gone)
+    last.ok_or_else(|| "no JPEG quality to try".into())
 }
 
 /// Keeps a done still's preview, the newest [`PREVIEWS`].
@@ -1426,8 +1453,9 @@ fn cubecl(sh: &Shared) -> Option<PathBuf> {
     }
 }
 
-/// The GPU's log lines into the host's log (the backend keeps the newest start's sink: no host kept alive by it).
-fn sink(sh: &Arc<Shared>) -> Arc<dyn Fn(String) + Send + Sync> {
+/// The GPU's log lines into the host's log (the backend keeps the newest start's sink, and the host's own,
+/// `Render::log`: no host kept alive by it).
+pub(crate) fn sink(sh: &Arc<Shared>) -> Arc<dyn Fn(String) + Send + Sync> {
     let w = Arc::downgrade(sh);
     Arc::new(move |l: String| {
         if let Some(sh) = w.upgrade() {
@@ -1444,11 +1472,11 @@ enum Next {
 }
 
 /// Reserves a job of `kind` in `dir` (steps 1-4 of the reservation, under `jobs` → `q` → `runs`): the host not
-/// ending, at most [`UNFINISHED`] unfinished jobs, the free space after what this host's other jobs on the volume
-/// still need (their estimates less what they wrote); the record saved before its `.part` exists; the `.part` made
-/// new at the first free name of `stem` (numbered past a file, a `.part`, a dangling link, an unfinished download or
-/// render there); its identity saved; the job kept in `runs`, which the end's sweep reads under the same lock. Its
-/// handle, and what comes next.
+/// ending, nor paused or quitting since the call came ([`super::held_off`]), at most [`UNFINISHED`] unfinished jobs,
+/// the free space after what this host's other jobs on the volume still need (their estimates less what they wrote);
+/// the record saved before its `.part` exists; the `.part` made new at the first free name of `stem` (numbered past a
+/// file, a `.part`, a dangling link, an unfinished download or render there); its identity saved; the job kept in
+/// `runs`, which the end's sweep reads under the same lock. Its handle, and what comes next.
 fn reserve(
     sh: &Shared,
     dir: &Path,
@@ -1462,6 +1490,19 @@ fn reserve(
     let mut jobs = sh.jobs.lock().unwrap();
     let q = sh.q.lock().unwrap();
     let mut runs = sh.runs.lock().unwrap();
+    // a yield decides under `jobs` too: no render begins once it said it yields
+    if sh.yielding.load(Relaxed) {
+        return Err(sh.gone().into());
+    }
+    // nor while x5desk's window waits for this host's jobs (a call past its first check then; the lease's lock is a
+    // leaf)
+    if sh.leased().is_some() {
+        return Err(crate::host::LEASED.into());
+    }
+    // nor once the window paused agents (or quits) since the call came: its Stop reads the jobs after its pause
+    if let Some(w) = super::held_off(sh) {
+        return Err(w.into());
+    }
     if jobs.r.closing || sh.ct.is_cancelled() {
         return Err(SHUT.into());
     }
@@ -1583,13 +1624,22 @@ fn reserve(
 
 /// Submits job `h` to its lane, the device's limits checked first (it may have parked before the GPU was up; one
 /// that took RAFT by default on a GPU without it is checked again without). One cancelled before (job_cancel, the
-/// host's end) ends cancelled and never reaches its lane; else its run is kept in `runs` (read as queued until the
-/// poller reads it), cancelled at once when a cancel came meanwhile; a refusal or a panic fails the job, its `.part`
-/// settled.
+/// host's end) ends cancelled and never reaches its lane; an export while x5desk's window encodes waits ([`hold`]);
+/// else its run is kept in `runs` (read as queued until the poller reads it), cancelled at once when a cancel came
+/// meanwhile or, headless, the device was lost meanwhile ([`Shared::lost`]'s mark); a refusal or a panic fails the
+/// job, its `.part` settled. A host of x5desk's window ([`cut`]): one whose cancel came (job_cancel, the host's end,
+/// which ends its render worker, so its calls fail) ends cancelled as soon as it is seen, also when the submit then
+/// fails.
 async fn submit(sh: &Arc<Shared>, h: String, p: Box<Parked>, i: &GpuInfo) -> Result<(), String> {
-    let fail = |why: String| {
-        sh.end_render(&h, End::failed(&why));
-        Err(why)
+    let fail = |why: String| match cut(sh, &h) {
+        Some(e) => {
+            sh.end_render(&h, e);
+            Ok(())
+        }
+        None => {
+            sh.end_render(&h, End::failed(&why));
+            Err(why)
+        }
     };
     let Some(r) = sh.render.clone() else {
         return fail(NO_GPU.into());
@@ -1599,6 +1649,12 @@ async fn submit(sh: &Arc<Shared>, h: String, p: Box<Parked>, i: &GpuInfo) -> Res
         mut req,
         mut plan,
     } = *p;
+    // a window's host: cancelled while it waited, no check again, never handed to its lane
+    if let Some(e) = cut(sh, &h) {
+        drop(part);
+        sh.end_render(&h, e);
+        return Ok(());
+    }
     let lane = lane(req.kind);
     if plan.raft && i.raft.is_some() && req.want.raft.is_none() {
         req.want.raft = Some(false);
@@ -1639,8 +1695,15 @@ async fn submit(sh: &Arc<Shared>, h: String, p: Box<Parked>, i: &GpuInfo) -> Res
     // cancelled while it waited (job_cancel, the host's end): never handed to its lane
     if cancel {
         drop(part);
-        let why = if closing { ENDED } else { "" };
+        let why = if closing { sh.ended() } else { "" };
         sh.end_render(&h, End::cancelled(why));
+        return Ok(());
+    }
+    // the window's encoder first (a live output, the user's export): held back, stills not
+    if req.kind == RKind::Export
+        && let Some(w) = sh.encoding()
+    {
+        hold(sh, &h, Box::new(Parked { part, req, plan }), &w);
         return Ok(());
     }
     let got = blocking(move || r.submit(req, &plan, &dst, part, lane)).await;
@@ -1660,7 +1723,9 @@ async fn submit(sh: &Arc<Shared>, h: String, p: Box<Parked>, i: &GpuInfo) -> Res
         match runs.get_mut(&h) {
             Some(l) => {
                 l.st = LiveSt::Run(run.clone());
-                l.cancel || jobs.r.closing || sh.ct.is_cancelled()
+                // a mark here is a lost device's (the watchdog marks runs only): the run is on that device, and once
+                // the job is settled failed with the loss it would render on into a `.part` settled away
+                l.cancel || l.stuck.is_some() || jobs.r.closing || sh.ct.is_cancelled()
             }
             None => true,
         }
@@ -1669,6 +1734,118 @@ async fn submit(sh: &Arc<Shared>, h: String, p: Box<Parked>, i: &GpuInfo) -> Res
         let _ = caught(|| run.cancel());
     }
     Ok(())
+}
+
+/// Job `h`'s end on a host of x5desk's window when a cancel came for it (job_cancel; the host's end: cancelled as it
+/// says); none: it goes on. A headless host's in-process engine fails a submit only for real, so it keeps its failure
+/// (none here).
+fn cut(sh: &Shared, h: &str) -> Option<End> {
+    sh.win.as_ref()?;
+    let jobs = sh.jobs.lock().unwrap();
+    let cancel = sh.runs.lock().unwrap().get(h).is_some_and(|l| l.cancel);
+    (cancel || jobs.r.closing).then(|| match jobs.r.closing {
+        true => End::cancelled(sh.ended()),
+        false => End::cancelled(""),
+    })
+}
+
+/// What a held-back export's record says while x5desk's window encodes `what`.
+pub(crate) fn encoding(what: &str) -> String {
+    format!("x5desk's window is encoding: {what}")
+}
+
+/// Export `h` waits while x5desk's window encodes `what` ([`LiveSt::Waiting`]): its `.part` kept, its record saying
+/// so; settled cancelled at once when a cancel came meanwhile, gone when the host's end took it. A lost device's mark
+/// of it while it was being submitted let go of: it never reached that device.
+fn hold(sh: &Shared, h: &str, p: Box<Parked>, what: &str) {
+    let mut jobs = sh.jobs.lock().unwrap();
+    let mut runs = sh.runs.lock().unwrap();
+    let Some(l) = runs.get_mut(h) else { return };
+    if l.cancel {
+        let l = runs.remove(h).unwrap();
+        drop(runs);
+        let why = if jobs.r.closing { sh.ended() } else { "" };
+        return sh.settle_render(&mut jobs, h, l, End::cancelled(why));
+    }
+    (l.st, l.stuck) = (LiveSt::Waiting(p), None);
+    drop(runs);
+    let w = encoding(what);
+    sh.log.line(&format!("export {h} waits: {w}"));
+    jobs.r.waits.insert(h.into(), w);
+}
+
+/// The poller's look at the exports held back while x5desk's window encodes: what it encodes kept current in their
+/// records; once it is done, each submitted in the order they came (the GPU up), else parked for the start task (the
+/// window's render worker may have ended meanwhile, idle); none still waiting by then (cancelled meanwhile): nothing
+/// said, no start.
+pub(crate) fn release(sh: &Arc<Shared>, r: &Arc<dyn Render>) {
+    let held: Vec<String> = (sh.runs.lock().unwrap().iter())
+        .filter(|(_, l)| matches!(l.st, LiveSt::Waiting(_)))
+        .map(|(h, _)| h.clone())
+        .collect();
+    if held.is_empty() {
+        return;
+    }
+    if let Some(what) = sh.encoding() {
+        let w = encoding(&what);
+        let mut jobs = sh.jobs.lock().unwrap();
+        for h in held {
+            if let Some(x) = jobs.r.waits.get_mut(&h)
+                && *x != w
+            {
+                *x = w.clone()
+            }
+        }
+        return;
+    }
+    let st = gpu_st(&**r);
+    let ready = matches!(st, GpuSt::Ready(_));
+    let mut go: Vec<(usize, String, Box<Parked>)> = vec![];
+    let mut moved = 0;
+    {
+        let mut jobs = sh.jobs.lock().unwrap();
+        let mut runs = sh.runs.lock().unwrap();
+        for h in held {
+            // cancelled or settled since: not here, or not waiting any more
+            let Some(l) = runs
+                .get_mut(&h)
+                .filter(|l| matches!(l.st, LiveSt::Waiting(_)))
+            else {
+                continue;
+            };
+            let LiveSt::Waiting(p) = std::mem::replace(&mut l.st, LiveSt::Submitting) else {
+                continue;
+            };
+            moved += 1;
+            jobs.r.waits.remove(&h);
+            match ready {
+                true => {
+                    let at = jobs.r.v.iter().position(|r| r.h == h).unwrap_or(usize::MAX);
+                    go.push((at, h, p))
+                }
+                false => l.st = LiveSt::Parked(p),
+            }
+        }
+    }
+    if moved == 0 {
+        return;
+    }
+    sh.log
+        .line("x5desk's window no longer encodes: the exports that waited go on");
+    if !ready {
+        if !sh.starting.swap(true, Relaxed) {
+            tokio::spawn(starter(sh.clone()));
+        }
+        return;
+    }
+    let GpuSt::Ready(i) = st else { return };
+    go.sort_by_key(|x| x.0);
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        for (_, h, p) in go {
+            let _ = submit(&sh, h, p, &i).await;
+        }
+    });
 }
 
 /// The parked jobs taken out to submit (`take`), or whether any is parked; with none, [`Shared::starting`] cleared
@@ -1723,7 +1900,7 @@ async fn starter(sh: Arc<Shared>) {
             }
             Err(e) => {
                 sh.log.line(&format!("the GPU did not start: {e}"));
-                let why = unusable(&gpu_st(&*r)).unwrap_or_else(|| {
+                let why = unusable(&gpu_st(&*r), sh.win.is_some()).unwrap_or_else(|| {
                     format!("GPU tools are unavailable: {e}; the other tools work.")
                 });
                 for (h, p) in parked {
@@ -1794,6 +1971,37 @@ fn note(jobs: &Jobs, h: &str, a: &Ask, p: &Plan) -> String {
 /// What job_cancel answers when the run has not stopped within 3 s.
 const STOPPING: &str = "stopping at its next frame (the first RAFT or blur compile can take up to a minute); \
                         job_wait follows it";
+
+/// Marks render job `h` cancelled (saved), a parked or waiting one settled at once; its run, to be told to stop with
+/// no lock held.
+pub(crate) fn cancel_render(sh: &Shared, h: &str) -> Result<Option<Arc<dyn Run>>, String> {
+    let mut jobs = sh.jobs.lock().unwrap();
+    let i = at(&jobs, h)?;
+    let h = jobs.r.v[i].h.clone();
+    let mut runs = sh.runs.lock().unwrap();
+    let (run, parked) = match runs.get_mut(&h) {
+        Some(l) => {
+            l.cancel = true;
+            match &l.st {
+                LiveSt::Run(r) => (Some(r.clone()), false),
+                st => (None, matches!(st, LiveSt::Parked(_) | LiveSt::Waiting(_))),
+            }
+        }
+        None => (None, false),
+    };
+    let parked = parked.then(|| runs.remove(&h)).flatten();
+    drop(runs);
+    if !jobs.r.prog(i).finished() && !jobs.r.v[i].cancelled {
+        jobs.r.v[i].cancelled = true;
+        if let Err(e) = jobs.r.save() {
+            sh.log.line(&format!("the renders file: {e}"))
+        }
+    }
+    if let Some(l) = parked {
+        sh.settle_render(&mut jobs, &h, l, End::cancelled(""))
+    }
+    Ok(run)
+}
 
 /// The render record handle `h` names.
 fn at(jobs: &Jobs, h: &str) -> Result<usize, String> {
@@ -1916,7 +2124,7 @@ fn creep(quiet: Duration) -> f64 {
 }
 
 /// A progress notification's message: the frames, or before the first one what the job does (its blur pass: the
-/// frames searched).
+/// frames searched; held back: the record's [`crate::renders::Renders::waits`] says what, [`Conn::follow`]).
 fn told(k: RKind, p: &RProg) -> String {
     let k = k.name();
     let what = match p.phase {
@@ -1947,6 +2155,7 @@ fn told(k: RKind, p: &RProg) -> String {
             m
         }
         Some("gpu_starting") => "starting the GPU".into(),
+        Some("window_encoding") => "x5desk's window is encoding".into(),
         Some("waiting") => "waiting for the renders before it".into(),
         Some("setting_up") => "setting up".into(),
         Some("compiling") => {
@@ -2016,7 +2225,7 @@ impl Conn {
         let (plan, req) = blocking(move || (r2.check(&req), req)).await?;
         let plan = plan?;
         // 6. the device, once it is up
-        let info = device(&st, &plan, lane(kind))?;
+        let info = device(&st, &plan, lane(kind), sh.win.is_some())?;
         // 7. the destination, then the reservation
         let dir = paths::make(&sh.agent, &dir)?;
         if dir.to_str().is_none() {
@@ -2100,11 +2309,12 @@ impl Conn {
         let (t0, tok) = (Instant::now(), ctx.meta.get_progress_token());
         let (mut sent, mut last) = (t0, -1.0);
         loop {
-            let (p, k, q, closing) = {
+            let (p, k, q, closing, held) = {
                 let jobs = sh.jobs.lock().unwrap();
                 let i = at(&jobs, h)?;
                 let r = &jobs.r.v[i];
-                (jobs.r.prog(i), r.kind, quiet(r), jobs.r.closing)
+                let held = jobs.r.waits.get(&r.h).cloned();
+                (jobs.r.prog(i), r.kind, quiet(r), jobs.r.closing, held)
             };
             // the hosting client went: its renders stop, and the front's drain is not held up
             if closing && !p.finished() {
@@ -2123,7 +2333,10 @@ impl Conn {
                 (sent, last) = (Instant::now(), x);
                 let n = ProgressNotificationParam::new(t.clone(), x)
                     .with_total((p.search + p.total) as f64 + 1.0)
-                    .with_message(told(k, &p));
+                    .with_message(match (p.phase, &held) {
+                        (Some("window_encoding"), Some(w)) => format!("{}: {w}", k.name()),
+                        _ => told(k, &p),
+                    });
                 let _ = ctx.peer.notify_progress(n).await;
             }
             tokio::select! {
@@ -2200,34 +2413,7 @@ impl Conn {
     /// `cancelled` means no file and no `.part`; one that finished first reads done.
     pub(super) async fn render_cancel(&self, h: &str) -> Result<CallToolResult, String> {
         let sh = self.sh();
-        let run = {
-            let mut jobs = sh.jobs.lock().unwrap();
-            let i = at(&jobs, h)?;
-            let h = jobs.r.v[i].h.clone();
-            let mut runs = sh.runs.lock().unwrap();
-            let (run, parked) = match runs.get_mut(&h) {
-                Some(l) => {
-                    l.cancel = true;
-                    match &l.st {
-                        LiveSt::Run(r) => (Some(r.clone()), false),
-                        st => (None, matches!(st, LiveSt::Parked(_))),
-                    }
-                }
-                None => (None, false),
-            };
-            let parked = parked.then(|| runs.remove(&h)).flatten();
-            drop(runs);
-            if !jobs.r.prog(i).finished() && !jobs.r.v[i].cancelled {
-                jobs.r.v[i].cancelled = true;
-                if let Err(e) = jobs.r.save() {
-                    sh.log.line(&format!("the renders file: {e}"))
-                }
-            }
-            if let Some(l) = parked {
-                sh.settle_render(&mut jobs, &h, l, End::cancelled(""))
-            }
-            run
-        };
+        let run = cancel_render(sh, h)?;
         if let Some(r) = run {
             let _ = caught(|| r.cancel());
         }
@@ -2245,7 +2431,7 @@ impl Conn {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         Opts,
@@ -2255,7 +2441,7 @@ mod tests {
             Adapter, Adjust, Backend, Codec, Found, Later, Lens, Phase, Projection, Run, RunSt,
             Still,
         },
-        renders::{Renders, Snap, tests::rjob},
+        renders::{ENDED, Renders, Snap, tests::rjob},
     };
     use rmcp::{RoleClient, ServiceExt, service::RunningService};
     use std::{
@@ -2319,7 +2505,14 @@ mod tests {
             )
         );
         assert_eq!(v["settings"]["preset"], "pano57");
-        assert_eq!(v["source"][0], "/v/VID_20260117_141148_00_635.insv");
+        assert_eq!(
+            v["source"][0],
+            std::env::temp_dir()
+                .join("v")
+                .join("VID_20260117_141148_00_635.insv")
+                .display()
+                .to_string()
+        );
         assert_eq!(told(RKind::Export, &r.prog(0)), "export: starting the GPU");
         let t = Instant::now();
         r.v[0].live = Some(Snap {
@@ -2676,12 +2869,12 @@ mod tests {
     }
 
     /// The recording the fake's tests render.
-    const REC: &str = "VID_20260117_141148_00_635.insv";
+    pub(crate) const REC: &str = "VID_20260117_141148_00_635.insv";
 
     /// A run of the fake: in the state the test sets (queued at first) until cancelled, unless `stuck` (it ignores its
     /// stop); it holds the `.part` it was handed.
-    struct FRun {
-        stop: AtomicBool,
+    pub(crate) struct FRun {
+        pub(crate) stop: AtomicBool,
         stuck: AtomicBool,
         st: Mutex<RunSt>,
         part: media::part::Part,
@@ -2708,25 +2901,37 @@ mod tests {
 
     /// A backend for the checks: the catalog of [`cat`]; a check that answers a plan of `bytes` (or `fail`) and keeps
     /// what it was asked; a GPU state the test sets; a start that counts, waits `slow` ms and answers `start` (its
-    /// GPU then up, or failed for 60 s); a submit that keeps its runs; probes that count and answer `probe`; wedges
-    /// and trims recorded.
-    struct F {
+    /// GPU then up, or failed for 60 s); a submit that keeps its runs (running `on_submit` first, once, when the test
+    /// set it); probes that count and answer `probe`; wedges and trims recorded; a check that waits for `gate`'s word
+    /// (up to 10 s) when the test set one, a trim that waits for `trim_gate`'s word (or its sender's drop) likewise,
+    /// without a bound. Its device is number 0 (its runs' too) until a probe with `newer` set reaches a newer one, as
+    /// the window's render worker may: that probe answers 50 ms later, the number one on, and the next read of the
+    /// number still gives the old one (a poller's read made before, in the round that then finds the probe ended).
+    pub(crate) struct F {
         fail: Mutex<Option<String>>,
         bytes: AtomicU64,
-        gpu: Mutex<GpuSt>,
+        pub(crate) gpu: Mutex<GpuSt>,
         start: Mutex<Result<GpuInfo, String>>,
         slow: AtomicU64,
-        checks: AtomicUsize,
+        pub(crate) checks: AtomicUsize,
+        pub(crate) gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         starts: AtomicUsize,
         asked: Mutex<Option<Want>>,
-        runs: Mutex<Vec<Arc<FRun>>>,
+        pub(crate) runs: Mutex<Vec<Arc<FRun>>>,
         probe: Mutex<Result<(), String>>,
         probes: AtomicUsize,
         wedged: Mutex<Vec<(Lane, String)>>,
-        trims: AtomicUsize,
+        pub(crate) trims: AtomicUsize,
+        pub(crate) trim_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        on_submit: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        newer: AtomicBool,
+        /// the device's number, and the one the next read gives instead (once)
+        epoch: Mutex<(u64, Option<u64>)>,
+        /// it holds a device in the process ([`Render::held`])
+        pub(crate) held: AtomicBool,
     }
 
-    fn fake() -> Arc<F> {
+    pub(crate) fn fake() -> Arc<F> {
         Arc::new(F {
             fail: Mutex::default(),
             bytes: AtomicU64::new(1000),
@@ -2734,6 +2939,7 @@ mod tests {
             start: Mutex::new(Ok(info())),
             slow: AtomicU64::new(0),
             checks: AtomicUsize::new(0),
+            gate: Mutex::default(),
             starts: AtomicUsize::new(0),
             asked: Mutex::default(),
             runs: Mutex::default(),
@@ -2741,18 +2947,23 @@ mod tests {
             probes: AtomicUsize::new(0),
             wedged: Mutex::default(),
             trims: AtomicUsize::new(0),
+            trim_gate: Mutex::default(),
+            on_submit: Mutex::default(),
+            newer: AtomicBool::new(false),
+            epoch: Mutex::default(),
+            held: AtomicBool::new(false),
         })
     }
 
     impl F {
         /// Its `n`th run.
-        fn run(&self, n: usize) -> Arc<FRun> {
+        pub(crate) fn run(&self, n: usize) -> Arc<FRun> {
             self.runs.lock().unwrap()[n].clone()
         }
     }
 
     /// A GPU that encodes H.265 up to 8192 and H.264 up to 4096, RAFT there.
-    fn info() -> GpuInfo {
+    pub(crate) fn info() -> GpuInfo {
         let cap = |c: &str, m| Cap {
             codec: c.into(),
             min: [16, 16],
@@ -2772,7 +2983,7 @@ mod tests {
 
     /// Two presets, two codecs, two looks, two projections, two lens presets, one adjustment, two blur targets, the
     /// effects later.
-    fn cat() -> Catalog {
+    pub(crate) fn cat() -> Catalog {
         let r = |min, max, d| Range {
             min,
             max,
@@ -2914,7 +3125,11 @@ mod tests {
             cat()
         }
         fn check(&self, r: &Req) -> Result<Plan, String> {
+            let g = self.gate.lock().unwrap().take();
             self.checks.fetch_add(1, Relaxed);
+            if let Some(g) = g {
+                let _ = g.recv_timeout(Duration::from_secs(10));
+            }
             *self.asked.lock().unwrap() = Some(r.want.clone());
             if let Some(e) = self.fail.lock().unwrap().clone() {
                 return Err(e);
@@ -2969,7 +3184,16 @@ mod tests {
         }
         fn probe(&self) -> Result<(), String> {
             self.probes.fetch_add(1, Relaxed);
+            if self.newer.swap(false, Relaxed) {
+                std::thread::sleep(Duration::from_millis(50));
+                let mut e = self.epoch.lock().unwrap();
+                *e = (e.0 + 1, Some(e.0))
+            }
             self.probe.lock().unwrap().clone()
+        }
+        fn epoch(&self) -> u64 {
+            let mut e = self.epoch.lock().unwrap();
+            e.1.take().unwrap_or(e.0)
         }
         fn submit(
             &self,
@@ -2979,6 +3203,10 @@ mod tests {
             part: media::part::Part,
             lane: Lane,
         ) -> Result<Arc<dyn Run>, String> {
+            let f = self.on_submit.lock().unwrap().take();
+            if let Some(f) = f {
+                f()
+            }
             let r = Arc::new(FRun {
                 stop: AtomicBool::new(false),
                 stuck: AtomicBool::new(false),
@@ -2994,6 +3222,13 @@ mod tests {
         }
         fn trim(&self) {
             self.trims.fetch_add(1, Relaxed);
+            let g = self.trim_gate.lock().unwrap().take();
+            if let Some(g) = g {
+                let _ = g.recv();
+            }
+        }
+        fn held(&self) -> bool {
+            self.held.load(Relaxed)
         }
     }
 
@@ -3373,25 +3608,34 @@ mod tests {
         assert_eq!(e(call(&c, "export", nope.clone()).await), MEMORY);
         let rf = h.sim().unwrap().dir.join("mcp-renders");
         h.sh.jobs.lock().unwrap().r = Renders::load(rf).unwrap().0;
-        let rec = |until| Rec {
+        let rec = |secs, until| Rec {
             serial: None,
             n: 1,
             sent: true,
             seen: true,
             mode: "VIDEO_NORMAL".into(),
             at: Instant::now(),
+            secs,
             until,
             due: false,
             stop: None,
             sent_at: None,
         };
-        h.sh.st.lock().unwrap().rec = Some(rec(Some(Instant::now() + Duration::from_secs(60))));
+        let soon = Some(Instant::now() + Duration::from_secs(60));
+        h.sh.st.lock().unwrap().rec = Some(rec(Some(60.0), soon));
         let r = e(call(&c, "render_still", nope.clone()).await);
         assert!(
             r.starts_with("the camera records until ") && r.ends_with("render after it ends"),
             "{r}"
         );
-        h.sh.st.lock().unwrap().rec = Some(rec(None));
+        // its seconds not begun yet: the camera has not shown it capturing
+        h.sh.st.lock().unwrap().rec = Some(rec(Some(60.0), None));
+        let r = e(call(&c, "export", nope.clone()).await);
+        assert!(
+            r.starts_with("a timed recording of this host's waits for the camera to begin"),
+            "{r}"
+        );
+        h.sh.st.lock().unwrap().rec = Some(rec(None, None));
         h.sh.timed.store(true, Relaxed);
         let r = e(call(&c, "export", nope.clone()).await);
         assert!(
@@ -3697,7 +3941,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(w["path"], paths::shown(&a.join("a/b/clip.mp4")));
+        assert_eq!(
+            w["path"],
+            paths::shown(&a.join("a").join("b").join("clip.mp4"))
+        );
         let s = call(&c, "render_still", json!({ "path": p, "wait_s": 0 }))
             .await
             .unwrap();
@@ -4103,6 +4350,12 @@ mod tests {
             .unwrap();
         f.run(4).set(running(Phase::Frames, 6));
         reads(&c, &cv["job"], "running").await;
+        // an idle spell between the jobs above may have trimmed it already (under load the test's JPEG, or a still
+        // whose whole life the poller never saw and its preview, outlast `TRIM`): each trim is logged before it is
+        // made, and none is made while this job is unfinished
+        let n = (std::fs::read_to_string(&h.sim().unwrap().log).unwrap())
+            .matches("no render for")
+            .count();
         let x = call(&c, "job_cancel", json!({ "job": cv["job"] }))
             .await
             .unwrap();
@@ -4112,11 +4365,11 @@ mod tests {
         );
         // idle: sleep allowed again, the GPU trimmed once
         until(|| h.sh.keep.lock().unwrap().is_none()).await;
-        until(|| f.trims.load(Relaxed) == 1).await;
+        until(|| f.trims.load(Relaxed) == n + 1).await;
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_eq!(
             (f.trims.load(Relaxed), h.sh.rendering.load(Relaxed)),
-            (1, 0)
+            (n + 1, 0)
         );
         let log = std::fs::read_to_string(&h.sim().unwrap().log).unwrap();
         for l in [
@@ -4152,17 +4405,20 @@ mod tests {
         let x = call(&c, "export", json!({ "path": p, "name": "x" }))
             .await
             .unwrap();
+        h.sh.watch_quick(&x["job"], true);
         f.run(0).stuck.store(true, Relaxed);
         f.run(0).set(running(Phase::Frames, 3));
         // a still that does not move in its setup, stopped by a cancel
         let y = call(&c, "render_still", json!({ "path": p, "wait_s": 0 }))
             .await
             .unwrap();
+        h.sh.watch_quick(&y["job"], true);
         f.run(1).set(running(Phase::Setup, 0));
         // finishing its file
         let z = call(&c, "export", json!({ "path": p, "name": "z" }))
             .await
             .unwrap();
+        h.sh.watch_quick(&z["job"], true);
         f.run(2).set(running(Phase::Finishing, 10));
         let s = reads(&c, &y["job"], "failed").await;
         assert_eq!(s["error"], "stuck in setup: nothing for 1 s");
@@ -4243,6 +4499,7 @@ mod tests {
         let x = call(&c, "export", json!({ "path": p, "blur": "faces" }))
             .await
             .unwrap();
+        h.sh.watch_quick(&x["job"], true);
         let n = x["note"].as_str().unwrap();
         assert!(
             n.ends_with(
@@ -4331,6 +4588,7 @@ mod tests {
             "{n}"
         );
         // a pass that stops searching
+        h.sh.watch_quick(&y["job"], true);
         f.run(1).set(pass(3));
         let s = reads(&c, &y["job"], "failed").await;
         assert_eq!(s["error"], "stuck in detecting: nothing for 1 s");
@@ -4418,6 +4676,104 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A device lost while a job is being submitted on a headless host: the submit went to that device, so it cancels
+    /// the run it gets back (no run yet at the loss, so the loss's cancel missed it; after a false loss it would render
+    /// on into a `.part` settled away), and the job is settled failed with the loss. The log says this host's renders
+    /// stop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn submit_lost() {
+        let f = fake();
+        *f.gpu.lock().unwrap() = GpuSt::Ready(info());
+        let (h, c, d) = setup(&f, "sublost").await;
+        let p = d.join(REC).display().to_string();
+        let w = Arc::downgrade(&h);
+        *f.on_submit.lock().unwrap() = Some(Box::new(move || {
+            if let Some(h) = w.upgrade() {
+                h.sh.lost("a test's loss", 0)
+            }
+        }));
+        let x = call(&c, "export", json!({ "path": p })).await.unwrap();
+        assert!(
+            f.on_submit.lock().unwrap().is_none(),
+            "the loss came in its submit"
+        );
+        assert!(f.run(0).stop.load(Relaxed), "its run not cancelled");
+        let s = reads(&c, &x["job"], "failed").await;
+        assert_eq!(s["error"], "the GPU device was lost (a test's loss)");
+        let log = std::fs::read_to_string(&h.sim().unwrap().log).unwrap();
+        assert!(
+            log.contains("the GPU device was lost (a test's loss): this host's renders stop"),
+            "{log}"
+        );
+        drop(c);
+        h.shutdown().await;
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A GPU that reads dead, no probe asked: the poller stops every run of this host (the in-process engine's one
+    /// device), each failing as the device was lost.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reads_dead() {
+        let f = fake();
+        *f.gpu.lock().unwrap() = GpuSt::Ready(info());
+        let (h, c, d) = setup(&f, "rdead").await;
+        let p = d.join(REC).display().to_string();
+        let x = call(&c, "export", json!({ "path": p })).await.unwrap();
+        *f.gpu.lock().unwrap() = GpuSt::Dead("the device is gone".into());
+        let s = reads(&c, &x["job"], "failed").await;
+        assert_eq!(s["error"], "the GPU device was lost (the device is gone)");
+        assert!(f.run(0).stop.load(Relaxed));
+        assert_eq!(f.probes.load(Relaxed), 0);
+        drop(c);
+        h.shutdown().await;
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A failed probe that reached a newer device than the poller's round had read before it found the probe ended
+    /// (the window's render worker started another meanwhile, whose loss is its own) stops no run of the device
+    /// before: the export goes on and ends done, no loss is said and no probe follows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn probe_newer() {
+        let f = fake();
+        *f.gpu.lock().unwrap() = GpuSt::Ready(info());
+        let (h, c, d) = setup(&f, "pnewer").await;
+        let p = d.join(REC).display().to_string();
+        let x = call(&c, "export", json!({ "path": p })).await.unwrap();
+        // queued all along: no watchdog (it would cancel a run that keeps still and probe)
+        until(|| f.runs.lock().unwrap().len() == 1).await;
+        f.newer.store(true, Relaxed);
+        *f.probe.lock().unwrap() = Err("the readback timed out".into());
+        *f.gpu.lock().unwrap() = GpuSt::Ready(GpuInfo {
+            suspect: true,
+            ..info()
+        });
+        until(|| f.epoch.lock().unwrap().0 == 1).await;
+        // longer than the grace a loss's mark gives
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!f.run(0).stop.load(Relaxed), "its run cancelled");
+        reads(&c, &x["job"], "queued").await;
+        assert!(
+            f.epoch.lock().unwrap().1.is_none(),
+            "a round read the old number"
+        );
+        assert_eq!(f.probes.load(Relaxed), 1);
+        let dst = h.agent().join("VID_20260117_141148_00_635_p360.mp4");
+        publish(&f.run(0), &dst, b"12345");
+        f.run(0).set(RunSt::Done {
+            frames: 10,
+            secs: 2.0,
+            bytes: 5,
+            concealed: 0,
+            found: None,
+        });
+        reads(&c, &x["job"], "done").await;
+        let log = std::fs::read_to_string(&h.sim().unwrap().log).unwrap();
+        assert!(!log.contains("the GPU device was lost"), "{log}");
+        drop(c);
+        h.shutdown().await;
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// The host's end cancels its renders and settles each by identity: one that stops at once, one stuck in the
     /// driver at the deadline, its `.part` removed (its writer would go on into an orphan inode). The records, saved,
     /// say why; idle sleep is allowed again; nothing is left in the agent folder.
@@ -4460,6 +4816,99 @@ mod tests {
             log.contains(&format!("export {yj} still in frames at the host's end")),
             "{log}"
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The window's Stop cancels an attached host's render as `job_cancel` does; the renders of a host attached to
+    /// x5desk's window end with the window's: cancelled, "x5desk's window closed", no file left.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn window_closed() {
+        let f = fake();
+        *f.gpu.lock().unwrap() = GpuSt::Ready(info());
+        let d = std::env::temp_dir().join(format!("x5desk-mcp-rs-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(REC), b"x").unwrap();
+        let w = d.join("w");
+        let s = crate::sim::Sim::new(&crate::sim::Opts {
+            dir: Some(w.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let tap = cam::camera::Taps::default();
+        let cw = cam::capture::Worker::spawn(|| {});
+        let cam = cam::camera::Worker::spawn(
+            s.connect(),
+            Default::default(),
+            cam::album::Cache::at(None),
+            Arc::default(),
+            false,
+            tap.clone(),
+            || {},
+        );
+        let h = Host::attach(
+            Opts {
+                dir: Some(w.clone()),
+                tiers: Some(Source::Fixed(Tiers::parse("read,local").unwrap())),
+                allow: vec![d.clone()],
+                backend: Backend {
+                    render: Some(f.clone()),
+                },
+                ..Default::default()
+            },
+            crate::host::Attach {
+                cam: cam.tx.clone(),
+                cap: cw.tx.clone(),
+                tap,
+                queue: dl::Ro::new(&Default::default()),
+                auto: Arc::default(),
+                sim: true,
+                uses: Arc::new(|| false),
+                encoding: Arc::new(|| None),
+                shown: Arc::default(),
+                player: None,
+            },
+        )
+        .await
+        .unwrap();
+        std::fs::create_dir_all(h.agent()).unwrap();
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (r, wr) = tokio::io::split(b);
+        let hh = h.clone();
+        tokio::spawn(async move { hh.serve(r, wr, "test", None).await });
+        let c = ().serve(a).await.unwrap();
+        let p = d.join(REC).display().to_string();
+        let k = call(&c, "export", json!({ "path": p })).await.unwrap();
+        until(|| f.runs.lock().unwrap().len() == 1).await;
+        assert_eq!(h.stop_jobs(), 1);
+        assert!(f.run(0).stop.load(Relaxed), "its run told to stop");
+        let r = call(&c, "job_wait", json!({ "job": k["job"], "wait_s": 5 }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&r["state"], &r["finished"]),
+            (&json!("cancelled"), &json!(true)),
+            "{r}"
+        );
+        assert!(h.unfinished().is_empty());
+        let j = call(&c, "export", json!({ "path": p })).await.unwrap();
+        until(|| f.runs.lock().unwrap().len() == 2).await;
+        let u = h.unfinished();
+        assert_eq!((u.renders.len(), u.renders[0].1), (1, "export"), "{u:?}");
+        h.shutdown().await;
+        let end = {
+            let jobs = h.sh.jobs.lock().unwrap();
+            let r = jobs.r.v.iter().find(|r| r.h == j["job"]).unwrap();
+            r.end.clone().unwrap()
+        };
+        assert_eq!(
+            (end.state.as_str(), end.err.as_str()),
+            ("cancelled", crate::host::CLOSED)
+        );
+        assert!(f.run(1).stop.load(Relaxed));
+        let dst = PathBuf::from(j["path"].as_str().unwrap());
+        assert!(!dst.exists() && !media::part::of(&dst).exists());
+        drop((cam, cw, s));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

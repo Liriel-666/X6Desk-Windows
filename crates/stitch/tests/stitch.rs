@@ -802,7 +802,7 @@ fn synthetic() {
     let draw = |pv: &Preview, v: &View, src: Input| {
         let mut enc = g.dev.create_command_encoder(&Default::default());
         if let Input::Lenses(s) = src {
-            pv.colour(&mut enc, s);
+            pv.colour(&mut enc, s, false);
         }
         pv.render(&mut enc, &tv, [128, 64], v, src);
         g.q.submit([enc.finish()]);
@@ -1026,7 +1026,7 @@ fn p010() {
         let [vw, vr, vp, vn] = [&whole, &rect, &planes, &nv].map(|src| {
             let src = [&src[0], &src[1]];
             let mut enc = g.dev.create_command_encoder(&Default::default());
-            pv.colour(&mut enc, src);
+            pv.colour(&mut enc, src, false);
             pv.render(&mut enc, &tv, [128, 64], &v, src);
             g.q.submit([enc.finish()]);
             stitch::read_texture(&g.dev, &g.q, &t)
@@ -1467,7 +1467,7 @@ fn preview() {
     pv.pose(&pose);
     // the frame's passes, as a player records them for each new frame (the seam's low band)
     let mut enc = g.dev.create_command_encoder(&Default::default());
-    pv.colour(&mut enc, src);
+    pv.colour(&mut enc, src, false);
     g.q.submit([enc.finish()]);
     let (w, h) = (1920u32, 1080u32);
     let t = texture(&g, w, h, wgpu::TextureFormat::Rgba8Unorm);
@@ -1531,7 +1531,7 @@ fn preview() {
     );
     pv.pose(&pose);
     let ms = time(&g, 50, |e| {
-        pv.colour(e, src);
+        pv.colour(e, src, false);
         pv.render(e, &tv, [w, h], &views[0], src)
     });
     eprintln!("preview perspective + colour fit {w}x{h}: {ms:.3} ms/frame");
@@ -1957,7 +1957,7 @@ fn ring() {
         );
         pv.pose(&framing(&c.meta));
         let mut enc = g.dev.create_command_encoder(&Default::default());
-        pv.colour(&mut enc, src);
+        pv.colour(&mut enc, src, false);
         pv.render(&mut enc, &tv, [n as u32; 2], &v, src);
         g.q.submit([enc.finish()]);
         let px = stitch::read_texture(&g.dev, &g.q, &t);

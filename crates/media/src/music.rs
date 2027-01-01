@@ -1,18 +1,20 @@
-//! Music import: MP3, FLAC, WAV, Ogg Vorbis and AAC (ADTS) through symphonia, M4A / MP4 AAC through our demuxer
-//! and symphonia's AAC decoder (symphonia 0.5 ignores MP4 edit lists, which carry the encoder delay); decoded to
-//! interleaved f32 stereo at 48 kHz (mono plays on both sides, more channels mix down: centres and the other
-//! sides at −3 dB as in ITU-R BS.775, no LFE, so peaks may pass 1.0). Gapless: the MP3 and Vorbis decoders trim the
-//! delay and padding the container gives, the edit list trims M4A (fragmented too). HE-AAC plays its AAC-LC core
-//! (symphonia 0.5 has no SBR): in time, but band-limited to a quarter of the output rate.
+//! Music import: MP3, FLAC, WAV, Ogg Vorbis and AAC (ADTS) through symphonia, M4A / MP4 AAC through our demuxer and
+//! symphonia's AAC decoder (symphonia 0.5 ignores MP4 edit lists, which carry the encoder delay), heard on two by its
+//! layout ([`Aac::stereo`]); decoded to interleaved f32 stereo at 48 kHz (mono plays on both sides, more channels mix
+//! down: centres and the other sides at −3 dB as in ITU-R BS.775, no LFE, so peaks may pass 1.0:
+//! [`crate::foa::bs775`]; ambisonic AAC in an M4A, such as the X5's 360° audio, plays its W on both). Gapless: the MP3
+//! and Vorbis decoders trim the delay and padding the container gives, the edit list trims M4A (fragmented too). HE-AAC
+//! plays its AAC-LC core (symphonia 0.5 has no SBR): in time, but band-limited to a quarter of the output rate.
 
 use crate::{
     audio::Aac,
+    foa,
     mp4::{Codec, Mp4},
     resample::Resampler,
 };
 use std::{fs::File, io, path::Path};
 use symphonia::core::{
-    audio::{Channels, SampleBuffer},
+    audio::SampleBuffer,
     codecs::{CODEC_TYPE_NULL, Decoder, DecoderOptions},
     errors::Error,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
@@ -85,9 +87,6 @@ fn mp4(path: &Path) -> Option<Src> {
         .iter()
         .position(|t| matches!(t.codec, Codec::Aac { .. }))?;
     let k = &m.tracks[t];
-    let Codec::Aac { asc, .. } = &k.codec else {
-        unreachable!()
-    };
     // media time of the first sample: 0 but in a fragment that starts later (`tfdt`)
     let d0 = k.samples.first().map_or(0, |s| s.dts.max(0) as u64);
     let total = d0 + k.samples.iter().map(|s| s.dur as u64).sum::<u64>();
@@ -100,7 +99,7 @@ fn mp4(path: &Path) -> Option<Src> {
         }
         None => (d0, total),
     };
-    let aac = Aac::new(asc).ok()?;
+    let aac = Aac::of(k).ok()?;
     let [pos, first, end] = [d0, first, end].map(|x| scale(x, aac.rate, k.timescale));
     Some(Src::Mp4 {
         aac,
@@ -244,35 +243,7 @@ impl Music {
                         *b = SampleBuffer::new(d.capacity() as u64, *d.spec());
                     }
                     // stereo weights per channel (in mask order, as the buffer interleaves them)
-                    let (mut w, cs) = ([[0f32; 2]; 32], d.spec().channels);
-                    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
-                    let l = Channels::REAR_LEFT
-                        | Channels::FRONT_LEFT_CENTRE
-                        | Channels::SIDE_LEFT
-                        | Channels::TOP_FRONT_LEFT
-                        | Channels::TOP_REAR_LEFT
-                        | Channels::REAR_LEFT_CENTRE
-                        | Channels::FRONT_LEFT_WIDE
-                        | Channels::FRONT_LEFT_HIGH;
-                    let r = Channels::REAR_RIGHT
-                        | Channels::FRONT_RIGHT_CENTRE
-                        | Channels::SIDE_RIGHT
-                        | Channels::TOP_FRONT_RIGHT
-                        | Channels::TOP_REAR_RIGHT
-                        | Channels::REAR_RIGHT_CENTRE
-                        | Channels::FRONT_RIGHT_WIDE
-                        | Channels::FRONT_RIGHT_HIGH;
-                    for (w, p) in w.iter_mut().zip(cs.iter()) {
-                        *w = match p {
-                            _ if c == 1 => [1.0, 1.0],
-                            Channels::FRONT_LEFT => [1.0, 0.0],
-                            Channels::FRONT_RIGHT => [0.0, 1.0],
-                            Channels::LFE1 | Channels::LFE2 => [0.0, 0.0],
-                            _ if l.contains(p) => [H, 0.0],
-                            _ if r.contains(p) => [0.0, H],
-                            _ => [H, H],
-                        };
-                    }
+                    let w = foa::bs775(d.spec().channels);
                     b.copy_interleaved_ref(d);
                     // the packet's time places its output (a Vorbis decoder fresh from a seek outputs nothing for
                     // its first packet, so counting decoded frames from the seek point would run early)
@@ -281,14 +252,9 @@ impl Music {
                         .saturating_sub((pkt.ts as f64 * *tick).round() as u64)
                         .min((s.len() / c) as u64) as usize;
                     self.ch = c;
-                    // 0 + x·1 + y·0 = x: mono and stereo pass bit-exact
-                    self.tmp.extend(s[a * c..].chunks_exact(c).flat_map(|f| {
-                        let mut o = [0f32; 2];
-                        for (x, w) in f.iter().zip(&w) {
-                            o = [o[0] + x * w[0], o[1] + x * w[1]];
-                        }
-                        o
-                    }));
+                    // mono and stereo pass bit-exact
+                    self.tmp
+                        .extend(s[a * c..].chunks_exact(c).flat_map(|f| foa::mix(f, &w)));
                     break true;
                 },
                 Src::Mp4 {
@@ -306,9 +272,9 @@ impl Music {
                     match k.samples.get(*i) {
                         Some(sm) if *pos < *end => {
                             m.read(sm, pkt)?;
-                            let (c, p0) = (aac.ch as usize, *pos);
+                            let p0 = *pos;
                             *i += 1;
-                            let s = match aac.decode(pkt) {
+                            let s = match aac.stereo(pkt) {
                                 Ok(s) => s,
                                 // a damaged frame: silence of its length keeps the timing
                                 Err(_) => {
@@ -320,15 +286,12 @@ impl Music {
                                 }
                             };
                             // the decoded length places the next frame: scaled ticks may round apart
-                            *pos += (s.len() / c) as u64;
+                            *pos += (s.len() / 2) as u64;
                             let (a, b) =
                                 ((*from).max(p0) - p0, (*end).min(*pos).saturating_sub(p0));
                             if a < b {
-                                self.tmp.extend(
-                                    s[a as usize * c..b as usize * c]
-                                        .chunks_exact(c)
-                                        .flat_map(|f| [f[0], f[(c > 1) as usize]]),
-                                );
+                                self.tmp
+                                    .extend_from_slice(&s[2 * a as usize..2 * b as usize]);
                             }
                             true
                         }
@@ -425,7 +388,7 @@ mod tests {
     use crate::{
         aacenc::Enc,
         mux::Mux,
-        tests::{out, tool},
+        tests::{encoder, fixtures, m4a, out, tool},
     };
     use std::f64::consts::TAU;
 
@@ -511,6 +474,9 @@ mod tests {
                 25.0,
             ),
         ] {
+            if name.ends_with(".ogg") && !encoder("libvorbis") {
+                continue;
+            }
             let f = d.join(name);
             let o = if name == "dash.m4a" {
                 d.join("dash.mpd")
@@ -522,7 +488,18 @@ mod tests {
             ];
             a.extend_from_slice(args);
             a.push(o.to_str().unwrap());
-            tool("ffmpeg", &a);
+            // in `d`: the DASH muxer writes `-single_file_name` beside the manifest on Linux and macOS, on Windows
+            // into ffmpeg's working directory
+            let x = std::process::Command::new("ffmpeg")
+                .args(&a)
+                .current_dir(&d)
+                .output()
+                .unwrap();
+            assert!(
+                x.status.success(),
+                "ffmpeg {a:?}: {}",
+                String::from_utf8_lossy(&x.stderr)
+            );
             let y = load(&f).unwrap();
             let len = y.len() / 2;
             // offset against the exact signal (search ±3000 frames), then SNR over the middle
@@ -584,7 +561,8 @@ mod tests {
     }
 
     /// More channels mix down: each 5.1 channel carries its own tone; left takes front left as it is, centre and the
-    /// left surround (back or side) at −3 dB, right the mirror image, the LFE neither.
+    /// left surround (back or side) at −3 dB, right the mirror image, the LFE neither. AAC in an M4A too (`Aac::stereo`
+    /// through our demuxer; at 512 kbit/s ffmpeg's encoder itself loses 2 % of a tone).
     #[test]
     fn downmix() {
         let d = out().join("music");
@@ -614,7 +592,17 @@ mod tests {
                 &["-c:a", "libvorbis", "-q:a", "6"][..],
                 0.02,
             ),
+            (
+                "s51.m4a",
+                "5.1",
+                "B",
+                &["-c:a", "aac", "-b:a", "768k", "-aac_pns", "0"][..],
+                0.02,
+            ),
         ] {
+            if name.ends_with(".ogg") && !encoder("libvorbis") {
+                continue;
+            }
             let f = d.join(name);
             // by name: join would match the mono inputs (FC) to the centre first
             let fc = format!(
@@ -678,6 +666,9 @@ mod tests {
             ("seek.mp3", &["-c:a", "libmp3lame", "-b:a", "160k"][..], 4.0),
             ("seek.ogg", &["-c:a", "libvorbis", "-q:a", "5"][..], 4.0),
         ] {
+            if name.ends_with(".ogg") && !encoder("libvorbis") {
+                continue;
+            }
             let f = d.join(name);
             let mut a = vec![
                 "-v",
@@ -777,5 +768,48 @@ mod tests {
             );
             assert!(y.len() == 2 * 144000 && y == base && m.duration == 3.0 && worst == 0.0);
         }
+    }
+
+    /// M4A music is heard on two by its layout (`Aac::stereo`): a mono track on both sides, a stereo one as it is, 360°
+    /// audio (four channels) as W on both, bit-exact with the decoder's planes (48 kHz: no resampling). A track the
+    /// decoder refuses (a PCE's layout) is left to symphonia: it fails as the same file does under a name the M4A path
+    /// does not take. The tracks: the workspace encoder's.
+    #[test]
+    fn m4a_on_two() {
+        for ch in [1, 2, 4] {
+            let f = fixtures().join(format!("music-{ch}-{}.m4a", std::process::id()));
+            let asc = m4a(&f, ch);
+            let m = Mp4::open(&f).unwrap();
+            let (mut a, mut b, mut want) = (Aac::new(&asc).unwrap(), vec![], vec![]);
+            let c = ch as usize;
+            for s in &m.tracks[0].samples {
+                m.read(s, &mut b).unwrap();
+                want.extend(a.decode(&b).unwrap().chunks_exact(c).flat_map(|f| match c {
+                    4 => [foa::X5.w * f[0]; 2],
+                    _ => [f[0], f[c - 1]],
+                }));
+            }
+            let (got, mu) = (load(&f).unwrap(), Music::open(&f).unwrap());
+            std::fs::remove_file(&f).unwrap();
+            let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            println!(
+                "{ch} channel(s): {} frames, {} as decoded",
+                got.len() / 2,
+                want.len() / 2
+            );
+            assert_eq!((mu.rate, mu.ch), (48000, c));
+            assert_eq!(bits(&got), bits(&want), "{ch} channel(s)");
+            assert!(got.iter().any(|x| x.abs() > 0.1), "{ch} channel(s): silent");
+        }
+        let f = fixtures().join(format!("music-pce-{}.m4a", std::process::id()));
+        let g = f.with_extension("x5");
+        m4a(&f, 0);
+        std::fs::copy(&f, &g).unwrap();
+        let (a, b) = (Music::open(&f).err(), Music::open(&g).err());
+        std::fs::remove_file(&f).unwrap();
+        std::fs::remove_file(&g).unwrap();
+        let (a, b) = (a.unwrap(), b.unwrap());
+        println!("a PCE: {a}");
+        assert_eq!((a.kind(), a.to_string()), (b.kind(), b.to_string()));
     }
 }

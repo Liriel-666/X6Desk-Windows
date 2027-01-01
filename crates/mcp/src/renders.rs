@@ -14,6 +14,7 @@ use media::part::{Id, Settled};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
@@ -214,8 +215,9 @@ pub fn steps(s: &RunSt) -> u64 {
 pub struct Prog {
     /// `queued`, `running`, `done`, `failed`, `cancelled`, as for downloads
     pub state: &'static str,
-    /// unfinished only: `gpu_starting` (no lane yet), `waiting` (queued in its lane), `detecting` (the blur pass),
-    /// `setting_up`, `compiling` (the first RAFT flow), `frames`, `finishing`
+    /// unfinished only: `gpu_starting` (no lane yet), `window_encoding` (held back while x5desk's window encodes:
+    /// [`Renders::waits`]), `waiting` (queued in its lane), `detecting` (the blur pass), `setting_up`, `compiling` (the
+    /// first RAFT flow), `frames`, `finishing`
     pub phase: Option<&'static str>,
     /// output frames there, and in all
     pub done: u64,
@@ -250,6 +252,7 @@ impl Prog {
 
 fn phase(p: Phase) -> &'static str {
     match p {
+        Phase::Waiting => "window_encoding",
         Phase::Detecting => "detecting",
         Phase::Setup => "setting_up",
         Phase::Compiling => "compiling",
@@ -269,6 +272,9 @@ pub struct Renders {
     saved: String,
     /// the host ends: no job is reserved any more
     pub closing: bool,
+    /// this host's exports held back before their lanes while x5desk's window encodes, by handle: what it encodes
+    /// ("x5desk's window is encoding: …"); memory only
+    pub waits: HashMap<String, String>,
 }
 
 impl Renders {
@@ -281,6 +287,7 @@ impl Renders {
             file: Some(file),
             saved,
             closing: false,
+            waits: HashMap::new(),
         };
         Ok((r, bad))
     }
@@ -319,7 +326,8 @@ impl Renders {
 
     /// Record `i`'s state: its end once written; else the poller's snapshot, a run that ended and is not settled yet
     /// (or a still whose preview is to come) still finishing; with neither, this host's job before its lane
-    /// (`gpu_starting`: [`Renders::settle`] leaves no earlier host's record without an end).
+    /// (`gpu_starting`: [`Renders::settle`] leaves no earlier host's record without an end; `window_encoding` while
+    /// its host holds it back, [`Renders::waits`]).
     pub fn prog(&self, i: usize) -> Prog {
         let r = &self.v[i];
         let age = SystemTime::now().duration_since(r.at);
@@ -362,7 +370,15 @@ impl Renders {
                 ..base
             };
         }
-        let Some(s) = &r.live else { return base };
+        let Some(s) = &r.live else {
+            return match self.waits.contains_key(&r.h) {
+                true => Prog {
+                    phase: Some(phase(Phase::Waiting)),
+                    ..base
+                },
+                false => base,
+            };
+        };
         let ending = Prog {
             state: "running",
             phase: Some("finishing"),
@@ -458,6 +474,7 @@ impl Renders {
     pub fn end(&mut self, h: &str, end: End) {
         if let Some(i) = self.v.iter().position(|r| r.h == h) {
             let mut r = self.v.remove(i);
+            self.waits.remove(h);
             r.end = Some(end);
             self.v.push(r);
             self.prune()
@@ -489,7 +506,12 @@ pub(crate) mod tests {
             h: String::new(),
             kind: Kind::Export,
             at: SystemTime::now(),
-            src: vec!["/v/VID_20260117_141148_00_635.insv".into()],
+            // absolute where the test runs: `/v/…` has no drive on Windows
+            src: vec![
+                std::env::temp_dir()
+                    .join("v")
+                    .join("VID_20260117_141148_00_635.insv"),
+            ],
             dst: dst.into(),
             part: None,
             lane: Lane::Export,

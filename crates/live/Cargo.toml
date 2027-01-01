@@ -16,6 +16,24 @@ ash.workspace = true
 video.workspace = true
 wgpu.workspace = true
 
+# Syphon (`syphon.rs`): the framework opened at run time (dlopen) and called through objc2, on wgpu's Metal queue;
+# block2, IOSurface and the run loop for its in-process client and directory; the OBS transport (Mach, `obs_mach.rs`)
+# and the IOSurface ring (`iosurf.rs`)
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+mach2 = "0.6"
+wgpu-hal = { workspace = true, features = ["metal"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSNotification", "NSString"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFRunLoop", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "objc2", "IOSurfaceRef", "IOSurfaceTypes", "libc", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-io-surface", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes"] }
+
 # tests/rtmp.rs: the listener guard's signals
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
+
+# the tests' tools (ffmpeg, lsof, gst-launch) start with their stdio only, as the app's children do
+[dev-dependencies]
+child.workspace = true

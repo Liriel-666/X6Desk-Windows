@@ -1,9 +1,11 @@
 //! The call log, `<cache>/x5desk/mcp.log` (0600 on unix): one scrubbed line per tool call (UTC time, client, tool,
 //! an argument summary, ok or the error, ms), and the host's own events. At 1 MB it moves to `mcp.log.1` and starts
-//! over. A failing write is said once on stderr and otherwise ignored.
+//! over. A failing write is said once on stderr and otherwise ignored. The newest calls' lines, scrubbed as written,
+//! are kept in memory too ([`Log::calls`]: the window's recent calls).
 
 use crate::scrub::Secrets;
 use std::{
+    collections::VecDeque,
     fs::{File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -13,6 +15,9 @@ use std::{
 
 /// Where a log moves to `.1`.
 pub const MAX: u64 = 1 << 20;
+
+/// Calls kept in memory ([`Log::calls`]).
+pub const RING: usize = 20;
 
 /// `<cache>/x5desk/mcp.log`.
 pub fn file() -> Option<PathBuf> {
@@ -25,6 +30,8 @@ pub struct Log {
     s: Secrets,
     /// the open file and its length; whether a failure was said
     f: Mutex<(Option<(File, u64)>, bool)>,
+    /// the newest calls' lines as scrubbed, and when
+    ring: Mutex<VecDeque<(SystemTime, String)>>,
 }
 
 /// `2026-11-04 12:34:56Z` for a time since the epoch.
@@ -75,6 +82,7 @@ impl Log {
             path,
             s,
             f: Mutex::new((None, false)),
+            ring: Mutex::default(),
         }
     }
 
@@ -85,12 +93,22 @@ impl Log {
 
     /// Appends `line` (scrubbed, newlines flattened) after the time.
     pub fn line(&self, line: &str) {
+        self.put(line, false)
+    }
+
+    /// [`Log::line`]; a call's (`call`) also into the ring, as scrubbed.
+    fn put(&self, line: &str, call: bool) {
+        let now = SystemTime::now();
+        let x = self.s.scrub(&line.replace(['\n', '\r'], " ")).into_owned();
+        if call {
+            let mut r = self.ring.lock().unwrap();
+            if r.len() >= RING {
+                r.pop_front();
+            }
+            r.push_back((now, x.clone()))
+        }
         let Some(p) = &self.path else { return };
-        let l = format!(
-            "{} {}\n",
-            utc(SystemTime::now()),
-            self.s.scrub(&line.replace(['\n', '\r'], " "))
-        );
+        let l = format!("{} {x}\n", utc(now));
         let mut g = self.f.lock().unwrap();
         let r = (|| {
             if g.0.as_ref().is_some_and(|f| f.1 + l.len() as u64 > MAX) {
@@ -115,14 +133,21 @@ impl Log {
         }
     }
 
-    /// One tool call: `client tool args ok|error: … ms`; `args` cut to 300 characters.
+    /// One tool call: `client tool args ok|error: … ms`; `args` scrubbed, then cut to 300 characters (a secret the
+    /// cut splits is masked whole).
     pub fn call(&self, client: &str, tool: &str, args: &str, err: Option<&str>, ms: f64) {
+        let args = self.s.scrub(args);
         let a: String = match args.chars().count() > 300 {
             true => args.chars().take(300).chain("…".chars()).collect(),
-            false => args.into(),
+            false => args.into_owned(),
         };
         let r = err.map_or("ok".into(), |e| format!("error: {e}"));
-        self.line(&format!("{client} {tool} {a} {r} {ms:.0} ms"))
+        self.put(&format!("{client} {tool} {a} {r} {ms:.0} ms"), true)
+    }
+
+    /// The newest [`RING`] calls' lines, oldest first, scrubbed as the log has them (without the time).
+    pub fn calls(&self) -> Vec<(SystemTime, String)> {
+        self.ring.lock().unwrap().iter().cloned().collect()
     }
 }
 
@@ -167,6 +192,30 @@ mod tests {
                 .mode();
             assert_eq!(m & 0o777, 0o600);
         }
+        // the ring has the call as scrubbed, not the other lines
+        l.line("host hunter22 started");
+        let c = l.calls();
+        assert_eq!(c.len(), 1);
+        assert_eq!(
+            c[0].1,
+            "stdio status {\"pw\":\"[redacted]\"} error: bad [redacted] 1 ms"
+        );
+        // a secret across the cut at 300 characters: masked whole, no part of it kept
+        l.call(
+            "stdio",
+            "file_info",
+            &format!("{{\"path\":\"{}hunter22\"}}", "y".repeat(285)),
+            None,
+            2.0,
+        );
+        let c = l.calls();
+        assert!(!c[1].1.contains("hunt"), "{c:?}");
+        assert!(
+            c[1].1.contains("[redacted]") || c[1].1.ends_with("… ok 2 ms"),
+            "{c:?}"
+        );
+        let t = std::fs::read_to_string(d.join("mcp.log")).unwrap();
+        assert!(!t.contains("hunt"), "{t}");
         let long = "x".repeat(1000);
         for _ in 0..1100 {
             l.line(&long);

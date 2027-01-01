@@ -4,9 +4,12 @@
 //! against the backend's [`Catalog`], reserves the output's `.part` and keeps the records; the backend resolves the
 //! source ([`Render::check`]), starts the device once per process ([`Render::start`]) and runs the jobs on its lanes
 //! ([`Render::submit`]). `check`, `start`, `submit`, `probe`, `wedge` and `trim` block and run on `spawn_blocking`;
-//! `catalog`, `gpu` and [`Run`]'s calls are quick and called inline, inside `catch_unwind`, with no lock of mcp held.
+//! `catalog`, `gpu`, `epoch`, `isolated` and [`Run`]'s calls are quick and called inline, inside `catch_unwind`, with
+//! no lock of mcp held.
 //! A blurred job ([`Plan::blur`]) runs its detection pass first ([`Phase::Detecting`], the frames it searched in
-//! [`RunSt::Running`]) and ends done with what it found ([`Found`]).
+//! [`RunSt::Running`]) and ends done with what it found ([`Found`]). The plain data crosses a process boundary too: a
+//! host of x5desk's window renders through `remote::Remote`, which hands every call to `x5desk mcp render-worker`
+//! (`worker`) as a JSON line, so the requests, plans, states and the GPU's info are serde.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -56,11 +59,12 @@ pub trait Render: Send + Sync + 'static {
     /// A snapshot cloned under a short lock; never waits for a start.
     fn gpu(&self) -> GpuSt;
     /// What `x5desk mcp gpu-check` runs in the child (the self-test's steps 1-5); never attaches burn. Passes over the
-    /// adapters in `skip` (matched by vendor, device and driver) and calls `on` with each other one before it touches
-    /// it. Err: the step that failed and why.
+    /// adapters in `skip` (matched by name, vendor, device and driver: Metal reports vendor 0, device 0 and no driver
+    /// for every adapter) and calls `on` with each other one before it touches it. Err: the step that failed and why.
     fn selftest(&self, skip: &[Adapter], on: &dyn Fn(&Adapter)) -> Result<GpuInfo, (u8, String)>;
-    /// `poll(Poll)` (errors once lost), then a scoped 4 × 4 clear and readback whose wait is bounded (5 s). Err: the
-    /// device is lost, and `gpu` reads `Dead` from then on (mcp's poller stops this host's runs either way).
+    /// `poll(Poll)` (errors once lost), then a scoped 4 × 4 clear and readback whose wait is bounded (5 s), of the
+    /// device in use when it is called. Err: the device is lost, and `gpu` reads `Dead` from then on (mcp's poller
+    /// stops that device's runs either way, if [`Render::epoch`] read after the probe gives the number it began under).
     fn probe(&self) -> Result<(), String>;
     /// Queues checked `r` on `lane`, writing into `part` (the reserved `<dst>.part`) and publishing `dst`. Quick (a
     /// header read, a channel send). Err: refused (not `Ready`, the lane wedged or gone); `part` dropped.
@@ -77,6 +81,38 @@ pub trait Render: Send + Sync + 'static {
     /// Idle for 5 min: the decoder bin freed, the lanes' RAFT models and the blur's detectors dropped unless in use
     /// (they load again, about 150 ms and 20 ms).
     fn trim(&self);
+    /// The host's end, its runs cancelled: a backend with a process of its own ends it (blocking; it returns within
+    /// `bound` and a short grace for a killed process to be reaped, `remote`'s `REAP`, 2 s: runs it had then end
+    /// cancelled, their `.part`s left as a crash leaves them) and starts none after it. The in-process engine keeps
+    /// its device and lanes: nothing.
+    fn end(&self, _bound: Duration) {}
+    /// Calls may start the backend's process again after [`Render::end`]: x5desk's window's next host gets the same
+    /// backend (one that ended before it served: its camera another process's). Quick. The in-process engine: nothing.
+    fn reopen(&self) {}
+    /// Whether the backend holds a GPU device in this process, which only the process's end lets go of: the in-process
+    /// engine keeps its device for good once it opened one. A front whose host yielded to x5desk's window then starts
+    /// its process again (`front`). Called once that host ended: it may wait a few seconds for a GPU start under way
+    /// (halted by the host's end) to end. A backend with a process of its own: false.
+    fn held(&self) -> bool {
+        false
+    }
+    /// The host's log for the backend's own lines from the host's start on (none: the host ended, lines held for the
+    /// next): a backend with a process of its own says there what it says before a GPU start too (the process's
+    /// start, its end, its stderr). Quick. The in-process engine's lines come through [`Start::log`]: nothing.
+    fn log(&self, _sink: Option<Arc<dyn Fn(String) + Send + Sync>>) {}
+    /// Which device [`Render::gpu`] reads, by number; it never goes down. Quick. A backend with processes of its own
+    /// counts them (the window's render worker starts another after a loss), so the host's poller handles the next
+    /// one's loss too and a loss stops only the runs on that device ([`Run::epoch`]); the in-process engine keeps its
+    /// one device for good: 0.
+    fn epoch(&self) -> u64 {
+        0
+    }
+    /// Whether its runs are in a process of its own (the window's render worker): one stuck in a driver call there
+    /// never takes the host down, so the host's timer (a timed recording's stop) does not depend on it. Quick. The
+    /// in-process engine: false.
+    fn isolated(&self) -> bool {
+        false
+    }
 }
 
 /// A submitted job.
@@ -85,9 +121,14 @@ pub trait Run: Send + Sync {
     fn state(&self) -> RunSt;
     /// Non-blocking. A queued run reads `Cancelled` at once and never starts.
     fn cancel(&self);
+    /// The device it runs on: [`Render::epoch`] as it was when it was submitted (a lost device stops only its own
+    /// runs). Quick. The in-process engine's one device: 0.
+    fn epoch(&self) -> u64 {
+        0
+    }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RunSt {
     Queued,
     Running {
@@ -95,7 +136,9 @@ pub enum RunSt {
         done: u64,
         total: u64,
         /// frames/s and seconds left; in `Detecting` the pass's (searched frames/s, its seconds left)
+        #[serde(with = "fin")]
         fps: f64,
+        #[serde(with = "fin")]
         eta: f64,
         concealed: u64,
         /// the blur pass's source frames searched (0: no pass), its count kept in the phases after it; how many it
@@ -104,6 +147,7 @@ pub enum RunSt {
     },
     Done {
         frames: u64,
+        #[serde(with = "fin")]
         secs: f64,
         bytes: u64,
         concealed: u64,
@@ -114,9 +158,12 @@ pub enum RunSt {
     Cancelled,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
+    /// an export held back by its host before its lane while x5desk's window encodes (the job's record says what);
+    /// never a backend's, never stuck
+    Waiting,
     /// the blur pass: source frames searched for faces and plates (`RunSt::Running::searched`)
     Detecting,
     /// plan, decoders, model
@@ -196,7 +243,7 @@ pub struct Start {
     pub halt: Arc<AtomicBool>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum GpuSt {
     Off,
     Starting,
@@ -282,6 +329,7 @@ pub struct Cap {
 }
 
 /// A render job as mcp checked it.
+#[derive(Serialize, Deserialize)]
 pub struct Req {
     pub kind: Kind,
     /// the source's main files in lens order (`cam::work::pair`), each under a read root
@@ -316,7 +364,7 @@ pub enum Output {
 }
 
 /// A flat output's projection or lens preset and direction, degrees; None: the projection's (or the preset's) default.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct View {
     /// a catalog projection id
     pub projection: Option<String>,
@@ -330,7 +378,7 @@ pub struct View {
 }
 
 /// What the agent asked for, every option already checked against the catalog by mcp; None: the default.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Want {
     pub preset: Option<String>,
     pub output: Option<Output>,
@@ -370,7 +418,7 @@ pub struct Want {
 }
 
 /// A checked job, resolved against its source.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plan {
     /// output frames: the job's `Progress::total` (1 for a still)
     pub frames: u64,
@@ -390,7 +438,8 @@ pub struct Plan {
     /// the default name: `<source stem>_<tag>`
     pub stem: String,
     /// "mp4" | "jpg"
-    pub ext: &'static str,
+    #[serde(with = "ext")]
+    pub ext: Ext,
     /// the estimate for the free-space check
     pub bytes: u64,
     /// resolved, as results show them
@@ -545,6 +594,53 @@ pub struct Later {
     pub aliases: Vec<String>,
     /// the effect ids (the app's Effects tab)
     pub effects: Vec<String>,
+}
+
+/// A plan's extension, "mp4" or "jpg" (named, so serde does not take it for a string borrowed from its input).
+pub type Ext = &'static str;
+
+/// A plan's extension on the wire: one of the two a render writes.
+mod ext {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(x: &super::Ext, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(x)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<super::Ext, D::Error> {
+        match String::deserialize(d)?.as_str() {
+            "mp4" => Ok("mp4"),
+            "jpg" => Ok("jpg"),
+            x => Err(D::Error::custom(format!("not a render's extension: {x:?}"))),
+        }
+    }
+}
+
+/// A rate or time on the wire: JSON has no infinity or NaN (a rate of no frames yet has an endless eta), so those go
+/// as strings.
+mod fin {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(x: &f64, s: S) -> Result<S::Ok, S::Error> {
+        match x.is_finite() {
+            true => s.serialize_f64(*x),
+            false => s.serialize_str(&x.to_string()),
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum F {
+        N(f64),
+        S(String),
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        match F::deserialize(d)? {
+            F::N(x) => Ok(x),
+            F::S(s) => s.parse().map_err(D::Error::custom),
+        }
+    }
 }
 
 /// A panic's message, for a backend call caught with `catch_unwind`.

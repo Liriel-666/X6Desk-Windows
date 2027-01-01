@@ -7,7 +7,7 @@ use std::path::Path;
 /// README spell the US way. Left out: what is no text the app shows (`NOT`).
 #[test]
 fn gb() {
-    const US: [&str; 20] = [
+    const US: [&str; 21] = [
         "color",
         "center",
         "licens",
@@ -28,8 +28,9 @@ fn gb() {
         "judgment",
         "artifact",
         "traveled",
+        "anymore",
     ];
-    const UK: [&str; 38] = [
+    const UK: [&str; 40] = [
         "colour",
         "stabilis",
         "licence",
@@ -68,6 +69,9 @@ fn gb() {
         "programme",
         "cancell",
         "authoris",
+        "notaris",
+        // not "many more"
+        " any more",
     ];
     // the font licence's own name; a settings key; a test hook's token; the jobs' cancel sentinels; a log line
     const NOT: [&str; 5] = [
@@ -90,6 +94,7 @@ fn gb() {
                 match f.is_dir() {
                     true => dirs.push(f),
                     false if f.extension().is_some_and(|x| x == "rs") => {
+                        // LF, as a checkout with CRLF line ends is
                         let s = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
                         // the inline test module, last
                         let m = ["mod tests {", "pub(crate) mod tests {"]

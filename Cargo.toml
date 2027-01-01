@@ -22,6 +22,7 @@ track = { path = "crates/track" }
 ble = { path = "crates/ble" }
 cam = { path = "crates/cam" }
 mcp = { path = "crates/mcp" }
+child = { path = "crates/child" }
 
 wgpu = "30"
 # the backend feature is per target in the crates that use it: vulkan on Linux, metal on macOS

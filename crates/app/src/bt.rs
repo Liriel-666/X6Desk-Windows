@@ -528,6 +528,11 @@ impl Drop for Bt {
 }
 
 impl Bt {
+    /// Its station-mode question is up.
+    pub fn asking(&self) -> bool {
+        self.ask
+    }
+
     /// `id`: the client id the camera authorizes; `first`: commands to run at once (test hook).
     pub fn new(ctx: &egui::Context, open: Open, id: String, first: Vec<Cmd>) -> Bt {
         let (tx, crx) = mpsc::channel();
@@ -867,6 +872,14 @@ impl Bt {
             }
         }
         act
+    }
+}
+
+#[cfg(test)]
+impl Bt {
+    /// Its station-mode question raised, as Join… raises it.
+    pub fn ask_join(&mut self) {
+        self.ask = true
     }
 }
 

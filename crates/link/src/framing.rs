@@ -123,34 +123,31 @@ fn envelope(seq: &mut u8, kind: u8, payload: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// The X5's stream starts past the sync marker, also one split across reads, and what came before it is dropped;
-    /// another client's claim is `Busy`.
+    /// Each stream's start after stale bytes, its marker split across two reads at every point: the X5's begins past
+    /// the sync marker, a UCD2 stream at its first header, which stays for the decoder. The X5 answers `Busy` while
+    /// another client holds it. Nothing opens a UCD2 stream, and its request ids start anywhere below the 30-bit limit.
     #[test]
-    fn x5_start() {
-        let f = Framing::X5;
-        let mut rx = b"stale bytes syNce".to_vec();
-        assert!(!f.start(&mut rx).unwrap());
-        assert!(rx.len() < wire::MARK.len());
-        rx.extend_from_slice(b"NdinS\x01\x02");
-        assert!(f.start(&mut rx).unwrap());
-        assert_eq!(rx, [1, 2]);
+    fn starts() {
+        for (f, marker, kept) in [
+            (Framing::X5, wire::MARK, &[][..]),
+            (Framing::Ucd2(0), ucd2::HEAD, ucd2::HEAD),
+        ] {
+            for split in 0..marker.len() {
+                let mut rx = vec![0xab; 100];
+                rx.extend_from_slice(&marker[..split]);
+                assert!(!f.start(&mut rx).unwrap());
+                assert!(rx.len() < marker.len());
+                rx.extend_from_slice(&marker[split..]);
+                rx.push(42);
+                assert!(f.start(&mut rx).unwrap());
+                assert_eq!(rx, [kept, &[42]].concat());
+            }
+        }
         let mut rx = [b"xx", wire::BUSY].concat();
-        assert!(matches!(f.start(&mut rx), Err(Error::Busy)));
-        assert_eq!((f.first_id(), f.hello()), (0, Some(wire::SYNC)));
-    }
-
-    /// A UCD2 stream starts at the first header, also one split across reads, and what a previous download left before
-    /// it is dropped; nothing opens it, and its request ids start anywhere below the 30-bit limit.
-    #[test]
-    fn ucd2_start() {
-        let f = Framing::Ucd2(0);
-        let hb = ucd2::encode(ucd2::HEARTBEAT, 1, &[]);
-        let mut rx = vec![0xaa, 0xbb, b'U', b'C', b'D'];
-        assert!(!f.start(&mut rx).unwrap());
-        rx.extend_from_slice(&hb[3..]);
-        assert!(f.start(&mut rx).unwrap());
-        assert_eq!(rx, hb);
-        assert!(f.hello().is_none() && f.first_id() <= 0x3fff_ffff);
+        assert!(matches!(Framing::X5.start(&mut rx), Err(Error::Busy)));
+        let (x5, u) = (Framing::X5, Framing::Ucd2(0));
+        assert_eq!((x5.first_id(), x5.hello()), (0, Some(wire::SYNC)));
+        assert!(u.hello().is_none() && u.first_id() <= 0x3fff_ffff);
     }
 
     /// A request: the X5's fragments of at most `FRAG` bytes, only the last one the end; one UCD2 envelope, on the

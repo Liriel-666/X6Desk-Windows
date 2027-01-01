@@ -33,3 +33,5 @@ burn-onnx.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
+# the tests' AAC tracks
+media = { workspace = true, features = ["synth"] }

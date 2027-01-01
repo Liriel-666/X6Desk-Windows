@@ -213,8 +213,9 @@ fn stream(sh: &Arc<Sh>, dev: &cpal::Device) -> std::io::Result<(cpal::Stream, Co
     Ok((st, cv, rg))
 }
 
-/// A clip's audio from output frame `j` on: its AAC decoded in order, fed to the time-stretch one output frame at a
-/// time with the speed there (export's `Voice`), wind-filtered and denoised when asked.
+/// A clip's audio from output frame `j` on: its AAC decoded in order on two channels (`Aac::stereo`), fed to the
+/// time-stretch one output frame at a time with the speed there (export's `Voice`), wind-filtered and denoised when
+/// asked.
 struct Voice {
     k: usize,
     n: std::ops::Range<u64>,
@@ -291,10 +292,7 @@ impl Voice {
         dn: Option<f32>,
     ) -> Result<Voice, String> {
         let t = &m.tracks[tr];
-        let mp4::Codec::Aac { asc, .. } = &t.codec else {
-            unreachable!("an AAC track")
-        };
-        let dec = Aac::new(asc).map_err(|e| tr!("clip {k}: AAC: {e}", k, e))?;
+        let dec = Aac::of(t).map_err(|e| tr!("clip {k}: AAC: {e}", k, e))?;
         if dec.rate as f64 != R {
             return Err(tr!("clip {k}: audio at {rate} Hz", k, rate = dec.rate));
         }
@@ -363,10 +361,8 @@ impl Voice {
                         .resize(self.src.len() + 2 * gap.max(0) as usize, 0.0);
                     m.read(&x, &mut self.pkt)
                         .map_err(|e| tr!("clip {k}: audio: {e}", k = self.k, e))?;
-                    let ch = self.dec.ch.max(1) as usize;
-                    match self.dec.decode(&self.pkt) {
-                        Ok(pcm) => (pcm.chunks_exact(ch))
-                            .for_each(|f| self.src.extend_from_slice(&[f[0], f[ch.min(2) - 1]])),
+                    match self.dec.stereo(&self.pkt) {
+                        Ok(pcm) => self.src.extend_from_slice(pcm),
                         Err(_) => self.src.resize(self.src.len() + 2 * x.dur as usize, 0.0),
                     }
                 }
@@ -550,30 +546,23 @@ fn run(sh: &Sh, rg: &[AtomicU32], m: &Mix, t0: f64, cv: &mut Conv) -> Result<(),
 /// Peaks a second of the timeline's waveforms.
 pub const WAVE: f64 = 50.0;
 
-/// The waveform of `p`'s first AAC track: the loudest sample (0..1) of each 1/[`WAVE`] s of its presentation time.
+/// The waveform of `p`'s first AAC track: the loudest sample (0..1) of each 1/[`WAVE`] s of its presentation time, of
+/// the two channels it is heard on (`Aac::stereo`).
 pub fn peaks(p: &Path) -> Result<Vec<f32>, String> {
     let e = |x: std::io::Error| format!("{}: {x}", p.display());
     let m = Mp4::open(p).map_err(e)?;
     let t = (m.tracks.iter())
         .find(|t| matches!(t.codec, mp4::Codec::Aac { .. }))
         .ok_or("no AAC track")?;
-    let mp4::Codec::Aac { asc, .. } = &t.codec else {
-        unreachable!("an AAC track")
-    };
-    let mut dec = Aac::new(asc).map_err(e)?;
-    let (sh, ts, rate, ch) = (
-        t.shift(m.timescale),
-        t.timescale as f64,
-        dec.rate as f64,
-        dec.ch.max(1) as usize,
-    );
+    let mut dec = Aac::of(t).map_err(e)?;
+    let (sh, ts, rate) = (t.shift(m.timescale), t.timescale as f64, dec.rate as f64);
     let (mut v, mut pkt) = (vec![], vec![]);
     for s in &t.samples {
         m.read(s, &mut pkt).map_err(e)?;
         // a packet that does not decode leaves a gap
-        let Ok(x) = dec.decode(&pkt) else { continue };
+        let Ok(x) = dec.stereo(&pkt) else { continue };
         let s0 = (s.pts + sh) as f64 / ts * rate;
-        for (i, f) in x.chunks(ch).enumerate() {
+        for (i, f) in x.chunks(2).enumerate() {
             let j = (s0 + i as f64) * WAVE / rate;
             if j < 0.0 {
                 continue;
@@ -645,6 +634,7 @@ impl Waves {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use media::foa;
 
     /// A sound's state as on a 48 kHz device, playing.
     fn sh() -> Sh {
@@ -798,6 +788,179 @@ mod tests {
         let _ = std::fs::remove_file(&w);
     }
 
+    /// A timeline of `p` from 0.5 to 1.5 s at 1×.
+    fn one(p: &Path) -> edit::Timeline {
+        let mut tl = edit::Timeline::new(edit::Rate {
+            num: 30000,
+            den: 1001,
+        });
+        tl.files.push(edit::File {
+            path: p.to_string_lossy().into(),
+            dur: 2.0,
+        });
+        tl.clips.push(edit::Clip::new(0, 0.5, 1.5));
+        tl.fix();
+        tl.check().unwrap();
+        tl
+    }
+
+    /// The decoder's planes of `p`'s first track, interleaved.
+    fn planes(p: &Path, asc: &[u8]) -> Vec<f32> {
+        let (m, mut a, mut b, mut v) = (
+            Mp4::open(p).unwrap(),
+            Aac::new(asc).unwrap(),
+            vec![],
+            vec![],
+        );
+        for s in &m.tracks[0].samples {
+            m.read(s, &mut b).unwrap();
+            v.extend_from_slice(a.decode(&b).unwrap());
+        }
+        v
+    }
+
+    /// A clip's preview sound is heard on two channels (`Aac::stereo`): a mono track on both sides (left and right
+    /// equal, bit for bit), a stereo one as it is, 360° audio as its omni channel (the first of its four, at the X5's
+    /// gain) on both sides. Through the stretch at 1× (no fades here: the mixer adds them) each side follows its
+    /// decoded channel (over 100 dB SNR; one side alone, a swap or a gain would not). The tracks: the workspace
+    /// encoder's.
+    #[test]
+    fn voice_on_two() {
+        let d = std::env::var_os("X5_FIXTURES").map_or_else(std::env::temp_dir, PathBuf::from);
+        for f in [
+            &[300.0][..],
+            &[500.0, 700.0],
+            &[500.0, 700.0, 900.0, 1100.0],
+        ] {
+            let c = f.len();
+            let p = d.join(format!("x5desk-voice-{c}-{}.m4a", std::process::id()));
+            let asc = media::synth::m4a(&p, f);
+            let (tl, m) = (one(&p), Mp4::open(&p).unwrap());
+            let mut v = Voice::new(&tl, &m, 0, 0, tl.frames(0).start, None, None).unwrap();
+            v.fill(&tl, &m, u64::MAX).unwrap();
+            let x = planes(&p, &asc);
+            std::fs::remove_file(&p).unwrap();
+            // output frame i plays source frame a0 + i; the stretch's first and last frames left out
+            let (a0, y) = ((tl.content(0, 0.0) * R).round() as usize, &v.y);
+            let n = y.len() / 2;
+            let snr = |side: usize| {
+                let (mut s, mut e) = (0f64, 0f64);
+                for i in 1024..n - 1024 {
+                    let r = match c {
+                        4 => foa::X5.w * x[(a0 + i) * 4],
+                        _ => x[(a0 + i) * c + side.min(c - 1)],
+                    } as f64;
+                    (s, e) = (s + r * r, e + (y[2 * i + side] as f64 - r).powi(2));
+                }
+                10.0 * (s / e.max(1e-300)).log10()
+            };
+            let (l, r) = (snr(0), snr(1));
+            let same = y.chunks_exact(2).all(|x| x[0].to_bits() == x[1].to_bits());
+            eprintln!("{c} channel(s): {n} frames, SNR {l:.1} / {r:.1} dB, left = right: {same}");
+            // 30 frames at 29.97 fps
+            assert_eq!(
+                n as u64,
+                (tl.out.fps.t(tl.frames(0).end) * R).round() as u64
+            );
+            assert_eq!(same, c != 2);
+            assert!(l > 100.0 && r > 100.0, "{c} channel(s): {l} / {r} dB");
+        }
+    }
+
+    /// The preview mix of 360° audio (four channels) at 1×: both sides the same, bit for bit, and its omni channel at
+    /// the X5's gain, over 30 dB SNR in every 1024 frames outside the clip's 5 ms fades (they start from silence);
+    /// nothing after the clip.
+    #[test]
+    fn mix_quad() {
+        let d = std::env::var_os("X5_FIXTURES").map_or_else(std::env::temp_dir, PathBuf::from);
+        let p = d.join(format!("x5desk-mix-4-{}.m4a", std::process::id()));
+        let asc = media::synth::m4a(&p, &[500.0, 700.0, 900.0, 1100.0]);
+        let (tl, x) = (one(&p), planes(&p, &asc));
+        let (a0, n) = (
+            (tl.content(0, 0.0) * R).round() as usize,
+            (tl.out.fps.t(tl.frames(0).end) * R).round() as usize,
+        );
+        let m = Mix {
+            files: vec![p.clone()],
+            tl,
+            denoise: None,
+            wind: None,
+        };
+        let y = mixdown(&m, 0.0, 1.5);
+        std::fs::remove_file(&p).unwrap();
+        let y = y.as_chunks::<2>().0;
+        assert!(y.iter().all(|f| f[0].to_bits() == f[1].to_bits()));
+        assert!(y[0][0] == 0.0 && y[n + 1024..].iter().all(|f| f[0].abs() < 1e-4));
+        let least = (1024..n - 2048)
+            .step_by(1024)
+            .map(|i| {
+                let (mut s, mut e) = (0f64, 0f64);
+                for i in i..i + 1024 {
+                    let w = (foa::X5.w * x[4 * (a0 + i)]) as f64;
+                    (s, e) = (s + w * w, e + (y[i][0] as f64 - w).powi(2));
+                }
+                10.0 * (s / e.max(1e-300)).log10()
+            })
+            .fold(f64::INFINITY, f64::min);
+        eprintln!("360° audio in the mix: SNR against W at least {least:.1} dB");
+        assert!(least > 30.0, "{least} dB");
+    }
+
+    /// A waveform is the loudest sample of the two channels a track is heard on (`Aac::stereo`) per 1/`WAVE` s: of a
+    /// mono track's channel, of both a stereo one's (one rising, one falling), of 360° audio's omni channel, bit-exact
+    /// with the decoder's planes.
+    #[test]
+    fn peaks_on_two() {
+        let d = std::env::var_os("X5_FIXTURES").map_or_else(std::env::temp_dir, PathBuf::from);
+        for f in [
+            &[300.0][..],
+            &[500.0, 700.0],
+            &[500.0, 700.0, 900.0, 1100.0],
+        ] {
+            let c = f.len();
+            let p = d.join(format!("x5desk-peaks-{c}-{}.m4a", std::process::id()));
+            let asc = media::synth::m4a(&p, f);
+            let got = peaks(&p).unwrap();
+            let x = planes(&p, &asc);
+            std::fs::remove_file(&p).unwrap();
+            let mut want = vec![];
+            for (i, fr) in x.chunks_exact(c).enumerate() {
+                let j = (i as f64 * WAVE / R) as usize;
+                if want.len() <= j {
+                    want.resize(j + 1, 0f32);
+                }
+                let w = [foa::X5.w * fr[0]];
+                let fr = if c == 4 { &w } else { fr };
+                want[j] = fr.iter().fold(want[j], |a, x| a.max(x.abs().min(1.0)));
+            }
+            let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            eprintln!(
+                "{c} channel(s): {} peaks, {:.3} … {:.3}",
+                got.len(),
+                got[10],
+                got[90]
+            );
+            assert_eq!(bits(&got), bits(&want), "{c} channel(s)");
+        }
+    }
+
+    /// A track the decoder refuses (a layout in a PCE) fails its clip's voice and its waveform with `Aac::new`'s text:
+    /// the mixer reports it and plays silence on, the lane draws none.
+    #[test]
+    fn pce_refused() {
+        let d = std::env::var_os("X5_FIXTURES").map_or_else(std::env::temp_dir, PathBuf::from);
+        let p = d.join(format!("x5desk-voice-pce-{}.m4a", std::process::id()));
+        let asc = media::synth::m4a(&p, &[]);
+        let (tl, m) = (one(&p), Mp4::open(&p).unwrap());
+        let e = Voice::new(&tl, &m, 0, 0, tl.frames(0).start, None, None).err();
+        let w = peaks(&p).err();
+        std::fs::remove_file(&p).unwrap();
+        let n = Aac::new(&asc).err().unwrap();
+        eprintln!("a PCE: {e:?}, waveform {w:?}");
+        assert_eq!(e, Some(format!("clip 0: AAC: {n}")));
+        assert_eq!(w, Some(format!("{}: {n}", p.display())));
+    }
+
     /// On a device at another rate and channel count (44.1 kHz mono: macOS opens a device at its own rate) the preview
     /// plays the 48 kHz stereo mix resampled and mixed down, sample for sample, and its clock reads the device's frames
     /// at that rate. The mix: a chord as music, under a clip whose file is not there.
@@ -858,6 +1021,7 @@ mod tests {
 
     /// A mixer told to quit before it opened the clips' files (its Sound dropped by a seek during playback) opens
     /// none: the next Sound waits for its thread (`DEV`). The files are FIFOs, whose open waits for a writer.
+    #[cfg(unix)]
     #[test]
     fn quit_setup() {
         use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};

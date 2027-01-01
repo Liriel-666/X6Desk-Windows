@@ -5,7 +5,7 @@
 //! next to this file): "These files are Copyright 2003-2010 VisualOn, but released under the Apache2 License". Changed:
 //! each code's length and codeword (separate tables there) merged into one `u32`. Checked as complete prefix codes in tests.
 
-pub(super) const CB: [&[u32]; 12] = [&[], &C1, &C2, &C3, &C4, &C5, &C6, &C7, &C8, &C9, &C10, &C11];
+pub(crate) const CB: [&[u32]; 12] = [&[], &C1, &C2, &C3, &C4, &C5, &C6, &C7, &C8, &C9, &C10, &C11];
 
 const C1: [u32; 81] = [
     0x0b0007f8, 0x090001f1, 0x0b0007fd, 0x0a0003f5, 0x07000068, 0x0a0003f0, 0x0b0007f7, 0x090001ec,
@@ -192,7 +192,7 @@ const C11: [u32; 289] = [
     0x080000a2, 0x080000ac, 0x080000a9, 0x080000b1, 0x080000b3, 0x080000bb, 0x080000c0, 0x0900018f,
     0x05000004,
 ];
-pub(super) const SCF: [u32; 121] = [
+pub(crate) const SCF: [u32; 121] = [
     0x1203ffe8, 0x1203ffe6, 0x1203ffe7, 0x1203ffe5, 0x1307fff5, 0x1307fff1, 0x1307ffed, 0x1307fff6,
     0x1307ffee, 0x1307ffef, 0x1307fff0, 0x1307fffc, 0x1307fffd, 0x1307ffff, 0x1307fffe, 0x1307fff7,
     0x1307fff8, 0x1307fffb, 0x1307fff9, 0x1203ffe4, 0x1307fffa, 0x1203ffe3, 0x1101ffef, 0x1101fff0,

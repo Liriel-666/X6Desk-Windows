@@ -106,6 +106,11 @@ impl Input {
         }
     }
 
+    /// The frames whose GPU copy is done (`filled`'s signalled value: frames below it).
+    pub fn filled(&self) -> u64 {
+        self.filled.signaledValue()
+    }
+
     /// Makes the next encoded frame an IDR, from any thread (an RTMP reconnect). The GOP restarts there; a request
     /// that meets a scheduled IDR (or frame 0) adds none.
     pub fn key(&self) {

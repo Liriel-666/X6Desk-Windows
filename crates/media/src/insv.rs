@@ -104,6 +104,9 @@ pub struct Meta {
     /// #154 / #155 trim_start / trim_end, ms: 3000 where the camera marks the first / last 3 s; the trailer
     /// thumbnail is then the frame 2.97 s in (crate stab, footage test `level`).
     pub trim: [u32; 2],
+    /// #61 audio mode, 0 if absent: 10 the 360° audio setting (four-channel AAC, first-order ambisonics: `crate::foa`),
+    /// 9 AI wind reduction (two channels, dual mono).
+    pub audio_mode: u32,
 }
 
 /// One IMU sample: µs, acceleration in g, angular rate in rad/s, sensor axes (`stab::AXES` maps them to the lens
@@ -405,6 +408,7 @@ impl Meta {
                 (88, F::Int(x)) => m.split = x as u32,
                 (154, F::Int(x)) => m.trim[0] = x as u32,
                 (155, F::Int(x)) => m.trim[1] = x as u32,
+                (61, F::Int(x)) => m.audio_mode = x as u32,
                 _ => {}
             }
         }
@@ -488,11 +492,11 @@ mod tests {
         let path = crate::tests::fixtures().join(format!("guard-{}.insv", std::process::id()));
         for (field, expected) in [
             (&[][..], None),
-            (&[0xa0, 4, 0][..], Some(0)),
-            (&[0xa0, 4, 5][..], Some(5)),
-            (&[0xa0, 4, 0xac, 2][..], Some(300)),
-            (&[0xa2, 4, 1, 5][..], None),
-            (&[0xa0, 4, 0x80][..], None),
+            (&[0xa0, 4, 0], Some(0)),
+            (&[0xa0, 4, 5], Some(5)),
+            (&[0xa0, 4, 0xac, 2], Some(300)),
+            (&[0xa2, 4, 1, 5], None),
+            (&[0xa0, 4, 0x80], None),
         ] {
             let mut b = vec![0x12, 2, b'X', b'6'];
             b.extend_from_slice(field);
@@ -540,6 +544,56 @@ mod tests {
         let mut c = vec![1];
         c.extend(u32::MAX.to_le_bytes());
         assert_eq!(marks(&c), Vec::<u64>::new());
+    }
+
+    /// #61, the audio mode: from a metadata protobuf with it among other fields, 0 without it; from the trailers in
+    /// `X5_SAMPLES` (a file not there is skipped): 10 in the 360° audio clips and their proxy, 9 in the two-channel
+    /// one.
+    #[test]
+    fn audio_mode() {
+        let varint = |mut x: u64, v: &mut Vec<u8>| {
+            while x >= 0x80 {
+                v.push(x as u8 | 0x80);
+                x >>= 7;
+            }
+            v.push(x as u8);
+        };
+        let pb = |mode: Option<u64>| {
+            let mut v = vec![];
+            varint(2 << 3 | 2, &mut v);
+            v.push(11);
+            v.extend(b"Insta360 X5");
+            if let Some(m) = mode {
+                varint(61 << 3, &mut v);
+                varint(m, &mut v);
+            }
+            varint(131 << 3, &mut v);
+            varint(4, &mut v);
+            v
+        };
+        for (mode, want) in [(Some(10), 10), (Some(9), 9), (None, 0)] {
+            let m = Meta::parse(&pb(mode));
+            assert_eq!(
+                (m.audio_mode, m.camera.as_str(), m.stream),
+                (want, "Insta360 X5", 4)
+            );
+        }
+        let Some(d) = samples() else { return };
+        for (name, want) in [
+            ("v718.insv", 10),
+            ("v718.lrv", 10),
+            ("v722.insv", 10),
+            ("v001.insv", 9),
+        ] {
+            let p = d.join(name);
+            if !p.exists() {
+                eprintln!("{name}: not in X5_SAMPLES: skipped");
+                continue;
+            }
+            let m = Trailer::open(&p).unwrap().meta;
+            println!("{name}: audio mode {}", m.audio_mode);
+            assert_eq!(m.audio_mode, want, "{name}");
+        }
     }
 
     #[test]
