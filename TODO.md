@@ -987,6 +987,26 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   and `movie.rs` playback (same `take` and clock). Skips a display can't avoid (video faster than it: 120 fps, 60 fps
   on 50 Hz) still back the seam off, as before. Scripts and logs: `target/ride-scratch`.
 
+## Editor: graphics in the scene
+
+Asked for on r/Insta360 (<https://www.reddit.com/r/Insta360/comments/1yyu81i/comment/19v0h4wnwk6qo/>): names, titles,
+logos and infographics (PNG with transparency, SVG) placed, turned, sized and anchored in the 360° scene like an object,
+beside a person in an interview, instead of flat on the equirect. The user wants it (2027-01-01); after 0.1.0.
+
+There already (read in the code on 2027-01-01): text and PNG overlays with `fx::Place::Sphere`, a plane tangent to the
+sphere, so a 360 export shows them undistorted. Missing: they last the whole edit; `Overlay::uniform` takes every frame
+for an equirect, so a sphere placement comes out wrong in a reframed preview or export; they hold to the output frame,
+whose heading follows the camera under the horizon lock, not to the scene; four sliders place them; one light font, one
+line in the field; no SVG.
+
+- [ ] **Stage 1, drawn in the scene.** Sphere placements through every view (perspective, Panini, planet), preview and
+  export alike; from and to on a clip, with a fade; held to the scene while the camera turns; turned and tilted out of
+  the tangent plane; text made as sharp as its size in the output needs.
+- [ ] **Stage 2, placed by hand.** Put down where the viewer looks, dragged, sized and turned in the viewer; their span
+  on the timeline; lower thirds: several lines, weights, a plate behind the text.
+- [ ] **Stage 3, beside a person.** An overlay follows a tracked subject (`ai::Track`) at a set offset.
+- [ ] **SVG files.** Needs a renderer we don't have (resvg): the user's decision.
+
 ## Colour
 
 - [ ] **I-Log to Rec. 709.** The I-Log curve is unpublished and there is no preset (`fx/src/cube.rs`): fit its
