@@ -89,6 +89,33 @@ comparison page <https://claude.ai/artifact/WzKEEXqGvqmLj1ojXMq9p8>). Their figu
   (the last 100 ms) and starts from its first window: on seven recordings' IMU at the stream's rate its gravity is
   0.5–4.9° rms off the files' filter's (raw samples: 2.5–16.7°; test `ride`); not tried on the camera's stream.
 
+## Stitch: takeaways from insta360-stitch
+
+From comparing ours with <https://github.com/rgryta/insta360-stitch> (Rust, MIT or Apache-2.0; read 2027-01-01, no
+pictures compared). Its figures are its own and serve as a check only: ours are measured on our clips. Counts below are
+over our X5 recordings. Its seam flow isn't worth taking over: simpler than RAFT by default, with double edges left on
+near objects by its own account.
+
+- [ ] **Each lens its own exposure time.** `stab::poses` times both lenses by sensor 0's exposure record (`EXPOSURE`),
+  but the X5 exposes them differently: sensor 1's record (`EXPOSURE1`) differs by 1.2 ms (median) on `_631`, 3.3 ms on
+  v635, and by 10 ms on at least 5 % of the frames of `_616`, `_617`, `_619` and `_910`. With the stamps at the end of
+  each exposure, lens 1's middle is off by half of that: 5 ms, 0.5° at 100°/s (computed, not seen in a picture yet).
+- [ ] **Colour matching near the seam only.** `stitch.wgsl` `tex` applies the fit to the whole lens picture;
+  insta360-stitch corrects a band around the seam, varying along it, and leaves the rest of the picture alone. Our proxy
+  against the camera's own thumbnail (above, "Score colour matching") has our matching worse than none on 46 of 47
+  clips.
+- [ ] **Lens guards, a second field.** Trailer field #104 says which guard the camera itself found, by insta360-stitch's
+  reading; it is 3, none, on all 46 of our recordings (#68 is 0 on all). By its figures an X5 guard left uncorrected
+  moves each lens's picture by about 2.6° at the seam. Our X6 correction agrees with its one within about 0.3° there,
+  under an assumption for the bare lens. The work is "Lens guards" above; the user records the pair of clips on
+  2027-01-02.
+- [ ] **Video denoise over several frames**, after 0.1.0. Turned down before because the camera denoises, but trailer
+  field #149 says whether it did, by insta360-stitch's reading: off in 8 of the 26 recordings we have as `.insv`, the
+  camera's filter in 8, PureVideo in 10. First show on our clips that those 8 are noisier; then a spike of the gain and
+  the cost a frame.
+- Not taken up: merging AEB brackets into one HDR photo (the X5 leaves that to software), and the camera's trim marks
+  (#154 / #155, read and used by nothing: 21 of 46 recordings carry one, 3 s at one end or both).
+
 ## Plate detector (branch `plates-yolox`, worktree `target/plates-wt`)
 
 Training and evaluation tools in `worktable:/archive/x5desk/plates-train` (`PLAN.md` there), the tests' fixtures in
@@ -1527,15 +1554,15 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   tags, a copy as a near-duplicate, the cache). The MCP has no library (its album tools are the camera's, `catalog`
   the render options): no tool. Open: photos are not searched; the cache is never trimmed; queries in English only
   (CLIP's vocabulary); the GUI is untested by hand.
-- Not worth doing: AI Retouch, AI Warp, AI templates, AI Vlog and 3D Space (generated on the vendor's servers);
-  beauty filter, Bullet Time, Nose Mode, Face Off, Skeleton, Jump / Big Man / Running Planet, Swing Sticky Jump,
-  Similarity, Circle Clone, Parallel World, the TimeShift preset (selfie-stick tricks, pose models or bullet-time
-  files, little use on ride footage; speed ramps cover TimeShift); InstaFrame tracking during capture (only while
-  tethered); AI Director (the camera's own analysis, unconfirmed on the X5); learned colour, automatic underwater
-  detection and model-based defringe (the classical Auto colour, Underwater and fringe controls are in); multi-frame
-  video denoise (the camera denoises); dive-case removal (diving only); freeze-frame plane detection (purpose
-  unknown); a learned highlight scorer (no open model for 360 ride footage; marks, motion and overtakes first); an
-  automatic selfie view (subject tracking on the person does it). Lens guard detection is the Stitch item "Lens guards".
+- Not worth doing: AI Retouch, AI Warp, AI templates, AI Vlog and 3D Space (generated on the vendor's servers); beauty
+  filter, Bullet Time, Nose Mode, Face Off, Skeleton, Jump / Big Man / Running Planet, Swing Sticky Jump, Similarity,
+  Circle Clone, Parallel World, the TimeShift preset (selfie-stick tricks, pose models or bullet-time files, little use
+  on ride footage; speed ramps cover TimeShift); InstaFrame tracking during capture (only while tethered); AI Director
+  (the camera's own analysis, unconfirmed on the X5); learned colour, automatic underwater detection and model-based
+  defringe (the classical Auto colour, Underwater and fringe controls are in); dive-case removal (diving only);
+  freeze-frame plane detection (purpose unknown); a learned highlight scorer (no open model for 360 ride footage; marks,
+  motion and overtakes first); an automatic selfie view (subject tracking on the person does it). Lens guard detection
+  is the Stitch item "Lens guards".
 
 ## Camera
 
