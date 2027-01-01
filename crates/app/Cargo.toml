@@ -29,7 +29,7 @@ harness = false
 # card shows the load error. The OBS plugin x5desk-obs.plugin (packaging/macos/obs-plugin.sh, which signs it with the
 # same identity) goes into Contents/Resources, where "Install in OBS" copies it from: cargo-packager 0.11.8 fills no
 # Contents/PlugIns, and it signs every Mach-O it finds in the bundle again, so the plugin ends up signed as a whole
-# bundle with the app's identity, hardened runtime, timestamp and entitlements: that
+# bundle with the app's identity, hardened runtime and timestamp (the entitlements below stay the app's alone): that
 # signature, not the script's, ships (`codesign -dvvv` and `codesign --verify --strict` on the plugin in the app).
 # APPLE_KEYCHAIN_PROFILE (a notarytool keychain profile), or APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID, or APPLE_API_KEY,
 # APPLE_API_ISSUER, APPLE_API_KEY_PATH, in the environment have cargo-packager notarise and staple the app before it
