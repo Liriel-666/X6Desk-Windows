@@ -1,15 +1,11 @@
-//! Outside Linux: the DMA-BUF export and PipeWire camera node (and outside Linux and macOS the OBS frame protocol)
-//! have nothing to talk to (they are Linux kernel and desktop interfaces), so these stand-ins keep the API the app
-//! builds against and refuse to start: `obs::Server::bind`, `pw::Cam::new` and `dmabuf::Image::new` fail with
-//! [`unsupported`], and the app shows that.
+//! Outside Linux: the DMA-BUF export and the PipeWire camera node have nothing to talk to (they are Linux kernel and
+//! desktop interfaces), so these stand-ins keep the API the app builds against and refuse to start: `pw::Cam::new` and
+//! `dmabuf::Image::new` fail with [`unsupported`], and the app shows that.
 use std::io;
 
-/// Why an output does not start here (macOS: the DMA-BUF export and the PipeWire camera; its OBS protocol is real).
+/// Why an output does not start here.
 pub fn unsupported() -> io::Error {
-    #[cfg(target_os = "macos")]
     let why = "only on Linux (DMA-BUF, PipeWire)";
-    #[cfg(not(target_os = "macos"))]
-    let why = "only on Linux (DMA-BUF, PipeWire) and, for the OBS plugin, macOS";
     io::Error::new(io::ErrorKind::Unsupported, why)
 }
 
@@ -120,101 +116,6 @@ pub mod dmabuf {
 
         pub fn next(&mut self, _: impl Fn(usize) -> bool) -> Option<usize> {
             None
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub mod obs {
-    use std::{
-        io,
-        path::{Path, PathBuf},
-    };
-
-    pub const HOLD: usize = 4;
-    pub const BT601: u32 = 1;
-    pub const BT709: u32 = 2;
-    pub const FULL: u32 = 0x100;
-    pub const MOD_LINEAR: u64 = 0;
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct Format {
-        pub modifier: u64,
-        pub w: u32,
-        pub h: u32,
-        pub fourcc: u32,
-        pub fps: [u32; 2],
-        pub color: u32,
-        pub rate: u32,
-        pub ch: u32,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct Frame {
-        pub ts: u64,
-        pub modifier: u64,
-        pub w: u32,
-        pub h: u32,
-        pub fourcc: u32,
-        pub buf: u32,
-        pub planes: u32,
-        pub sync: u32,
-        pub off: [u32; 4],
-        pub stride: [u32; 4],
-    }
-
-    pub fn path() -> io::Result<PathBuf> {
-        Err(super::unsupported())
-    }
-
-    /// Never bound here.
-    pub enum Server {}
-
-    impl Server {
-        pub fn bind(_: &Path) -> io::Result<Self> {
-            Err(super::unsupported())
-        }
-
-        pub fn poll(&mut self) -> bool {
-            match *self {}
-        }
-
-        pub fn add(&mut self, _: u32, _: &str) {
-            match *self {}
-        }
-
-        pub fn remove(&mut self, _: u32) {
-            match *self {}
-        }
-
-        pub fn format(&mut self, _: u32, _: Format) {
-            match *self {}
-        }
-
-        pub fn watched(&self, _: u32) -> bool {
-            match *self {}
-        }
-
-        pub fn clients(&self, _: u32) -> usize {
-            match *self {}
-        }
-
-        pub fn takes(&self, _: u32, _: u32, _: u64) -> bool {
-            match *self {}
-        }
-
-        pub fn modifiers(&self, _: u32, _: u32) -> Vec<u64> {
-            match *self {}
-        }
-
-        pub fn busy(&self, _: u32, _: u32) -> bool {
-            match *self {}
-        }
-
-        pub fn audio(&mut self, _: u32, _: u64, _: u32, _: u32, _: &[f32]) -> usize {
-            match *self {}
         }
     }
 }

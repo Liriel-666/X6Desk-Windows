@@ -1,6 +1,7 @@
-//! Hand-written libobs 32.x (Linux) and 33.x (macOS) declarations: only what the plugin uses. Every layout and constant
-//! here is checked against libobs's headers by `tests::layout`, which compiles a C program with `offsetof` / `sizeof`
-//! (Linux: the installed headers; macOS: obs-studio's source, `X5_OBS_SRC`).
+//! Hand-written libobs 32.x (Linux, Windows) and 33.x (macOS) declarations: only what the plugin
+//! uses. Every layout and constant here is checked against libobs's headers by `tests::layout`, which compiles a C
+//! program with `offsetof` / `sizeof` (Linux: the installed headers; macOS: obs-studio's source, `X5_OBS_SRC`).
+//! Windows' own constants are checked on Linux: the headers are the same.
 #![allow(non_camel_case_types)]
 use std::ffi::{c_char, c_int, c_void};
 
@@ -74,33 +75,42 @@ pub const OBS_COMBO_FORMAT_STRING: c_int = 3;
 pub const OBS_TEXT_DEFAULT: c_int = 0;
 pub const OBS_TEXT_INFO: c_int = 3;
 pub const OBS_EFFECT_DEFAULT: c_int = 0;
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub const OBS_EFFECT_DEFAULT_RECT: c_int = 1;
 pub const AUDIO_FORMAT_FLOAT: c_int = 4;
 #[cfg(target_os = "linux")]
 pub const GS_R8: c_int = 2;
 #[cfg(target_os = "linux")]
 pub const GS_RGBA: c_int = 3;
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub const GS_BGRA: c_int = 5;
+#[cfg(any(windows, test))]
+pub const GS_BGRA_UNORM: c_int = 21;
 #[cfg(target_os = "linux")]
 pub const GS_R8G8: c_int = 18;
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub const GS_DEVICE_OPENGL: c_int = 1;
+#[cfg(any(windows, test))]
+pub const GS_DEVICE_DIRECT3D_11: c_int = 2;
 #[cfg(target_os = "macos")]
 pub const GS_DEVICE_METAL: c_int = 3;
 pub const LOG_WARNING: c_int = 200;
 pub const LOG_INFO: c_int = 300;
 /// The libobs API the FFI is written against, which `obs_module_ver` declares: libobs refuses a module whose major.minor
 /// is newer than its own and loads older ones, so this is the oldest OBS the plugin loads in (macOS: OBS 33, the oldest
-/// there).
+/// there; Windows: 32.0).
 #[cfg(target_os = "linux")]
 pub const LIBOBS_API_VER: u32 = 32 << 24 | 2 << 16 | 2;
 #[cfg(target_os = "macos")]
 pub const LIBOBS_API_VER: u32 = 33 << 24;
+#[cfg(windows)]
+pub const LIBOBS_API_VER: u32 = 32 << 24;
 
 // macOS: no libobs to link; its symbols resolve in OBS at load (build.rs)
+// Windows: from obs.dll, without its import library; the tests play libobs themselves (`fake`)
 #[cfg_attr(target_os = "linux", link(name = "obs"))]
+#[cfg_attr(windows, link(name = "obs", kind = "raw-dylib"))]
+#[cfg(not(all(windows, test)))]
 unsafe extern "C" {
     pub fn obs_register_source_s(info: *const SourceInfo, size: usize);
     // tests log and take the audio without libobs
@@ -153,6 +163,9 @@ unsafe extern "C" {
     pub fn gs_texture_destroy(t: *mut gs_texture_t);
 }
 
+#[cfg(all(windows, test))]
+pub use crate::tests::win::fake::*;
+
 // Linux only: the NV12 effect, the modifier lists, the DMA-BUF import and the sync objects (graphics.h has the last
 // three only under `__linux__` and the BSDs: OBS on macOS lacks them)
 #[cfg(target_os = "linux")]
@@ -194,4 +207,17 @@ unsafe extern "C" {
     pub fn gs_get_device_type() -> c_int;
     /// An IOSurfaceRef; the texture does not retain it.
     pub fn gs_texture_create_from_iosurface(iosurf: *mut c_void) -> *mut gs_texture_t;
+}
+
+#[cfg(all(windows, not(test)))]
+#[link(name = "obs", kind = "raw-dylib")]
+unsafe extern "C" {
+    pub fn gs_get_device_type() -> c_int;
+    /// The ID3D11Device (on GS_DEVICE_DIRECT3D_11), not a new reference.
+    pub fn gs_get_device_obj() -> *mut c_void;
+    /// A global (KMT) share handle.
+    pub fn gs_texture_open_shared(handle: u32) -> *mut gs_texture_t;
+    pub fn gs_texture_get_width(t: *const gs_texture_t) -> u32;
+    pub fn gs_texture_get_height(t: *const gs_texture_t) -> u32;
+    pub fn gs_texture_get_color_format(t: *const gs_texture_t) -> c_int;
 }

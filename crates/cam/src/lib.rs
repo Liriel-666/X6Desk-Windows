@@ -22,7 +22,7 @@ pub mod work;
 
 /// The clock the live preview's pictures, the camera clock's offset and the live outputs (PipeWire, OBS) go by, in ns:
 /// CLOCK_MONOTONIC on Linux (V4L2's and ALSA's timestamps, OBS's `os_gettime_ns`), CLOCK_UPTIME_RAW on macOS (OBS's
-/// `os_gettime_ns`, std's `Instant`); it stops in system sleep there.
+/// `os_gettime_ns`, std's `Instant`); it stops in system sleep there. Windows: below.
 #[cfg(unix)]
 pub fn mono() -> u64 {
     #[cfg(target_os = "macos")]
@@ -35,10 +35,12 @@ pub fn mono() -> u64 {
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod mono_clock {
     /// The reference clock read independently of `mono`: OBS's `os_gettime_ns` on macOS (CLOCK_UPTIME_RAW through
-    /// `clock_gettime_nsec_np`, hand-declared: libc has only the constant), CLOCK_MONOTONIC on Linux.
+    /// `clock_gettime_nsec_np`, hand-declared: libc has only the constant), CLOCK_MONOTONIC on Linux; on Windows
+    /// QueryPerformanceCounter × 10⁹ / its frequency in 128 bits, which libobs's `util_mul_div64` gives too (the same
+    /// clock behind std's `Instant` has an origin std hides).
     fn reference() -> u64 {
         #[cfg(target_os = "macos")]
         {
@@ -47,7 +49,17 @@ mod mono_clock {
             }
             unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Performance::*;
+            let (mut c, mut f) = (0, 0);
+            unsafe {
+                QueryPerformanceFrequency(&mut f);
+                QueryPerformanceCounter(&mut c);
+            }
+            (c as u128 * 1_000_000_000 / f as u128) as u64
+        }
+        #[cfg(target_os = "linux")]
         {
             let mut t: libc::timespec = unsafe { std::mem::zeroed() };
             unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
@@ -62,12 +74,52 @@ mod mono_clock {
             assert!(a <= m && m <= b, "{a} <= {m} <= {b}");
         }
     }
+
+    /// The scaling to ns: exact at a frequency that doesn't divide 10⁹, after years, at a TSC's rate.
+    #[cfg(windows)]
+    #[test]
+    fn scale() {
+        for f in [10_000_000, 3_579_545, 24_000_000, 3_600_000_000] {
+            for c in [
+                0,
+                1,
+                f - 1,
+                f,
+                86_400 * f + 7,
+                10 * 365 * 86_400 * f + f / 3,
+            ] {
+                let want = (c as u128 * 1_000_000_000 / f as u128) as u64;
+                assert_eq!(super::ns(c, f), want, "{c} at {f} Hz");
+            }
+        }
+    }
 }
 
-/// A monotonic clock in ns (no CLOCK_MONOTONIC here): from a day before the first call, so a time taken before it
-/// still subtracts.
-#[cfg(not(unix))]
+/// On Windows QueryPerformanceCounter in ns, the clock of OBS's `os_gettime_ns` and of std's `Instant`: it counts from
+/// the system's start, so a time taken before this process's first call still subtracts.
+#[cfg(windows)]
 pub fn mono() -> u64 {
-    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    T0.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64 + 86_400_000_000_000
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+    static F: OnceLock<u64> = OnceLock::new();
+    let f = *F.get_or_init(|| {
+        let mut f = 0;
+        // SAFETY: it only writes `f`; it never fails (Windows XP on), nor gives 0
+        unsafe { QueryPerformanceFrequency(&mut f) };
+        f.max(1) as u64
+    });
+    let mut c = 0;
+    // SAFETY: it only writes `c`
+    unsafe { QueryPerformanceCounter(&mut c) };
+    ns(c as u64, f)
+}
+
+/// `c` ticks at `f` Hz in ns, rounded down. The whole seconds apart: their product with 10⁹ overflows only after 584
+/// years, `c`'s own at 10 MHz after half an hour.
+#[cfg(windows)]
+fn ns(c: u64, f: u64) -> u64 {
+    const S: u64 = 1_000_000_000;
+    c / f * S + c % f * S / f
 }
