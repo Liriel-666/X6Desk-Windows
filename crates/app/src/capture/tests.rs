@@ -1187,6 +1187,28 @@ fn settings_rows() {
     assert_eq!(shown(Slot::Prog, "FULL_AUTO"), "Full auto");
 }
 
+/// 360° Live's white balance ran on an X5 (the user, 2027-01-01), its EV didn't: only that one says untested.
+#[test]
+fn live_rows() {
+    let j = r#"{"Sphere06C": {"photo_sub_mode": [], "video_sub_mode": [], "live_sub_mode": ["VIDEO_LIVING_MODE_PANO"],
+        "VIDEO_LIVING_MODE_PANO": {
+            "exposure_bias": {"depend_on": [], "list": {"default": ["-0.3", "0", "0.3"]}},
+            "white_balance": {"depend_on": [], "list": {"default": ["0", "4000"]}}
+        }}}"#;
+    let cf = conf::Conf::parse(71, j.as_bytes()).unwrap();
+    let m = "VIDEO_LIVING_MODE_PANO";
+    let s = St {
+        on: true,
+        conf: Some(Arc::new(cf.clone())),
+        both: true,
+        mode: Some(m.into()),
+        ..Default::default()
+    };
+    let ([main, _], ..) = rows(&s, cf.block(true).unwrap().mode(m).unwrap(), m);
+    let tags: Vec<_> = main.iter().map(|r| (r.label, r.wired && !r.ok)).collect();
+    assert_eq!(tags, [("EV", true), ("White balance", false)]);
+}
+
 /// AdaptiveTone is one of the panel's rows: in a VIDEO_NORMAL of the X5's settings (`/CONF` cut to them), the rows
 /// end with HDR, I-Log and AdaptiveTone, and More settings holds the other three (Max ISO, lens exposure, color).
 #[test]

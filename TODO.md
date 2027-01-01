@@ -2524,11 +2524,11 @@ format the SD card.
   it switched its Wi-Fi, reported a join and then no station connection, and at its address there took connections and
   never answered a sync (0 bytes in 30 s). Its own network works.
 - [ ] **Connect over Wi-Fi** (one click, 2026-12-27). Works with the real X5 on macOS 27.2.1 (the user, 2027-01-01): the
-  live preview started by itself, Disconnect brought the network before back, and white balance set from X5Desk worked.
-  His first try that day had failed to join, -3900 "tmpErr": without the Location permission macOS names no network, so
-  X5Desk asks for it now. Left: try it on Linux with NetworkManager, where only the simulated camera and a stand-in for
-  this computer's Wi-Fi ran. No test joins the camera's own access point: it can take this machine offline. Windows
-  joins no network itself yet (`ble::wlan::CAN`).
+  live preview started by itself, Disconnect brought the network before back, and white balance set from X5Desk worked
+  in 360° Live. His first try that day had failed to join, -3900 "tmpErr": without the Location permission macOS names
+  no network, so X5Desk asks for it now. Left: try it on Linux with NetworkManager, where only the simulated camera and
+  a stand-in for this computer's Wi-Fi ran. No test joins the camera's own access point: it can take this machine
+  offline. Windows joins no network itself yet (`ble::wlan::CAN`).
 - [x] **Activation.** Dropped (the user, 2026-11-29): X5Desk does no camera activation. The question was how the
   firmware reacts to setting 19 = 0 or 100 (`WRITE_SETTINGS[19]`).
 - [x] **Untried settings** (2026-11-29, fw v1.13.21; logs in `target/cam-scratch/logs`). The Insta360 app writes none
