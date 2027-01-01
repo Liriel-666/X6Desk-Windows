@@ -18,7 +18,7 @@ use std::{
     },
 };
 
-/// 0 automatic, 1 Intel QSV, 2 AMD AMF, 3 Windows Media Foundation software.
+/// 0 automatic, 1 Intel QSV, 2 AMD AMF, 3 CPU (x265 / Media Foundation).
 static ENCODER_PREFERENCE: AtomicU8 = AtomicU8::new(0);
 
 /// Apply the saved Settings preference to subsequent exports.
@@ -516,7 +516,7 @@ impl Encoder {
         let order = match ENCODER_PREFERENCE.load(Ordering::Relaxed) {
             1 => vec![Vendor::Qsv],
             2 => vec![Vendor::Amf],
-            3 => vec![Vendor::MediaFoundation],
+            3 => vec![Vendor::Software],
             _ if adapter.vendor == 0x8086 => vec![Vendor::Qsv, Vendor::Amf],
             _ => vec![Vendor::Amf, Vendor::Qsv],
         };

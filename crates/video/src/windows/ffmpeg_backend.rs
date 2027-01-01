@@ -1,7 +1,7 @@
 //! FFmpeg-backed Windows codec implementations.
 //!
-//! Encoding uses AMD AMF, Intel Quick Sync (QSV), or the Windows Media Foundation
-//! software MFT. Frames are already read back as tightly packed NV12/P010 by
+//! Encoding uses AMD AMF, Intel Quick Sync (QSV), or on the CPU x265 (H.265, 8 and
+//! 10 bit) and the Windows Media Foundation MFT (H.264). Frames are already read back as tightly packed NV12/P010 by
 //! the shared export pipeline; FFmpeg returns ordinary H.264/HEVC access units.
 use super::scale::{shrink, Scaler};
 use super::worker::{DecodedFrame, DecoderBackend, EncodedPacket, EncoderBackend};
@@ -356,7 +356,7 @@ impl DecoderBackend for D3d11vaDecoder {
 pub(crate) enum Vendor {
     Amf,
     Qsv,
-    MediaFoundation,
+    Software,
 }
 
 impl Vendor {
@@ -364,24 +364,47 @@ impl Vendor {
         match self {
             Vendor::Amf => "AMD AMF",
             Vendor::Qsv => "Intel Quick Sync",
-            Vendor::MediaFoundation => "Windows Media Foundation CPU",
+            Vendor::Software => "CPU (software)",
         }
     }
 }
 
-/// A hardware encoder selected explicitly by FFmpeg's codec name.
-/// No software encoder is substituted here: startup fails if the encoder
+/// An encoder selected explicitly by FFmpeg's codec name.
+/// No other encoder is substituted here: startup fails if the encoder
 /// is absent or rejects the requested pixel format/profile.
 pub(crate) struct HwEncoder {
     encoder: Mutex<ffmpeg::encoder::video::Encoder>,
     width: u32,
     height: u32,
     deep: bool,
+    /// x265 takes three planes (10-bit values in the low bits), not NV12 / P010.
+    planar: bool,
 }
 
 impl HwEncoder {
     pub(crate) fn new(cfg: &Cfg, vendor: Vendor) -> std::result::Result<Self, String> {
         initialize()?;
+        let first = match Self::open(cfg, vendor, None) {
+            Err(error) if vendor == Vendor::Qsv => error,
+            result => return result,
+        };
+        // Quick Sync only says "Function not implemented". Which low-power (VDEnc)
+        // setting a GPU takes differs, so try both, with FFmpeg's details in the log.
+        let level = unsafe { ffmpeg::ffi::av_log_get_level() };
+        unsafe { ffmpeg::ffi::av_log_set_level(ffmpeg::ffi::AV_LOG_VERBOSE as i32) };
+        let mut result = Err(first);
+        for low_power in ["0", "1"] {
+            eprintln!("x5desk: Quick Sync did not open, trying low_power={low_power}");
+            result = Self::open(cfg, vendor, Some(low_power));
+            if result.is_ok() {
+                break;
+            }
+        }
+        unsafe { ffmpeg::ffi::av_log_set_level(level) };
+        result
+    }
+
+    fn open(cfg: &Cfg, vendor: Vendor, low_power: Option<&str>) -> std::result::Result<Self, String> {
         let Cfg { codec, w: width, h: height, deep, fps: frame_rate, gop, .. } = *cfg;
         let name = match (codec, deep, vendor) {
             (Codec::H264, false, Vendor::Amf) => "h264_amf",
@@ -389,11 +412,8 @@ impl HwEncoder {
             (Codec::H265, _, Vendor::Amf) => "hevc_amf",
             (Codec::H265, _, Vendor::Qsv) => "hevc_qsv",
             (Codec::H264, true, _) => return Err("H.264 10-bit encoding is not supported".into()),
-            (Codec::H264, false, Vendor::MediaFoundation) => "h264_mf",
-            (Codec::H265, false, Vendor::MediaFoundation) => "hevc_mf",
-            (Codec::H265, true, Vendor::MediaFoundation) => {
-                return Err("the Windows CPU HEVC encoder supports 8-bit Main profile only; disable 10-bit output or choose a hardware encoder".into());
-            },
+            (Codec::H264, false, Vendor::Software) => "h264_mf",
+            (Codec::H265, _, Vendor::Software) => "libx265",
         };
         let codec_impl = ffmpeg::encoder::find_by_name(name)
             .ok_or_else(|| format!("FFmpeg encoder {name} is not present in this FFmpeg build"))?;
@@ -403,7 +423,8 @@ impl HwEncoder {
             .map_err(|error| format!("could not create {name} context: {error}"))?;
         video.set_width(width);
         video.set_height(height);
-        video.set_format(if deep { ffmpeg::format::Pixel::P010LE } else { ffmpeg::format::Pixel::NV12 });
+        let planar = vendor == Vendor::Software && codec == Codec::H265;
+        video.set_format(input_format(deep, planar));
         // Rate control as requested: constant QP must not be turned into a bitrate.
         let mut options = ffmpeg::Dictionary::new();
         // AMF takes the mode as an option; QSV derives it from the fields set
@@ -423,7 +444,8 @@ impl HwEncoder {
                         // 0 would mean "not set" to QSV, so the lowest QP is 1.
                         (*context).global_quality = i32::from(qp.max(1)) * ffmpeg::ffi::FF_QP2LAMBDA as i32;
                     },
-                    Vendor::MediaFoundation => {
+                    Vendor::Software if planar => options.set("qp", &qp.to_string()),
+                    Vendor::Software => {
                         // MF exposes a 0..100 quality mode rather than a fixed QP.
                         options.set("rate_control", "quality");
                         let quality = (51u32.saturating_sub(u32::from(qp.min(51)))) * 100 / 51;
@@ -434,7 +456,8 @@ impl HwEncoder {
             Rate::Cbr(rate) => {
                 match vendor {
                     Vendor::Amf => options.set("rc", "cbr"),
-                    Vendor::MediaFoundation => options.set("rate_control", "cbr"),
+                    Vendor::Software if planar => {}
+                    Vendor::Software => options.set("rate_control", "cbr"),
                     Vendor::Qsv => {}
                 }
                 video.set_bit_rate(rate as usize);
@@ -443,18 +466,27 @@ impl HwEncoder {
             Rate::Vbr(average, peak) => {
                 match vendor {
                     Vendor::Amf => options.set("rc", "vbr_peak"),
-                    Vendor::MediaFoundation => options.set("rate_control", "pc_vbr"),
+                    Vendor::Software if planar => {}
+                    Vendor::Software => options.set("rate_control", "pc_vbr"),
                     Vendor::Qsv => {}
                 }
                 video.set_bit_rate(average as usize);
                 video.set_max_bit_rate(peak.max(average) as usize);
             }
         }
+        if let Some(value) = low_power {
+            options.set("low_power", value);
+        }
         if vendor == Vendor::Qsv {
             // Requested key frames must be IDR; keep few pictures in flight.
             options.set("forced_idr", "1");
             options.set("async_depth", "1");
-        } else if vendor == Vendor::MediaFoundation {
+        } else if planar {
+            options.set("preset", "fast");
+            options.set("forced-idr", "1");
+            // no reordering and closed GOPs, as the muxer expects
+            options.set("x265-params", "bframes=0:open-gop=0:log-level=warning");
+        } else if vendor == Vendor::Software {
             // Do not request D3D11 hardware MFTs: this is the CPU-only setting.
             options.set("hw_encoding", "0");
         }
@@ -463,11 +495,6 @@ impl HwEncoder {
         unsafe {
             use ffmpeg::ffi::*;
             let context = video.as_mut_ptr();
-            // The Windows HEVC MFT is more reliable when its 8-bit profile is
-            // explicit instead of leaving AVCodecContext.profile unspecified.
-            if vendor == Vendor::MediaFoundation && codec == Codec::H265 {
-                (*context).profile = AV_PROFILE_HEVC_MAIN;
-            }
             if let Rate::Cbr(rate) | Rate::Vbr(rate, _) = cfg.rate {
                 let bits = rate.saturating_mul(u64::from(cfg.vbv)) / 1000;
                 (*context).rc_buffer_size = i32::try_from(bits).unwrap_or(i32::MAX);
@@ -492,7 +519,7 @@ impl HwEncoder {
         video.set_frame_rate(Some((frame_rate[0] as i32, frame_rate[1] as i32)));
         let encoder = video.open_as_with(codec_impl, options)
             .map_err(|error| format!("opening {name} encoder failed: {error}"))?;
-        Ok(Self { encoder: Mutex::new(encoder), width, height, deep })
+        Ok(Self { encoder: Mutex::new(encoder), width, height, deep, planar })
     }
 
     fn make_frame(&self, bytes: &[u8], timestamp: i64) -> std::result::Result<ffmpeg::frame::Video, String> {
@@ -506,9 +533,18 @@ impl HwEncoder {
         if bytes.len() != expected {
             return Err(format!("encoder input frame has {} bytes; expected {expected}", bytes.len()));
         }
-        let format = if self.deep { ffmpeg::format::Pixel::P010LE } else { ffmpeg::format::Pixel::NV12 };
-        let mut frame = ffmpeg::frame::Video::new(format, self.width, self.height);
+        let mut frame = ffmpeg::frame::Video::new(input_format(self.deep, self.planar), self.width, self.height);
         frame.set_pts(Some(timestamp));
+        if self.planar {
+            let (w, h) = (self.width as usize, self.height as usize);
+            let luma = frame.stride(0);
+            to_planar(&bytes[..y_len], row, frame.data_mut(0), luma, w, h, 0, 1, self.deep)?;
+            for (plane, first) in [(1usize, 0usize), (2, 1)] {
+                let stride = frame.stride(plane);
+                to_planar(&bytes[y_len..], row, frame.data_mut(plane), stride, w / 2, h / 2, first, 2, self.deep)?;
+            }
+            return Ok(frame);
+        }
         for (plane, rows, source) in [
             (0usize, self.height as usize, &bytes[..y_len]),
             (1usize, self.height as usize / 2, &bytes[y_len..]),
@@ -553,6 +589,42 @@ impl HwEncoder {
     }
 }
 
+fn input_format(deep: bool, planar: bool) -> ffmpeg::format::Pixel {
+    use ffmpeg::format::Pixel;
+    match (deep, planar) {
+        (false, false) => Pixel::NV12,
+        (true, false) => Pixel::P010LE,
+        (false, true) => Pixel::YUV420P,
+        (true, true) => Pixel::YUV420P10LE,
+    }
+}
+
+/// One plane of `width` x `rows` samples out of rows of `source` that hold `step`
+/// interleaved components, starting at component `first`. P010 keeps its 10 bits
+/// at the top of each word, yuv420p10 at the bottom.
+#[allow(clippy::too_many_arguments)]
+fn to_planar(
+    source: &[u8], source_stride: usize, target: &mut [u8], target_stride: usize,
+    width: usize, rows: usize, first: usize, step: usize, deep: bool,
+) -> std::result::Result<(), String> {
+    let bytes = if deep { 2 } else { 1 };
+    for y in 0..rows {
+        let from = source.get(y * source_stride..(y + 1) * source_stride)
+            .ok_or("encoder input plane is truncated")?;
+        let to = target.get_mut(y * target_stride..y * target_stride + width * bytes)
+            .ok_or("FFmpeg encoder plane buffer is too small")?;
+        let samples = from.chunks_exact(bytes).skip(first).step_by(step);
+        for (out, sample) in to.chunks_exact_mut(bytes).zip(samples) {
+            if deep {
+                out.copy_from_slice(&(u16::from_le_bytes([sample[0], sample[1]]) >> 6).to_le_bytes());
+            } else {
+                out[0] = sample[0];
+            }
+        }
+    }
+    Ok(())
+}
+
 impl EncoderBackend for HwEncoder {
     fn submit(
         &self,
@@ -594,5 +666,27 @@ impl EncoderBackend for HwEncoder {
             Err(error) => return Err(format!("starting FFmpeg encoder drain failed: {error}")),
         }
         Self::collect_packets(&mut encoder, 0)
+    }
+}
+
+#[cfg(test)]
+mod planar_tests {
+    use super::to_planar;
+
+    #[test]
+    fn splits_nv12_chroma() {
+        let uv = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let (mut u, mut v) = ([0u8; 4], [0u8; 4]);
+        to_planar(&uv, 4, &mut u, 2, 2, 2, 0, 2, false).unwrap();
+        to_planar(&uv, 4, &mut v, 2, 2, 2, 1, 2, false).unwrap();
+        assert_eq!((u, v), ([1, 3, 5, 7], [2, 4, 6, 8]));
+    }
+
+    #[test]
+    fn moves_p010_values_to_the_low_bits() {
+        let source: Vec<u8> = [1023u16 << 6, 512 << 6].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut out = [0u8; 4];
+        to_planar(&source, 4, &mut out, 4, 2, 1, 0, 1, true).unwrap();
+        assert_eq!(out, [0xff, 0x03, 0x00, 0x02]);
     }
 }

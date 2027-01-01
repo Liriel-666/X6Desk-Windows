@@ -1586,7 +1586,7 @@ impl Settings {
                             video::windows::encode::set_preference(&self.p.encoder);
                             self.p.save();
                         }
-                        note(ui, "Selects the encoder used for video export. Software uses the Windows CPU encoder (8-bit only); changing this does not change the GPU used for rendering.");
+                        note(ui, "Selects the encoder used for video export. Software encodes on the CPU (H.265 with x265, 8 and 10 bit; slow at high resolutions); changing this does not change the GPU used for rendering.");
                     }
                 })
                 .response

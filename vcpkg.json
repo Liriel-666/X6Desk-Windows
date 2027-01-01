@@ -2,6 +2,7 @@
   "name": "x6desk-windows-native",
   "version-string": "0.1.0",
   "dependencies": [
+    { "name": "x265", "features": ["multilib"] },
     {
       "name": "ffmpeg",
       "default-features": false,
@@ -11,6 +12,8 @@
         "swscale",
         "amf",
         "qsv",
+        "gpl",
+        "x265",
         "ffmpeg"
       ]
     }
