@@ -1,7 +1,12 @@
 # Todo
 
-Merged on 2026-11-10 from the comparison with golblick, `target/plates-train/PLAN.md`, the open risks of the desktop
-app plan (2026-10-22) and the open questions about the camera. Items already done in the code were left out.
+Merged on 2026-11-10 from the comparison with golblick, `worktable:/archive/x5desk/plates-train/PLAN.md`, the open
+risks of the desktop app plan (2026-10-22) and the open questions about the camera. Items already done in the code were
+left out.
+
+Since 2027-01-01 the raw data of finished measurements is on the machine worktable: what an item names as
+`target/<name>-scratch/...` and isn't there any more is in `worktable:/archive/x5desk/measurements/<name>-scratch/...`,
+the only copy. Their scripts and notes are still in `target/`.
 
 ## Stitch: takeaways from golblick
 
@@ -86,7 +91,8 @@ comparison page <https://claude.ai/artifact/WzKEEXqGvqmLj1ojXMq9p8>). Their figu
 
 ## Plate detector (branch `plates-yolox`, worktree `target/plates-wt`)
 
-Training and evaluation tools in `target/plates-train` (`PLAN.md` there). Held out for good: the 2026-03-04 night
+Training and evaluation tools in `worktable:/archive/x5desk/plates-train` (`PLAN.md` there), the tests' fixtures in
+`target/plates-train/eval-fx`. Held out for good: the 2026-03-04 night
 ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627.
 
 - [x] **`Hide`'s timing** (c856743). Most "wrong blur" flags weren't detector mistakes: a plate passed within
@@ -105,7 +111,8 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   detector mistakes the timing only moves (717, 737, 741, 689). Faces still use the old timing.
 - [x] **Hard-negative fine-tune** (2026-11-25). The flags of 2026-11-10 judged the blur `Hide` drew, not a detection,
   so they were shelved; the detection review of 2026-11-24 (one detection a card, on the crop the detector saw) gave
-  clean labels. Figures in models/README; scripts, crops and checkpoints in `target/neg-scratch`.
+  clean labels. Figures in models/README; scripts in `target/neg-scratch`, crops and
+  checkpoints in `worktable:/archive/x5desk/measurements/neg-scratch`.
 - [x] **`plates_flags` can't measure a new model** (2026-11-29, `target/flags-scratch`). It read the detections frozen
   in its fixture. It now searches as `plates_rides` does (every 3rd frame within half a second of each of the 148
   labelled frames of 41 clips; the clips in `X5_FLAGS`, folders `:`-separated: plates-train's `night/samples`,
@@ -245,7 +252,8 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
     where no vehicle box is, none wider than 4.5°, in tracks of their own (`Hide::ring`). Photos, frame grabs, stills
     and the player's preview (one frame, judged as a photo's) stay without it, so the preview doesn't show what only the
     ring finds (717/2638) though the export blurs it. An 8K MCP export of 717 at 43–46 s blurs the van's plate and the
-    7 plates today's search covers at frame 2638 (`target/ring-scratch/e2e`). `track`'s plate tests search the ring by
+    7 plates today's search covers at frame 2638 (`worktable:/archive/x5desk/measurements/ring-scratch/e2e`). `track`'s
+    plate tests search the ring by
     default (`X5_RING=off` without it; `plate_dump` mines it with `X5_DUMP_RING`).
   - Done: unlevelled exports (stabilisation off or free; 2026-11-23, `target/level-scratch/unlevel`). With
     stabilisation off the rides' horizon tilts by 47–82° (the median of each clip's labelled frames, 61–66° on most;
@@ -1204,7 +1212,8 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   lock's 1.7–2.8 (smoother on 7 of 8), and no lag (yaw-rate cross-correlation 0 ± 50 ms). σ 0.25 / 0.5 / 0.75 / 1 s:
   jitter 3.2 / 2.0 / 1.6 / 1.4 °/s, turns rounded by 1.6 / 3.1 / 6.6 / 12.0° (p95); 0.5 s (the default) is the knee.
   v606 travels 61 % of the time (standing before 5 s and after 26 s), v627 and v635 never. Contact sheets (forward view
-  over the horizon lock's every 3 s, the raw travel as a red ring): `target/forward-scratch/out/*_forward.jpg`; the
+  over the horizon lock's every 3 s, the raw travel as a red ring):
+  `worktable:/archive/x5desk/measurements/forward-scratch/out/*_forward.jpg`; the
   roads' and paths' vanishing points sit at the forward view's centre. Cost on the Radeon 8060S: 27–38 s a minute of
   footage, the decoding alone 34 (2048 wide: 116–184 s, no better). GPS: none of the 11 clips has a GPS record
   (record 7, 0 bytes), so no course over ground is used. Open: no helmet clip to try; the vendor's AI Forward not
@@ -1380,7 +1389,8 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   views with the boxes into `X5_FIXTURES`. Run on v606 0 and 450, v627 300, v635 90, the ride 2026-03-04 `_670`
   1500, `_631` 3000 and `_605` 900 (Radeon 8060S, test profile): all pass in 28 s, the boxes in 0.4–1.4 s after the
   seek (6.3 s with the models' load), sitting on their subjects in perspective, Panini, equirect (also across its
-  edge), tiny planet and a view on the box nearest a pole (`target/forward-scratch/pick/fx`). Open: people below
+  edge), tiny planet and a view on the box nearest a pole
+  (`worktable:/archive/x5desk/measurements/forward-scratch/pick/fx`). Open: people below
   about −63° (the companion beside the camera, the carrier) are never boxed, as the sphere leaves the nadir out; the
   carrier is boxed like anyone (the ride's rider, and at 0.51 what looks like the rider's arm and gear); the click
   itself and the drawing through egui are untested by hand.
@@ -1430,7 +1440,8 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   several pixels, mostly luma (σ 2.5 against chroma's 0.9/255 on flat night pixels); all our footage is 8-bit HEVC,
   no 10-bit clip to try. Cost on the Radeon 8060S: 99 ms at 5760 × 2880, 175 at 7680 × 3840, 12 at 1920 × 1080, 51
   at 3840 × 2160; 4–7 ms under the knee. Contact sheets (100 % crops: input, 0.5, 1 or on day the filter without
-  the knee, the temporal mean): `target/forward-scratch/grab/out/{night_n670_5760,night_v627_7680,day_d689_5760}.jpg`.
+  the knee, the temporal mean):
+  `worktable:/archive/x5desk/measurements/forward-scratch/grab/out/{night_n670_5760,night_v627_7680,day_d689_5760}.jpg`.
   Not compared with the vendor's own still denoise.
 - [x] **New Sky.** An Effects pass (`effects::Sky`, the screen's New Sky, key `sky`: preview and 360 export; the MCP
   lists it with the effects agents can't run yet): EfficientViT-seg B1 trained on ADE20K by MIT HAN Lab
@@ -1496,7 +1507,8 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   embedded, +1.1 GB at most with a recording's decoders and stitcher on top; the process's peak RSS 475 MB. The app's
   embeddings agree with onnxruntime's float32 ones on the same stitched frames (halves resized by PIL instead of the
   crop's box filter) to a cosine of 0.967 at worst, 0.978 typically. Contact sheet, each query's top 6 by their best
-  half: `target/bands-scratch/search/out/sheet-tinyclip.jpg`. Right: night, a city street at night with shop lights, a
+  half: `worktable:/archive/x5desk/measurements/bands-scratch/search/out/sheet-tinyclip.jpg`. Right: night, a city
+  street at night with shop lights, a
   sunny day with blue sky, riding a scooter on a road, a man in an orange hat (the one clip, by a margin), concrete
   blocks (the memorial field first), a historic gate with columns (all three in the top 4), parked cars (5 of 6),
   graffiti on a wall (5 of 6, the clearest mural first), trees and green grass 5 of 6; a crowd of people and a glass

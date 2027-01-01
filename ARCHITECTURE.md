@@ -181,7 +181,8 @@ code uses them.
   their level 0, NVIDIA H.264 2 and H.265 3 (`encode`'s `NV`, 8 and 10 bit). NVIDIA's 7 H.265 and 5 H.264 levels all
   prefer VBR and a 250-frame GOP and differ in the B-frames (H.265 0, 1, 2, 3, 3, 3, 3; H.264 0, 0, 1, 3, 3) and
   references they prefer, which our P-only single-reference streams don't use (H.265 levels 0–2 write the same stream).
-  Measured (`target/nv-scratch/level`: 2 s of v606 and v627 exported flat 1080p and 360 4K, H.264, H.265 and Main 10,
+  Measured (scripts in `target/nv-scratch/level`, results in `worktable:/archive/x5desk/measurements/nv-scratch/level`:
+  2 s of v606 and v627 exported flat 1080p and 360 4K, H.264, H.265 and Main 10,
   CBR 20 / 60 Mbit/s and QP 24, PSNR(Y) against a QP 0 export of the same frames; the encoder alone at 3840 × 1920 CBR
   60 Mbit/s): NVIDIA's 0 already lands −0.4 to +0.8 dB of RADV's 0 (worst frames higher under CBR) at 246 fps for H.265
   (RADV 200) and 215 for H.264 (RADV 207); its defaults add 0.05 to 0.17 dB (H.265 3, 136 fps) and 0.05 to 0.25 dB
