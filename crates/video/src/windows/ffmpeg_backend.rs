@@ -466,7 +466,7 @@ impl HwEncoder {
             // The Windows HEVC MFT is more reliable when its 8-bit profile is
             // explicit instead of leaving AVCodecContext.profile unspecified.
             if vendor == Vendor::MediaFoundation && codec == Codec::H265 {
-                (*context).profile = ffmpeg::ffi::FF_PROFILE_HEVC_MAIN;
+                (*context).profile = AV_PROFILE_HEVC_MAIN;
             }
             if let Rate::Cbr(rate) | Rate::Vbr(rate, _) = cfg.rate {
                 let bits = rate.saturating_mul(u64::from(cfg.vbv)) / 1000;
