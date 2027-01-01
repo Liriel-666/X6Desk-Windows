@@ -587,12 +587,14 @@ code uses them.
   cargo-packager's keys (identifier `io.github.anlumo.x5desk`, versions, a UTC time stamp as the build number,
   `LSMinimumSystemVersion` 15.0 for the Core ML package, the video category) with `crates/app/macos/Info.plist` merged
   over them: the usage strings for Bluetooth (without it macOS kills the app at its first scan), the local network (the
-  camera's Wi-Fi, RTMP on the LAN), removable volumes, Documents, Downloads and Desktop. Signed inside out (every Mach-O
-  in the bundle, deepest first: the framework's binary, the plugin's, which codesign takes as its whole bundle,
-  re-signed over the script's signature with the app's options, hardened runtime included; then `MacOS/x5desk`, the
-  framework, the app, then the disk image) with a timestamp by `macos.signing-identity`, the maintainer's Developer ID
-  Application certificate (team G96388C3P5), the app with the hardened runtime: its library validation loads only a
-  framework signed by the app's team (an ad hoc one fails, "different Team IDs"), and macOS's privacy grants follow the
+  camera's Wi-Fi, RTMP on the LAN), the location (with `crates/app/macos/entitlements.plist`, which the hardened runtime
+  wants for it: CoreWLAN leaves the name out of a scanned network without that permission, and `airportd` then refuses
+  to join it, -3900 "tmpErr"), removable volumes, Documents, Downloads and Desktop. Signed inside out (every Mach-O in
+  the bundle, deepest first: the framework's binary, the plugin's, which codesign takes as its whole bundle, re-signed
+  over the script's signature with the app's options, hardened runtime included; then `MacOS/x5desk`, the framework, the
+  app, then the disk image) with a timestamp by `macos.signing-identity`, the maintainer's Developer ID Application
+  certificate (team G96388C3P5), the app with the hardened runtime: its library validation loads only a framework signed
+  by the app's team (an ad hoc one fails, "different Team IDs"), and macOS's privacy grants follow the
   signature, which an ad hoc one (`-`) changes with every build (the move from Apple Development asked for them again).
   cargo-packager 0.11.8 signs the framework without the hardened runtime (CodeDirectory flags 0x0, the app's 0x10000),
   which acts on main executables only; notarisation doesn't ask for it there (below). codesign needs the login keychain
@@ -887,10 +889,11 @@ code uses them.
   file, an AEB shot's per bracket, whose group joins them; empty files left out), imported as `file://` download
   entries; the bar takes U-disk mode from a mounted disk of the camera's own, else from the scan's `Plug::Disk`
   (`070a:4027`, also the first seconds of app mode); an X6 in app mode (`Plug::X6`) is named as such, not connected;
-  `bt.rs`: Connect over Wi-Fi in one click (`Cmd::Go`: scan, connect, pair, the access point, this computer's join
-  through `ble::wlan`: NetworkManager over D-Bus, a volatile profile without a default route; CoreWLAN on macOS; the end
-  of the camera's session brings the network before back) and the same steps one by one; the scan row says when Bluetooth is off or not
-  allowed, macOS: System Settings > Privacy & Security > Bluetooth); `capture.rs` (worker `cam::capture` on the camera
+  `bt.rs`: Connect over Wi-Fi in one click (`Cmd::Go`: what the system wants allowed first (`Wlan::allowed`: macOS's
+  Location permission), scan, connect, pair, the access point, this computer's join through `ble::wlan`: NetworkManager
+  over D-Bus, a volatile profile without a default route; CoreWLAN on macOS; the end of the camera's session brings the
+  network before back) and the same steps one by one; the scan row says when Bluetooth is off or not allowed, macOS:
+  System Settings > Privacy & Security > Bluetooth); `capture.rs` (worker `cam::capture` on the camera
   session through `camera::Tap`; its reports carry the session (`Tap::sid`) they belong to, and the screen drops those
   of an earlier one; the shutter sends a photo, or the start or stop its button shows; `cam::conf`: the `/CONF` model
   and its wire values, the lists of what ran on an X5, which the screen marks untested when not in them; `cards`: the

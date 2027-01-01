@@ -7,13 +7,26 @@ use std::sync::{Arc, Mutex};
 
 type Log = Arc<Mutex<Vec<(u16, Vec<u8>)>>>;
 
-/// This computer's Wi-Fi stood in for: what it was asked, a join taking `.1` and ending as `.2`.
+/// This computer's Wi-Fi stood in for: what it was asked, a join taking `.1` and ending as `.2`, the system's question
+/// before it answered after `.3` with `.4`.
 #[derive(Clone)]
-struct Air(Arc<Mutex<Vec<String>>>, Duration, wlan::Result<()>);
+struct Air(
+    Arc<Mutex<Vec<String>>>,
+    Duration,
+    wlan::Result<()>,
+    Duration,
+    wlan::Result<()>,
+);
 
 impl Default for Air {
     fn default() -> Air {
-        Air(Default::default(), Duration::from_millis(100), Ok(()))
+        Air(
+            Default::default(),
+            Duration::from_millis(100),
+            Ok(()),
+            Duration::ZERO,
+            Ok(()),
+        )
     }
 }
 
@@ -24,6 +37,11 @@ impl Air {
 }
 
 impl Wlan for Air {
+    fn allowed(&mut self, _: Duration) -> wlan::Result<()> {
+        thread::sleep(self.3);
+        self.4.clone()
+    }
+
     fn join(&mut self, ssid: &str, password: &str, _: Duration) -> wlan::Result<()> {
         self.0
             .lock()
@@ -208,11 +226,10 @@ fn one_click_fails() {
     let mut two = adv();
     two.dev = Dev("sim/X5 SIM002".into());
     two.name = Some("X5 SIM002".into());
-    let bad = Air(
-        Default::default(),
-        Duration::ZERO,
-        Err(wlan::Error::NotFound),
-    );
+    let bad = Air {
+        2: Err(wlan::Error::NotFound),
+        ..Default::default()
+    };
     for (advs, air, why) in [
         (vec![], Air::default(), "no X5 found nearby"),
         (vec![adv(), two], Air::default(), "2 cameras nearby"),
@@ -230,11 +247,58 @@ fn one_click_fails() {
     }
 }
 
+/// The system's question before the join (macOS's about the location): the face says while it is open that it waits for
+/// the user, and the search's time starts after it. Refused, the camera is asked nothing, this computer joins nothing
+/// and the words name the setting.
+#[test]
+fn one_click_asks() {
+    let (log, wait) = (Log::default(), Duration::from_millis(1200));
+    let air = Air {
+        3: wait,
+        ..Default::default()
+    };
+    let (mut b, _) = spawn_on(&log, msg::AP, vec![adv()], &air);
+    b.send(Cmd::Go);
+    until(&mut b, 1.1, |s| s.busy == Some(QUESTION));
+    assert!(codes(&log).is_empty() && air.log().is_empty());
+    until(&mut b, 15.0, |s| !s.going);
+    assert!(b.st.joined, "{:?}", b.st.note);
+    drop(b);
+
+    let (mut b, _) = spawn_on(&log, msg::AP, vec![], &air);
+    let t = Instant::now();
+    b.send(Cmd::Go);
+    until(&mut b, 3.0, |s| s.going);
+    until(&mut b, 15.0, |s| !s.going);
+    assert!(t.elapsed() >= wait + FIND, "{:?}", t.elapsed());
+
+    let (log, air) = (
+        Log::default(),
+        Air {
+            4: Err(wlan::Error::Location),
+            ..Default::default()
+        },
+    );
+    let (mut b, _) = spawn_on(&log, msg::AP, vec![adv()], &air);
+    b.send(Cmd::Go);
+    until(&mut b, 3.0, |s| !s.going && s.note.is_some());
+    let (n, e) = b.st.note.clone().unwrap();
+    assert!(
+        e && n.contains("System Settings > Privacy & Security > Location Services"),
+        "{n}"
+    );
+    assert!(codes(&log).is_empty() && air.log().is_empty());
+    assert!(!b.st.scan && b.idle() && !b.entered());
+}
+
 /// Canceled while this computer joins: it goes back once it is there, and the camera worker hears nothing. Canceled
 /// while it looks: nothing was joined.
 #[test]
 fn one_click_canceled() {
-    let air = Air(Default::default(), Duration::from_millis(600), Ok(()));
+    let air = Air {
+        1: Duration::from_millis(600),
+        ..Default::default()
+    };
     let (mut b, _) = spawn_on(&Log::default(), msg::AP, vec![adv()], &air);
     b.send(Cmd::Go);
     until(&mut b, 3.0, |s| s.going);

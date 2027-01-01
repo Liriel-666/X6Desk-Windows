@@ -264,8 +264,10 @@ const WIRELESS: &str = match (::ble::wlan::CAN, ::ble::WAKES) {
     (true, false) => {
         "Connect over Wi-Fi does it all in one click: it finds the X5 over Bluetooth, joins its own Wi-Fi and starts \
          the live preview; allow this computer on the camera's screen the first time. This computer leaves its Wi-Fi \
-         network until you disconnect. The same steps one by one are at the side while no camera is connected. The X5 \
-         ignores Bluetooth while it is connected by USB: use USB then."
+         network until you disconnect. The first time macOS asks whether X5Desk may use your location: it tells only \
+         apps with that permission the names of Wi-Fi networks, and X5Desk doesn't read your location. The same steps \
+         one by one, which need no such permission, are at the side while no camera is connected. The X5 ignores \
+         Bluetooth while it is connected by USB: use USB then."
     }
     _ => {
         "At the side while no camera is connected: connect and pair over Bluetooth, read the camera's own Wi-Fi \

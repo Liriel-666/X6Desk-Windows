@@ -1,9 +1,10 @@
-//! Bluetooth and Wi-Fi in the Camera place. One click connects ([`Cmd::Go`]): the X5 nearby found, connected, paired
-//! (the camera asks its user to allow this computer, once), its own Wi-Fi switched on and read, this computer taken
-//! there (`ble::wlan`); the camera worker then connects over it (`link::Camera::wifi`) and Disconnect brings the
-//! network before back. The panel has the same steps one by one (crate ble), with a wake from standby. The X5 ignores
-//! Bluetooth while it is connected by USB in app mode (2026-10-24): the panel says so and offers USB first. An X5 that
-//! joined the user's network can't be used there: it takes connections and never answers (2026-12-26).
+//! Bluetooth and Wi-Fi in the Camera place. One click connects ([`Cmd::Go`]): what this system wants allowed for a join
+//! asked for (macOS: the location, once), the X5 nearby found, connected, paired (the camera asks its user to allow
+//! this computer, once), its own Wi-Fi switched on and read, this computer taken there (`ble::wlan`); the camera worker
+//! then connects over it (`link::Camera::wifi`) and Disconnect brings the network before back. The panel has the same
+//! steps one by one (crate ble), with a wake from standby. The X5 ignores Bluetooth while it is connected by USB in app
+//! mode (2026-10-24): the panel says so and offers USB first. An X5 that joined the user's network can't be used there:
+//! it takes connections and never answers (2026-12-26).
 //!
 //! A worker thread owns the adapter (opened on first use) and the camera handle and runs one flow at a time; commands
 //! that come meanwhile wait for it. The UI sends commands and draws the state the worker reports.
@@ -95,6 +96,8 @@ pub struct St {
 }
 
 enum Flow {
+    /// the system's question to the user before a join, on a thread since then
+    May(Receiver<wlan::Result<()>>, Instant),
     Pair(Pending<()>),
     Wake(Pending<Camera>),
     Ap(Pending<pb::settings::Wifi>),
@@ -104,6 +107,8 @@ enum Flow {
 
 /// The one click's next step, taken once the flow before it is done.
 enum Go {
+    /// have the user allow what this system wants for a join, before the camera's user is asked anything
+    May,
     /// look for the camera since then
     Find(Instant),
     Pair,
@@ -122,6 +127,8 @@ const JOIN: Duration = Duration::from_secs(60);
 /// How long the one click looks for a camera, and at least, so that a second one shows too.
 const FIND: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
 const LOOK: Duration = Duration::from_secs(2);
+/// The one click while the system's question is open.
+const QUESTION: &str = "Waiting for your answer to macOS's question about your location";
 
 struct W {
     up: Sender<St>,
@@ -184,6 +191,12 @@ fn why_net(e: &wlan::Error) -> String {
     match e {
         wlan::Error::Off => t("this computer's Wi-Fi is off").into(),
         wlan::Error::NotFound => t("the camera's network isn't in range").into(),
+        wlan::Error::Location => t(
+            "allow X5Desk in System Settings > Privacy & Security > Location Services, then try again: macOS tells \
+             only apps with that permission the names of Wi-Fi networks. X5Desk doesn't read your location. Without \
+             it, go step by step under Bluetooth and Wi-Fi at the side.",
+        )
+        .into(),
         wlan::Error::Unreachable if cfg!(target_os = "macos") => t(
             "the camera can't be reached on its network: allow X5Desk in System Settings > Privacy & Security > \
              Local Network",
@@ -292,6 +305,16 @@ impl W {
         }
         let Some(g) = self.go.take() else { return };
         self.go = match g {
+            Go::May => {
+                let (w, (tx, rx)) = (self.wlan.clone(), mpsc::channel());
+                let th = thread::Builder::new().name("x5-wlan".into());
+                let r = th.spawn(move || drop(tx.send(w.lock().unwrap().allowed(ASK))));
+                if let Err(e) = r {
+                    return self.fail(e.to_string());
+                }
+                self.flow = Some(Flow::May(rx, Instant::now()));
+                Some(Go::Find(Instant::now()))
+            }
             Go::Find(_) if self.cam.is_some() => Some(Go::Pair),
             Go::Find(at) => {
                 let near = |x: &&Seen| x.at.elapsed() < Duration::from_secs(5);
@@ -457,7 +480,7 @@ impl W {
                         return;
                     }
                 }
-                self.go = Some(Go::Find(Instant::now()));
+                self.go = Some(Go::May);
                 (self.st.going, self.st.busy) = (true, Some("Looking for the camera"));
             }
             Cmd::Leave => self.leave(),
@@ -556,6 +579,25 @@ impl W {
         let Some(f) = self.flow.take() else { return };
         let mut asleep = false;
         let done = match &f {
+            Flow::May(p, at) => match p.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    // an answer given before comes at once
+                    if at.elapsed() > Duration::from_millis(500) && self.st.busy != Some(QUESTION) {
+                        (self.st.busy, self.dirty) = (Some(QUESTION), true)
+                    }
+                    None
+                }
+                Ok(Ok(())) => {
+                    self.go = Some(Go::Find(Instant::now()));
+                    (self.st.busy, self.dirty) = (Some("Looking for the camera"), true);
+                    return;
+                }
+                Ok(Err(e)) => Some((tr!("Wi-Fi: {e}", e = why_net(&e)), true)),
+                // its thread died
+                Err(TryRecvError::Disconnected) => {
+                    Some((tr!("Wi-Fi: {e}", e = why_net(&wlan::Error::Failed)), true))
+                }
+            },
             Flow::Pair(p) => p.poll().map(|r| match r {
                 Ok(()) => {
                     self.st.paired = true;

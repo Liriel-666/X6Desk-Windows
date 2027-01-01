@@ -27,6 +27,8 @@ pub enum Error {
     Unreachable,
     /// The system could not join it.
     Failed,
+    /// macOS: no Location permission, without which the system keeps the networks' names from the app.
+    Location,
     Unsupported,
     /// NetworkManager's or CoreWLAN's own words.
     Os(String),
@@ -39,6 +41,7 @@ impl fmt::Display for Error {
             Error::NotFound => f.write_str("the camera's network isn't in range"),
             Error::Unreachable => f.write_str("the camera isn't reachable on its network"),
             Error::Failed => f.write_str("the system could not join the camera's network"),
+            Error::Location => f.write_str("no permission to see the names of Wi-Fi networks"),
             Error::Unsupported => f.write_str("joining a network isn't supported on this system"),
             Error::Os(s) => f.write_str(s),
         }
@@ -49,6 +52,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Takes this computer to a network and back: the system ([`system`]), or a test's stand-in. Calls block.
 pub trait Wlan: Send {
+    /// Has the user allow what this system wants for a join, waiting up to `t` for the answer. At once where that is
+    /// nothing, or answered before.
+    fn allowed(&mut self, _t: Duration) -> Result<()> {
+        Ok(())
+    }
     /// Joins the camera's network within `t` and returns once the camera is reachable there. On an error this computer
     /// is back on (or on its way to) the network before.
     fn join(&mut self, ssid: &str, password: &str, t: Duration) -> Result<()>;
@@ -324,16 +332,43 @@ mod nm {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
+    use dispatch2::DispatchQueue;
     use objc2::{
         class, msg_send,
         rc::{Retained, autoreleasepool},
         runtime::AnyObject,
     };
     use objc2_foundation::{NSError, NSString};
-    use std::ffi::CStr;
+    use std::{ffi::CStr, sync::mpsc};
 
     #[link(name = "CoreWLAN", kind = "framework")]
     unsafe extern "C" {}
+    #[link(name = "CoreLocation", kind = "framework")]
+    unsafe extern "C" {}
+
+    thread_local! {
+        /// The main thread's: macOS's question needs its run loop, and closes with the manager that asked.
+        static LOCATION: Retained<AnyObject> =
+            // SAFETY: CoreLocation's documented class
+            unsafe { msg_send![class!(CLLocationManager), new] };
+    }
+
+    /// Whether the app may use the location (CLAuthorizationStatus); `ask`: asks the user, unless they answered before.
+    /// `None`: the main thread is busy.
+    fn location(ask: bool) -> Option<i32> {
+        let (tx, rx) = mpsc::channel();
+        DispatchQueue::main().exec_async(move || {
+            // SAFETY: CoreLocation's documented selectors, with their types, on the thread the manager was made on
+            let s: i32 = LOCATION.with(|m| unsafe {
+                if ask {
+                    let _: () = msg_send![&**m, requestWhenInUseAuthorization];
+                }
+                msg_send![&**m, authorizationStatus]
+            });
+            let _ = tx.send(s);
+        });
+        rx.recv_timeout(Duration::from_secs(2)).ok()
+    }
 
     /// Joined: whether Wi-Fi was on before.
     #[derive(Default)]
@@ -395,9 +430,9 @@ mod mac {
             // SAFETY: as above
             let was: bool = unsafe { msg_send![&*i, powerOn] };
             if !was {
-                power(&i, true)?
+                power(&i, true)?;
+                self.0 = Some(was)
             }
-            self.0 = Some(was);
             let net = loop {
                 // a scan fails now and then (busy, the radio just on): the next one tells
                 let r: std::result::Result<Retained<AnyObject>, Retained<NSError>> =
@@ -412,6 +447,14 @@ mod mac {
                     None => thread::sleep(Duration::from_millis(500)),
                 }
             };
+            // without the Location permission macOS leaves the name out and then can't join the network
+            // (-3900, "tmpErr")
+            let named: Option<Retained<NSString>> = unsafe { msg_send![&*net, ssid] };
+            if named.is_none() {
+                return Err(Error::Location);
+            }
+            // from here on the network before is gone
+            self.0 = Some(was);
             let r: std::result::Result<(), Retained<NSError>> = unsafe {
                 msg_send![&*i, associateToNetwork: &*net, password: &*password, error: _]
             };
@@ -429,14 +472,31 @@ mod mac {
     }
 
     impl Wlan for Mac {
+        fn allowed(&mut self, t: Duration) -> Result<()> {
+            let (end, mut ask) = (Instant::now() + t, true);
+            loop {
+                match location(ask) {
+                    Some(3 | 4) => return Ok(()),
+                    // restricted or refused, or Location Services are off
+                    Some(1 | 2) => return Err(Error::Location),
+                    // the question is open
+                    Some(_) => ask = false,
+                    None => {}
+                }
+                if Instant::now() >= end {
+                    return Err(Error::Location);
+                }
+                thread::sleep(Duration::from_millis(300))
+            }
+        }
+
         fn join(&mut self, ssid: &str, password: &str, t: Duration) -> Result<()> {
             self.leave()?;
             autoreleasepool(|_| self.enter(ssid, password, Instant::now() + t))
                 .inspect_err(|_| drop(self.leave()))
         }
 
-        /// macOS tells the name of the network before only with the Location permission, so its own choice brings it
-        /// back: Wi-Fi off and on joins a known network again.
+        /// macOS's own choice brings the network before back: Wi-Fi off and on joins a known one again.
         fn leave(&mut self) -> Result<()> {
             let Some(was) = self.0.take() else {
                 return Ok(());

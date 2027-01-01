@@ -298,6 +298,11 @@ listed in `crates/app/Cargo.toml`'s comment), `cargo packager --release` notariz
 it makes the disk image, which it signs but doesn't notarize, so the image's app would carry its own ticket; that is
 untried, and the disk image still needs the steps above.
 
+**Connect over Wi-Fi** in the Camera place finds the X5 over Bluetooth, joins its own Wi-Fi network and starts the live
+preview. macOS asks for three permissions the first time: Bluetooth, the local network and your location. It tells only
+apps with the location permission the names of Wi-Fi networks; X5Desk doesn't read your location. Without it, go step
+by step under **Bluetooth and Wi-Fi** at the side and join the camera's network in the Wi-Fi menu yourself.
+
 OBS gets X5Desk's picture through our plugin, as on Linux, in OBS 33 or later (its Apple silicon build) on both of its
 renderers, OpenGL and Metal. On the Stream place the **OBS source** card says whether OBS has the plugin X5Desk
 carries; **Install in OBS** (**Update in OBS** when OBS has another build) copies it into OBS's plugin folder, and OBS
