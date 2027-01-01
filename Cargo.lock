@@ -944,7 +944,11 @@ version = "0.1.0"
 dependencies = [
  "btleplug",
  "dbus",
+ "dispatch2",
  "futures-util",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "prost",
  "proto",
  "tokio",

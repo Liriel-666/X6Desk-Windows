@@ -9,8 +9,7 @@
 //!
 //! The album can show a mounted card instead (`disk`: the X5 in USB mass-storage mode, or its card in a reader): the
 //! worker watches the mount table, lists the card's DCIM with the same grouping, reads thumbnails from the trailers,
-//! and imports through the download queue. A camera that joined the user's network (station mode) connects over
-//! Wi-Fi.
+//! and imports through the download queue. Over Wi-Fi the camera connects on its own network ([`Cmd::Wifi`]).
 //!
 //! Another host on the same worker (an agents' host beside the app's screens) gets copies of every report
 //! ([`Cmd::Tee`]), runs its own download queue beside the app's ([`Cmd::Lane`]; one camera transfer at a time across
@@ -166,7 +165,7 @@ pub enum Cmd {
     Watch(disk::Watch),
     /// The album's source: a mounted card, or the camera.
     Source(Option<PathBuf>),
-    /// Connect over Wi-Fi to the camera at `ip` with client id `id` (station mode); `clock` as for
+    /// Connect over Wi-Fi to the camera at `ip` with client id `id`; `clock` as for
     /// [`Cmd::Connect`].
     Wifi {
         ip: IpAddr,
@@ -1049,6 +1048,9 @@ impl W {
                     self.retry = Some(Instant::now() + Duration::from_secs(5))
                 }
                 let m = match e {
+                    Error::Silent(_) if self.info.net => {
+                        format!("the camera took the Wi-Fi connection but does not answer ({e})")
+                    }
                     Error::Silent(_) => format!(
                         "the X5 is in app mode but does not answer ({e}): it may be asleep or hung. Wake it with \
                          its power button, or unplug and replug it, then press Connect"

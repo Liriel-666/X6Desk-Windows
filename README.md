@@ -62,12 +62,12 @@ X5Desk is a personal project. It is not affiliated with, endorsed by or supporte
   Trail, Echo Trail, Planet Pair, New Sky, and editing presets such as Dolly Zoom, Pull Out or Passing Vehicle.
 - **Camera.** One screen over USB, Wi-Fi or Bluetooth: the live preview in the Viewer's lens presets, the camera's
   modes and settings, the shutter with timelapse, self-timer and highlight marks, its details and clock; the album in
-  the Library with thumbnails and resumable downloads (listed in Activity), import from the card. The X5's Webcam Mode
-  works as a source as well.
-- **Stream.** Send the player, the live preview or the webcam picture to an RTMP server, to OBS (a source plugin, on
-  Linux and on macOS, whose view source can leave out or blur the background behind the person it follows; on macOS
-  also a Syphon output for OBS's Syphon Client source and VJ apps) or to other apps as a PipeWire camera, with one Go
-  live; the view can follow a person, in a recording or on the live camera.
+  the Library with thumbnails and resumable downloads (listed in Activity), import from the card. On Linux the X5's
+  Webcam Mode works as a source as well.
+- **Stream.** Send the player or the live preview (on Linux also the webcam picture) to an RTMP server, to OBS (a source
+  plugin, on Linux and on macOS, whose view source can leave out or blur the background behind the person it follows; on
+  macOS also a Syphon output for OBS's Syphon Client source and VJ apps) or, on Linux, to other apps as a PipeWire
+  camera, with one Go live; the view can follow a person, in a recording or on the live camera.
 - **Export.** H.265 (8 or 10 bit) and H.264, as 360 video with spherical metadata or flat along the view, with the
   options above. Every Export… opens a sheet over what you're looking at: presets or your own size, codec and rate,
   the range, a look, the seam, stabilization, blur and audio filters, and where the file goes, with its size estimated;
@@ -298,6 +298,11 @@ listed in `crates/app/Cargo.toml`'s comment), `cargo packager --release` notariz
 it makes the disk image, which it signs but doesn't notarize, so the image's app would carry its own ticket; that is
 untried, and the disk image still needs the steps above.
 
+**Connect over Wi-Fi** in the Camera place finds the X5 over Bluetooth, joins its own Wi-Fi network and starts the live
+preview. macOS asks for three permissions the first time: Bluetooth, the local network and your location. It tells only
+apps with the location permission the names of Wi-Fi networks; X5Desk doesn't read your location. Without it, go step
+by step under **Bluetooth and Wi-Fi** at the side and join the camera's network in the Wi-Fi menu yourself.
+
 OBS gets X5Desk's picture through our plugin, as on Linux, in OBS 33 or later (its Apple silicon build) on both of its
 renderers, OpenGL and Metal. On the Stream place the **OBS source** card says whether OBS has the plugin X5Desk
 carries; **Install in OBS** (**Update in OBS** when OBS has another build) copies it into OBS's plugin folder, and OBS
@@ -361,17 +366,16 @@ driver, or over USB once Windows' WinUSB driver is bound to it.
 
 ### The camera over Wi-Fi
 
-In station mode the camera joins your Wi-Fi network and X5Desk reaches it there, so Windows needs no driver. On the
-Camera place, open **Bluetooth and Wi-Fi** (it shows by itself while no camera is connected; otherwise it is under
-**Connection**). Under **Wi-Fi: station mode**:
+Over the camera's own Wi-Fi network X5Desk needs no driver. On Linux and macOS **Connect over Wi-Fi** in the Camera place
+does all of it; on Windows you join the network yourself:
 
-- If the camera is already on your network, type the address your router gave it and press **Connect over Wi-Fi**.
-- Otherwise X5Desk can make the camera join: connect and pair it under **Bluetooth** first, as the network's name and
-  password go to the camera over Bluetooth, then enter them and press **Join…**.
+1. In the Camera place, under **Bluetooth and Wi-Fi** (it shows by itself while no camera is connected), connect and pair
+   the camera under **Bluetooth**; allow the computer on the camera's screen when it asks.
+2. Press **Read access point**: it switches the camera's Wi-Fi on and shows the network's name and password.
+3. Join that network in Windows' Wi-Fi settings, then press **Connect on the camera's network**. Without another
+   connection, such as Ethernet, the computer is offline meanwhile.
 
-Allow the computer on the camera's screen when it asks. Bluetooth has not been tried on Windows yet, and waking the
-camera over Bluetooth isn't there: if pairing doesn't work, let the camera join your network once from X5Desk on Linux
-or macOS, then type its address on Windows. Without Bluetooth, the camera's Wi-Fi has to be on already.
+Bluetooth has not been tried on Windows yet, and waking the camera over Bluetooth isn't there.
 
 ### The camera over USB, with Zadig
 

@@ -67,13 +67,22 @@ const PAGES: [(Page, &str, &str, &str); 9] = [
     (
         Page::Camera,
         "Camera",
-        "Connecting, shooting, highlight marks, Webcam Mode, wireless",
+        match crate::webcam::UVC {
+            true => "Connecting, shooting, highlight marks, Webcam Mode, wireless",
+            false => "Connecting, shooting, highlight marks, wireless",
+        },
         "camera",
     ),
     (
         Page::Stream,
         "Stream",
-        "RTMP, OBS and the PipeWire camera",
+        if cfg!(target_os = "linux") {
+            "RTMP, OBS and the PipeWire camera"
+        } else if cfg!(target_os = "macos") {
+            "RTMP, OBS and Syphon"
+        } else {
+            "RTMP"
+        },
         "stream",
     ),
     (
@@ -242,6 +251,30 @@ type Guide = (
     &'static str,
     &'static [(&'static str, &'static str)],
 );
+
+/// The Camera page on Bluetooth and Wi-Fi: the one click where this system joins a network for us, the wake-up where it
+/// can advertise one.
+const WIRELESS: &str = match (::ble::wlan::CAN, ::ble::WAKES) {
+    (true, true) => {
+        "Connect over Wi-Fi does it all in one click: it finds the X5 over Bluetooth, joins its own Wi-Fi and starts \
+         the live preview; allow this computer on the camera's screen the first time. This computer leaves its Wi-Fi \
+         network until you disconnect. The same steps one by one, and a wake from standby, are at the side while no \
+         camera is connected. The X5 ignores Bluetooth while it is connected by USB: use USB then."
+    }
+    (true, false) => {
+        "Connect over Wi-Fi does it all in one click: it finds the X5 over Bluetooth, joins its own Wi-Fi and starts \
+         the live preview; allow this computer on the camera's screen the first time. This computer leaves its Wi-Fi \
+         network until you disconnect. The first time macOS asks whether X5Desk may use your location: it tells only \
+         apps with that permission the names of Wi-Fi networks, and X5Desk doesn't read your location. The same steps \
+         one by one, which need no such permission, are at the side while no camera is connected. The X5 ignores \
+         Bluetooth while it is connected by USB: use USB then."
+    }
+    _ => {
+        "At the side while no camera is connected: connect and pair over Bluetooth, read the camera's own Wi-Fi \
+         network and password, join it in the system's Wi-Fi settings, then connect. The X5 ignores Bluetooth while it \
+         is connected by USB: use USB then."
+    }
+};
 
 fn guide(p: Page) -> Guide {
     match p {
@@ -522,8 +555,13 @@ fn guide(p: Page) -> Guide {
                     "Live preview",
                     "The live preview is stitched live in the Viewer's lens presets, with Dewarp; Level straightens \
                      the horizon, Smooth keeps the camera's pace, and the three-dot menu shows the statistics or \
-                     stops the preview. Webcam Mode (UVC) shows the camera's own equirect or flat picture instead \
-                     (Linux only).",
+                     stops the preview.",
+                ),
+                #[cfg(target_os = "linux")]
+                (
+                    "Webcam Mode",
+                    "Webcam Mode (UVC), beside Live preview in the header, shows the camera's own equirect or flat \
+                     picture instead.",
                 ),
                 (
                     "Shooting",
@@ -540,13 +578,7 @@ fn guide(p: Page) -> Guide {
                      USB or Wi-Fi connect sets it to this computer's, Sync time on demand), the capture state, the \
                      camera's Wi-Fi name and password, and the SD card format.",
                 ),
-                (
-                    "Bluetooth and Wi-Fi",
-                    "Bluetooth and Wi-Fi, behind the circled i and at the side while no camera is connected: \
-                     Bluetooth (scan, connect, pair, wake from standby, read the access point) and Wi-Fi station mode \
-                     (the camera joins your network, then X5Desk connects to it there). The X5 ignores Bluetooth \
-                     while it is connected by USB: use USB then.",
-                ),
+                ("Bluetooth and Wi-Fi", WIRELESS),
                 (
                     "Album, cards and downloads",
                     "The camera's album and a mounted card show in the Library; their downloads and imports run in \
@@ -569,19 +601,31 @@ fn guide(p: Page) -> Guide {
             "A source sent live: over RTMP, to OBS, or as a camera other apps see.",
             "Keys in the Stream place",
             &[
+                #[cfg(not(target_os = "linux"))]
+                (
+                    "Source",
+                    "Stream sends a source live: the Player (what the Viewer plays, reframed) or the camera's live \
+                     preview. A source that isn't running says where to start it.",
+                ),
+                #[cfg(target_os = "linux")]
                 (
                     "Source",
                     "Stream sends a source live: the Player (what the Viewer plays, reframed), the camera's live \
                      preview, or its Webcam Mode with its microphone. A source that isn't running says where to \
                      start it.",
                 ),
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                (
+                    "Output",
+                    "Switch RTMP on (server URL, stream key, size, rate, bitrate), then Go live. Stop ends it.",
+                ),
+                #[cfg(target_os = "linux")]
                 (
                     "Outputs",
                     "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate), the \
                      OBS source (add \"X5 Camera (X5Desk)\" in OBS, plugin x5desk-obs.so; frames arrive without \
-                     copies) and the PipeWire camera (other apps see it as a camera). Stop ends them all. The \
-                     PipeWire camera is Linux only. On the OBS card, Background behind the person makes the view \
+                     copies) and the PipeWire camera (other apps see it as a camera). Stop ends them all. On \
+                     the OBS card, Background behind the person makes the view \
                      source transparent around the person the view follows, or blurs the rest; put your own \
                      background under it in OBS. It works while live and following someone; the preview then shows \
                      the view source as OBS gets it (Transparent over a checkerboard), unless RTMP is on: then it \
@@ -593,9 +637,9 @@ fn guide(p: Page) -> Guide {
                     "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate), the \
                      OBS source (add \"X5 Camera (X5Desk)\" in OBS, our plugin x5desk-obs.plugin, which Install in \
                      OBS on its card puts into OBS; restart OBS then. Frames arrive without copies, with the \
-                     Player's sound in sync, on OBS's OpenGL or Metal renderer), Syphon (for OBS's Syphon Client and \
+                     Player's sound in sync, on OBS's OpenGL or Metal renderer) and Syphon (for OBS's Syphon Client and \
                      other Syphon apps: pick [X5Desk] view or [X5Desk] 360; no sound; keep OBS on its OpenGL renderer \
-                     for it) and the PipeWire camera, which is Linux only. Stop ends them all. On the OBS card, \
+                     for it). Stop ends them all. \
                      Background behind the person makes the view transparent around the person the view follows, or \
                      blurs the rest, on the OBS source and on Syphon alike (on a Syphon Client source turn on Allow \
                      Transparency); put your own background under it in OBS. It works while live and following \
@@ -1710,14 +1754,15 @@ mod tests {
             );
             assert!(p.4.contains("END OF TERMS AND CONDITIONS") && p.4.len() > 17000);
         }
-        // the Stream page as this system has it: on macOS our plugin and Syphon, no Linux plugin, only the camera
-        // Linux only
+        // the Stream page as this system has it: on macOS our plugin and Syphon, the PipeWire camera and Webcam Mode on
+        // Linux alone, never what another system has
         let stream = guide(Page::Stream)
             .2
             .iter()
             .map(|p| p.1)
             .collect::<String>();
-        assert!(stream.contains("X5 Camera (X5Desk)"));
+        let obs = cfg!(any(target_os = "linux", target_os = "macos"));
+        assert_eq!(stream.contains("X5 Camera (X5Desk)"), obs);
         let mac = [
             "x5desk-obs.plugin",
             "Install in OBS",
@@ -1725,18 +1770,14 @@ mod tests {
             "Syphon Client",
             "[X5Desk] view",
             "Allow Transparency",
-            "the PipeWire camera, which is Linux only",
         ];
         for k in mac {
             assert_eq!(stream.contains(k), cfg!(target_os = "macos"), "{k}");
         }
-        for k in ["x5desk-obs.so", "The PipeWire camera is Linux only."] {
-            assert_eq!(stream.contains(k), !cfg!(target_os = "macos"), "{k}");
+        for k in ["x5desk-obs.so", "PipeWire camera", "Webcam Mode"] {
+            assert_eq!(stream.contains(k), cfg!(target_os = "linux"), "{k}");
         }
-        for k in [
-            "macOS Audio Capture",
-            "OBS and the PipeWire camera are Linux only",
-        ] {
+        for k in ["macOS Audio Capture", "Linux only"] {
             assert!(!stream.contains(k), "{k}");
         }
         assert!(env!("X5_DEPS").contains("eframe 0.37"));

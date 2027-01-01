@@ -240,7 +240,6 @@ const OBS: [(u32, &str, u32, u32, bool); 2] =
 const CAM: &str = "X5 Camera (X5Desk)";
 /// The PipeWire camera runs here: Linux only (elsewhere `live`'s stub refuses it); its card then says why.
 const LINUX: bool = cfg!(target_os = "linux");
-const ONLY: &str = "Linux only (PipeWire)";
 /// OBS runs here: our plugin, Linux and macOS; elsewhere its card says why.
 const OBS_HERE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 const OBS_ONLY: &str = "Linux and macOS only";
@@ -1929,8 +1928,7 @@ impl Live {
                                     let items = FPS.map(|f| tr!("{n} fps", n = f));
                                     let i =
                                         FPS.iter().position(|&f| f == self.set.fps).unwrap_or(1);
-                                    let tip =
-                                        "Every output's rate: RTMP, OBS and the PipeWire camera";
+                                    let tip = "Every output's rate, not RTMP's alone";
                                     if let Some(i) = choose(ui, w, &items[i], &items, i, tip) {
                                         self.set.fps = FPS[i];
                                     }
@@ -1990,31 +1988,12 @@ impl Live {
             // macOS: whether OBS has the plugin X5Desk carries, and its install
             #[cfg(target_os = "macos")]
             self.plug.ui(ui);
-            // the background behind the followed person, on the view source (macOS: and Syphon's view)
+            // on macOS Syphon's view has it too: a card of its own
+            #[cfg(not(target_os = "macos"))]
             ui.add_enabled_ui(OBS_HERE, |ui| {
-                label(ui, "Background behind the person");
-                let tips = [
-                    "The view source as it is",
-                    "The person alone: OBS shows what is below the source through the rest",
-                    "The rest of the picture blurred behind the person",
-                ];
-                let cur = Bg::ALL.iter().position(|&b| b == self.set.bg);
-                let items = ["Off", "Transparent", "Blur"];
-                if let Some(i) = viewer::seg(ui, "obs bg", &items, cur, 3, 13.0, &tips) {
-                    self.set.bg = Bg::ALL[i];
-                }
-                if self.set.bg == Bg::Blur {
-                    let s = tr!("{r} %", r = format_args!("{:.2}", self.set.bgr));
-                    let (lo, hi) = (BGR[0], BGR[1]);
-                    crate::export::sheet::bar(ui, "obs bgr", "Radius", 64.0, &mut self.set.bgr, lo, hi, true, &s)
-                        .on_hover_text(t(
-                            "The blur's spread, as a share of the frame's height: the same look at every size",
-                        ));
-                }
+                label(ui, BG_NAME);
+                self.bg_ui(ui, st)
             });
-            if OBS_HERE && let Some((ok, l)) = bg_line(&self.set, self.live, st, self.no) {
-                note(ui, &l, if ok { SECOND } else { QUIET });
-            }
             if let Some(os) = &st.obs {
                 for ((_, name, w, h, _), o) in OBS.iter().zip(os) {
                     if let Some(e) = &o.err {
@@ -2042,12 +2021,22 @@ impl Live {
             }
         });
         #[cfg(target_os = "macos")]
-        card(ui, |ui| self.sycard(ui, st, &ons[3]));
+        {
+            card(ui, |ui| self.sycard(ui, st, &ons[3]));
+            card(ui, |ui| {
+                label(ui, BG_NAME);
+                note(ui, t("For the view that OBS and Syphon get."), QUIET);
+                self.bg_ui(ui, st)
+            });
+        }
+        // PipeWire is Linux's
+        if !LINUX {
+            return;
+        }
         card(ui, |ui| {
             let sub = tr!("Video calls see \"{name}\" as a webcam", name = CAM);
             let tip = "A PipeWire video source: the view at 1920 × 1080, or the 3840 × 1920 equirect, as the app asks";
-            let (tip, ok) = (if LINUX { tip } else { ONLY }, LINUX || self.set.cam);
-            if top(ui, "PipeWire camera", &sub, self.set.cam, ok, tip) {
+            if top(ui, NAMES[2], &sub, self.set.cam, true, tip) {
                 self.set.cam = !self.set.cam;
             }
             state(ui, &ons[2]);
@@ -2081,8 +2070,44 @@ impl Live {
         });
     }
 
+    /// The background behind the followed person, on the view OBS gets (macOS: and Syphon): its choice, the blur's
+    /// radius, and whether it applies now.
+    fn bg_ui(&mut self, ui: &mut egui::Ui, st: &Stat) {
+        let tips = [
+            "The view as it is",
+            "The person alone: OBS shows what is below the source through the rest",
+            "The rest of the picture blurred behind the person",
+        ];
+        let cur = Bg::ALL.iter().position(|&b| b == self.set.bg);
+        let items = ["Off", "Transparent", "Blur"];
+        if let Some(i) = viewer::seg(ui, "obs bg", &items, cur, 3, 13.0, &tips) {
+            self.set.bg = Bg::ALL[i];
+        }
+        if self.set.bg == Bg::Blur {
+            let s = tr!("{r} %", r = format_args!("{:.2}", self.set.bgr));
+            let (lo, hi) = (BGR[0], BGR[1]);
+            crate::export::sheet::bar(
+                ui,
+                "obs bgr",
+                "Radius",
+                64.0,
+                &mut self.set.bgr,
+                lo,
+                hi,
+                true,
+                &s,
+            )
+            .on_hover_text(t(
+                "The blur's spread, as a share of the frame's height: the same look at every size",
+            ));
+        }
+        if OBS_HERE && let Some((ok, l)) = bg_line(&self.set, self.live, st, self.no) {
+            note(ui, &l, if ok { SECOND } else { QUIET });
+        }
+    }
+
     /// The Syphon card (macOS): its switch (off by default), its state, the notes while it is on (Allow Transparency
-    /// with the transparent background, its view taking the OBS card's background, no sound), its errors and counts.
+    /// with the transparent background, no sound), its errors and counts.
     #[cfg(target_os = "macos")]
     fn sycard(&mut self, ui: &mut egui::Ui, st: &Stat, on: &On) {
         let sub = "For OBS's Syphon Client and other Syphon apps: [X5Desk] view or [X5Desk] 360; frames stay on \
@@ -2106,13 +2131,6 @@ impl Live {
                 let s = "In OBS, check Allow Transparency on the Syphon Client source: without it OBS shows the \
                          whole picture.";
                 note(ui, t(s), QUIET);
-            }
-            if self.set.bg != Bg::Off {
-                note(
-                    ui,
-                    t("Its view takes the OBS card's Background behind the person."),
-                    QUIET,
-                );
             }
             if self.pick == Pick::Player {
                 note(
@@ -2176,7 +2194,10 @@ impl Live {
         // the source cards
         {
             let (w, gap) = (ui.available_width(), 10.0);
-            let cw = (w - 2.0 * gap) / 3.0;
+            // Webcam Mode only where it runs
+            let picks = [Pick::Player, Pick::Preview, Pick::Webcam];
+            let picks = &picks[..if have.uvc { 3 } else { 2 }];
+            let cw = (w + gap) / picks.len() as f32 - gap;
             let lay = |ui: &egui::Ui, k: Pick| {
                 let (ok, l) = usable(k, &have);
                 let (tc, lc) = if ok { (TEXT, SECOND) } else { (SECOND, QUIET) };
@@ -2186,30 +2207,23 @@ impl Live {
                     pt.layout(l, egui::FontId::proportional(12.0), lc, cw - 28.0),
                 )
             };
-            let picks = [Pick::Player, Pick::Preview, Pick::Webcam];
             let g: Vec<_> = picks.iter().map(|&p| lay(ui, p)).collect();
             let h = (g.iter())
                 .map(|(a, b)| a.size().y + b.size().y + 28.0)
                 .fold(56.0, f32::max);
             let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-            for (i, (p, (a, b))) in picks.into_iter().zip(g).enumerate() {
+            for (i, (&p, (a, b))) in picks.iter().zip(g).enumerate() {
                 let c = egui::Rect::from_min_size(
                     r.min + egui::vec2(i as f32 * (cw + gap), 0.0),
                     egui::vec2(cw, h),
                 );
-                // Webcam Mode where it doesn't run: its line says why, it isn't picked
-                let can = p != Pick::Webcam || have.uvc;
-                let sense = if can {
-                    egui::Sense::click()
-                } else {
-                    egui::Sense::hover()
-                };
-                let res = ui.interact(c, ui.make_persistent_id(("source", i)), sense);
+                let id = ui.make_persistent_id(("source", i));
+                let res = ui.interact(c, id, egui::Sense::click());
                 let on = self.pick == p;
                 res.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::RadioButton, can, on, t(NAME[i]))
+                    egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, t(NAME[i]))
                 });
-                let hot = can && (res.hovered() || res.has_focus());
+                let hot = res.hovered() || res.has_focus();
                 let (fill, line) = match (on, hot) {
                     (true, _) => (AMBER.gamma_multiply(0.10), AMBER),
                     (_, true) => (RAISED, QUIET),
@@ -2221,10 +2235,9 @@ impl Live {
                 let ah = a.size().y;
                 pt.galley(egui::pos2(c.left() + 14.0, y), a, TEXT);
                 pt.galley(egui::pos2(c.left() + 14.0, y + ah + 4.0), b, TEXT);
-                if can
-                    && res
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
+                if res
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
                 {
                     self.pick = p;
                 }
@@ -2785,6 +2798,8 @@ pub struct Srcs<'a> {
 const NAME: [&str; 3] = ["Player", "Camera live preview", "Webcam Mode"];
 /// The outputs' names: RTMP, OBS, the camera, Syphon (never on outside macOS).
 const NAMES: [&str; 4] = ["RTMP", OBS_NAME, "PipeWire camera", SY_NAME];
+/// The background behind the followed person: on the OBS card, on macOS a card for OBS and Syphon both.
+const BG_NAME: &str = "Background behind the person";
 /// Go live's icon (the rail's Stream), Stop's, the audio line's microphone.
 const GO: &str = "M12 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z M8.2 8.2a5.4 5.4 0 0 0 0 7.6 M15.8 8.2a5.4 5.4 0 0 1 0 7.6 \
                   M5.4 5.4a9.3 9.3 0 0 0 0 13.2 M18.6 5.4a9.3 9.3 0 0 1 0 13.2";
@@ -2812,10 +2827,11 @@ impl On {
     }
 }
 
-/// The outputs Go live starts (RTMP, OBS, the camera, Syphon): those switched on; none while not live. Syphon only
-/// on macOS: a `syphon=1` elsewhere stays off.
+/// The outputs Go live starts (RTMP, OBS, the camera, Syphon): those switched on; none while not live. The camera only
+/// on Linux and Syphon only on macOS: one on in a settings file from the other system stays off.
 fn outs(s: &Set, live: bool) -> [bool; 4] {
-    [s.rtmp, s.obs, s.cam, s.sy && cfg!(target_os = "macos")].map(|o| o && live)
+    let (cam, sy) = (s.cam && LINUX, s.sy && cfg!(target_os = "macos"));
+    [s.rtmp, s.obs, cam, sy].map(|o| o && live)
 }
 
 /// [`states`]' view of this system ([`Live::kind`]): OBS's socket there (or none needed), why OBS doesn't run here,
@@ -2858,8 +2874,8 @@ fn streams(s: &Sh, k: Kind) -> Option<String> {
 
 /// The outputs' states (RTMP, OBS, the camera, Syphon) from the settings, Go live and the output thread's last state;
 /// `sock`: the OBS socket has a path, or none is needed (macOS's service name always has one; where OBS doesn't run
-/// `no` says why); `no`: why OBS doesn't run on this system, `syno`: why Syphon doesn't (macOS), `pw`: the camera runs
-/// on it (else they say why, on or off).
+/// `no` says why); `no`: why OBS doesn't run on this system, `syno`: why Syphon doesn't (macOS); these two say why, on or
+/// off. `pw`: the camera runs on it, else it is off, with no card.
 fn states(
     s: &Set,
     live: bool,
@@ -2909,8 +2925,7 @@ fn states(
         (.., Some(o)) => On::Live(t(WATCH[o[0].on as usize | (o[1].on as usize) << 1]).into()),
     };
     let cam = match (&st.err[2], &st.cam) {
-        _ if !pw => On::Needs(ONLY),
-        _ if !s.cam => On::Off,
+        _ if !s.cam || !pw => On::Off,
         _ if !live => On::Ready,
         (Some(e), _) => On::Failed(e.clone()),
         (_, None) => On::Starting(t("Starting…").into()),
@@ -3059,7 +3074,7 @@ const BGW: [&str; 4] = [
     "Waiting for OBS or a Syphon client to take the view.",
 ];
 
-/// The OBS card's line under its background (`s.bg`): whether it applies now and what the view source then shows, else
+/// The line under the background (`s.bg`): whether it applies now and what the view source then shows, else
 /// why not (the outputs with a view off, not live, nobody followed, only the 360° picture watched or nothing yet, the
 /// worker's failure); nothing while it is off, nor while OBS can't run here (`why`, the card's `no`) or failed to start
 /// (the card's state says why). On macOS the outputs with a view are the OBS source and Syphon: either on, either
@@ -7065,8 +7080,8 @@ mod tests {
 
     /// macOS: the Syphon card's lines beside the OBS source's card: its name and what it is, ready (Syphon.framework
     /// there) or why it can't run (missing), its switch's setting; with it on, Allow Transparency with the transparent
-    /// background, its view taking that background, the sound note with the Player as the source; none with it off,
-    /// nor with the background off and the live preview as the source. Nothing names the Linux plugin.
+    /// background, the sound note with the Player as the source; none with it off, nor with the background off and the
+    /// live preview as the source. The background both take has a card of its own, once. Nothing names the Linux plugin.
     #[cfg(target_os = "macos")]
     #[test]
     fn syphon_card() {
@@ -7097,20 +7112,25 @@ mod tests {
             "For OBS's Syphon Client and other Syphon apps: [X5Desk] view or [X5Desk] 360",
             ready,
             "In OBS, check Allow Transparency on the Syphon Client source",
-            "Its view takes the OBS card's Background behind the person.",
+            BG_NAME,
+            "For the view that OBS and Syphon get.",
             "Sound doesn't go through Syphon: the OBS source carries it.",
         ] {
             assert!(has(&x, s), "no {s:?} in {x:#?}");
         }
         // the card's old name had OBS in brackets after Syphon
         assert!(!has(&x, "Syphon (") && !x.iter().any(|v| v.contains("x5desk-obs.so")));
-        // the PipeWire camera's card: Linux only
-        assert!(has(&x, "Linux only (PipeWire)"));
+        // what runs on Linux only isn't here at all
+        assert!(
+            !x.iter()
+                .any(|v| v.contains("PipeWire") || v.contains("Linux")),
+            "{x:#?}"
+        );
         let quiet = |x: &[String]| {
-            !has(x, "In OBS, check Allow Transparency")
-                && !has(x, "Sound doesn't go")
-                && !has(x, "Its view takes")
+            !has(x, "In OBS, check Allow Transparency") && !has(x, "Sound doesn't go")
         };
+        // one label: AccessKit has its node and its text run
+        assert_eq!(x.iter().filter(|v| *v == BG_NAME).count(), 2, "{x:#?}");
         // switched off: no note
         l.set.sy = false;
         let x = texts(&mut l);
@@ -7193,13 +7213,15 @@ mod tests {
             On::Ready
         );
         assert!(has("Ready: starts with Go live"));
-        if cfg!(target_os = "macos") {
-            // only the PipeWire camera's card says so
-            assert!(
-                x.iter().filter(|v| v.contains("Linux")).all(|v| v == ONLY),
-                "{x:#?}"
-            );
-        }
+        assert_eq!(
+            x.iter().any(|v| v == NAMES[2]),
+            LINUX,
+            "the PipeWire camera: {x:#?}"
+        );
+        assert!(
+            LINUX || !x.iter().any(|v| v.contains("Linux only")),
+            "{x:#?}"
+        );
         // a click on its switch turns it off
         let (_, n) = (u.nodes.iter())
             .find(|(_, n)| n.role() == egui::Role::Switch && n.label() == Some(OBS_NAME))
@@ -7503,7 +7525,8 @@ mod tests {
             cam: true,
             ..Set::default()
         };
-        assert_eq!(outs(&s, true), [true, false, true, false]);
+        // the PipeWire camera, on in a settings file from Linux, stays off elsewhere: its card isn't shown there
+        assert_eq!(outs(&s, true), [true, false, LINUX, false]);
         assert_eq!(outs(&s, false), [false; 4]);
         assert_eq!(outs(&Set::default(), true), [false, OBS_HERE, false, false]);
         let sy = Set { sy: true, ..s };
@@ -7734,18 +7757,14 @@ mod tests {
                 Some(syno),
                 false,
             );
-            assert_eq!(
-                o[1..],
-                [On::Needs(why), On::Needs(ONLY), On::Needs(syno)],
-                "{live}"
-            );
+            assert_eq!(o[1..], [On::Needs(why), On::Off, On::Needs(syno)], "{live}");
             assert!(!o[1].runs() && !o[2].runs() && !o[3].runs());
             assert_eq!(o[0] == On::Ready, !live);
         }
         // macOS: OBS never needs anything (our plugin, a service name always there); Syphon without its framework
         // does, on or off; with it, off by default and Ready once on
         let mac = states(&set, false, &Stat::default(), true, None, Some(syno), false);
-        assert_eq!(mac[1..], [On::Ready, On::Needs(ONLY), On::Needs(syno)]);
+        assert_eq!(mac[1..], [On::Ready, On::Off, On::Needs(syno)]);
         let sy = Set {
             sy: true,
             ..set.clone()
@@ -7774,7 +7793,7 @@ mod tests {
         );
     }
 
-    /// The OBS card's background line in each state: off (none), the OBS source off, not live, starting, nobody
+    /// The background's line in each state: off (none), the OBS source off, not live, starting, nobody
     /// followed, OBS showing the 360° picture alone or nothing, the network loading, applied (transparent, blurred;
     /// the 360° picture shown beside the view changes nothing), the worker failed.
     #[test]
@@ -8432,8 +8451,7 @@ mod tests {
         );
     }
 
-    /// The Webcam Mode card where its UVC capture doesn't run ([`crate::webcam::UVC`]: V4L2) is shown disabled, and a
-    /// click on it leaves the Player picked; on Linux the click picks it.
+    /// The Webcam Mode card: a click picks it; none where its UVC capture doesn't run ([`crate::webcam::UVC`]: V4L2).
     #[test]
     fn webcam_card() {
         let g = Arc::new(Gpu::new().unwrap());
@@ -8459,15 +8477,18 @@ mod tests {
             let mut o = ctx.run_ui(raw, |ui| l.ui(ui, &rs, Srcs { player: None, cap }));
             o.textures_delta.clear();
             let u = o.platform_output.accesskit_update.expect("AccessKit is on");
-            let (_, x) = (u.nodes.iter())
-                .find(|(_, x)| x.role() == egui::Role::RadioButton && x.label() == Some(NAME[2]))
-                .expect("no Webcam Mode card");
-            let b = x.bounds().unwrap();
-            let m = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
-            (m, !x.is_disabled())
+            let card = |n| {
+                (u.nodes.iter())
+                    .find(|(_, x)| x.role() == egui::Role::RadioButton && x.label() == Some(n))
+                    .map(|(_, x)| x.bounds().unwrap())
+            };
+            assert!(card(NAME[0]).is_some() && card(NAME[1]).is_some());
+            card(NAME[2])
+                .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
         };
-        let (m, can) = frame(&mut l, &mut cap, vec![]);
-        assert_eq!(can, crate::webcam::UVC);
+        let m = frame(&mut l, &mut cap, vec![]);
+        assert_eq!(m.is_some(), crate::webcam::UVC);
+        let Some(m) = m else { return };
         let b = |pressed| egui::Event::PointerButton {
             pos: m,
             button: egui::PointerButton::Primary,
@@ -8477,11 +8498,6 @@ mod tests {
         for ev in [egui::Event::PointerMoved(m), b(true), b(false)] {
             frame(&mut l, &mut cap, vec![ev]);
         }
-        let want = if crate::webcam::UVC {
-            Pick::Webcam
-        } else {
-            Pick::Player
-        };
-        assert_eq!(l.pick, want);
+        assert_eq!(l.pick, Pick::Webcam);
     }
 }

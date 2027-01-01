@@ -1,20 +1,28 @@
-//! Bluetooth and Wi-Fi in the Camera place's panel (crate ble): scan for X5s, connect, pair (the camera asks
-//! its user to allow this computer), wake one from standby, read its access point's name and password, and station
-//! mode (the camera joins the user's network; the camera worker then connects over it, `link::Camera::wifi`, at the
-//! address the join or a read of the camera's existing station connection reports, or one typed in). The X5 ignores
-//! Bluetooth while it is connected by USB in app mode (2026-10-24): the panel says so and offers USB first.
+//! Bluetooth and Wi-Fi in the Camera place. One click connects ([`Cmd::Go`]): what this system wants allowed for a join
+//! asked for (macOS: the location, once), the X5 nearby found, connected, paired (the camera asks its user to allow
+//! this computer, once), its own Wi-Fi switched on and read, this computer taken there (`ble::wlan`); the camera worker
+//! then connects over it (`link::Camera::wifi`) and Disconnect brings the network before back. The panel has the same
+//! steps one by one (crate ble), with a wake from standby. The X5 ignores Bluetooth while it is connected by USB in app
+//! mode (2026-10-24): the panel says so and offers USB first. An X5 that joined the user's network can't be used there:
+//! it takes connections and never answers (2026-12-26).
 //!
 //! A worker thread owns the adapter (opened on first use) and the camera handle and runs one flow at a time; commands
 //! that come meanwhile wait for it. The UI sends commands and draws the state the worker reports.
 
 use crate::l10n::t;
-use ble::{Ble, Camera, Dev, Error, Event, Pending, Step, code, msg, pb};
+use ble::{
+    Ble, Camera, Dev, Error, Event, Pending, Step, code, msg, pb,
+    wlan::{self, Wlan},
+};
 use eframe::egui;
 use prost::Message;
 use std::{
     collections::VecDeque,
-    net::IpAddr,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -27,15 +35,16 @@ pub enum Cmd {
     Close,
     /// Authorize this computer: the camera asks its user.
     Pair,
+    /// Ends the pairing, or the one click where it is.
     Cancel,
     /// Wake the camera with this serial or token from standby, connect and authorize, until its Wi-Fi is up.
     Wake(String),
     /// Read the access point's name and password.
     Ap,
-    /// Station mode: SSID, password.
-    Join(String, String),
-    /// Read the camera's Wi-Fi mode and station-mode connection (network, address).
-    Sta,
+    /// The one click: all of it up to this computer on the camera's network ([`St::net`]).
+    Go,
+    /// Back to the network before.
+    Leave,
     /// A step of the wake-up, from its thread (boxed: the identity step carries the camera's options).
     Step(Box<Step>),
     Quit,
@@ -77,28 +86,49 @@ pub struct St {
     pub queued: usize,
     pub paired: bool,
     pub ap: Option<(String, String)>,
-    /// station mode: the camera's result (`WifiConnectionResult`), the network, the camera's address on it
-    pub sta: Option<(i32, String, String)>,
+    /// the one click runs; this computer is on the camera's network through it; how often it got there
+    pub going: bool,
+    pub joined: bool,
+    pub net: u32,
     /// the wake-up's steps so far
     pub steps: Vec<String>,
     pub note: Option<(String, bool)>,
 }
 
 enum Flow {
+    /// the system's question to the user before a join, on a thread since then
+    May(Receiver<wlan::Result<()>>, Instant),
     Pair(Pending<()>),
     Wake(Pending<Camera>),
     Ap(Pending<pb::settings::Wifi>),
-    Join(String, Pending<msg::StationNote>),
-    /// the station read: the Wi-Fi mode first (the camera kept for the next request), then the connection
-    Mode(Camera, Pending<i32>),
-    Sta(Option<i32>, Pending<msg::Station>),
+    /// this computer joins the camera's network, on a thread
+    Net(Receiver<wlan::Result<()>>),
 }
 
-/// How long the camera's user gets to allow the connection, how long a wake-up and a station-mode join may take (the
-/// app: 40 s for the join).
+/// The one click's next step, taken once the flow before it is done.
+enum Go {
+    /// have the user allow what this system wants for a join, before the camera's user is asked anything
+    May,
+    /// look for the camera since then
+    Find(Instant),
+    Pair,
+    /// asleep: wake it, which pairs too
+    Wake,
+    Ap,
+    Join,
+    There,
+}
+
+/// How long the camera's user gets to allow the connection, how long a wake-up and this computer's join may take (the
+/// first one with macOS's question about the local network).
 const ASK: Duration = Duration::from_secs(60);
 const WAKE: Duration = Duration::from_secs(30);
-const JOIN: Duration = Duration::from_secs(40);
+const JOIN: Duration = Duration::from_secs(60);
+/// How long the one click looks for a camera, and at least, so that a second one shows too.
+const FIND: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
+const LOOK: Duration = Duration::from_secs(2);
+/// The one click while the system's question is open.
+const QUESTION: &str = "Waiting for your answer to macOS's question about your location";
 
 struct W {
     up: Sender<St>,
@@ -116,6 +146,12 @@ struct W {
     dirty: bool,
     /// a scan asked for and refused while Bluetooth was off, resetting or not allowed: it starts once Bluetooth is back
     again: bool,
+    wlan: Arc<Mutex<Box<dyn Wlan>>>,
+    go: Option<Go>,
+    /// the one click switched the scan on
+    looks: bool,
+    /// the join running is no longer wanted: its thread goes back once it is there
+    off: Arc<AtomicBool>,
 }
 
 /// `AuthorizeReply::status` and `AuthNote::outcome` as the user reads them.
@@ -129,6 +165,9 @@ fn why(e: &Error) -> String {
         Error::Refused(1) => t("refused on the camera").into(),
         Error::Refused(2) => t("the camera's prompt timed out").into(),
         Error::Timeout => t("no answer in time").into(),
+        Error::Status(505, _) => {
+            t("the camera is still switching its Wi-Fi: try again in a moment").into()
+        }
         e => e.to_string(),
     }
 }
@@ -147,18 +186,27 @@ fn down(e: &Error) -> String {
     }
 }
 
-/// `WifiConnectionResult` of station mode.
-pub fn joined(r: i32) -> &'static str {
-    t(match r {
-        0 | 5 => "joined",
-        1 => "timed out",
-        2 => "could not connect",
-        3 => "wrong password",
-        4 => "got no IP address",
-        6 => "network not found",
-        11 => "channel not allowed in this country",
-        _ => "failed",
-    })
+/// Why this computer isn't on the camera's network, as the user reads it.
+fn why_net(e: &wlan::Error) -> String {
+    match e {
+        wlan::Error::Off => t("this computer's Wi-Fi is off").into(),
+        wlan::Error::NotFound => t("the camera's network isn't in range").into(),
+        wlan::Error::Location => t(
+            "allow X5Desk in System Settings > Privacy & Security > Location Services, then try again: macOS tells \
+             only apps with that permission the names of Wi-Fi networks. X5Desk doesn't read your location. Without \
+             it, go step by step under Bluetooth and Wi-Fi at the side.",
+        )
+        .into(),
+        wlan::Error::Unreachable if cfg!(target_os = "macos") => t(
+            "the camera can't be reached on its network: allow X5Desk in System Settings > Privacy & Security > \
+             Local Network",
+        )
+        .into(),
+        wlan::Error::Unreachable => t("the camera can't be reached on its network").into(),
+        wlan::Error::Failed => t("this computer could not join the camera's network").into(),
+        wlan::Error::Unsupported => t("X5Desk can't join networks on this system").into(),
+        wlan::Error::Os(s) => s.clone(),
+    }
 }
 
 impl W {
@@ -192,7 +240,8 @@ impl W {
 
     fn run(mut self, rx: Receiver<Cmd>) {
         loop {
-            let busy = self.flow.is_some() || self.conn.is_some() || self.st.scan;
+            let busy =
+                self.flow.is_some() || self.conn.is_some() || self.go.is_some() || self.st.scan;
             match rx.recv_timeout(Duration::from_millis(if busy { 30 } else { 200 })) {
                 Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(c) => self.todo.push_back(c),
@@ -210,6 +259,7 @@ impl W {
             }
             self.poll();
             self.events();
+            self.step();
             if self.dirty || self.st.queued != self.todo.len() {
                 self.st.queued = self.todo.len();
                 self.dirty = false;
@@ -217,8 +267,133 @@ impl W {
                 (self.wake)()
             }
         }
+        self.off.store(true, Relaxed);
+        self.leave();
         // the last handle's drop waits until the link is down
         drop(self.cam.take());
+    }
+
+    /// Back to the network before the one click's join.
+    fn leave(&mut self) {
+        if std::mem::take(&mut self.st.joined) {
+            self.dirty = true;
+            let r = self.wlan.lock().unwrap().leave();
+            if let Err(e) = r {
+                self.note(tr!("Wi-Fi: {e}", e = why_net(&e)), true)
+            }
+        }
+    }
+
+    /// The one click is over, there or not.
+    fn halt(&mut self) {
+        self.go = None;
+        if std::mem::take(&mut self.looks) && self.st.scan {
+            self.cmd(Cmd::Scan(false))
+        }
+        (self.st.going, self.st.busy, self.dirty) = (false, None, true)
+    }
+
+    fn fail(&mut self, s: impl Into<String>) {
+        self.halt();
+        self.note(s, true)
+    }
+
+    /// The one click's next step, unless one is running.
+    fn step(&mut self) {
+        if self.flow.is_some() || self.conn.is_some() {
+            return;
+        }
+        let Some(g) = self.go.take() else { return };
+        self.go = match g {
+            Go::May => {
+                let (w, (tx, rx)) = (self.wlan.clone(), mpsc::channel());
+                let th = thread::Builder::new().name("x5-wlan".into());
+                let r = th.spawn(move || drop(tx.send(w.lock().unwrap().allowed(ASK))));
+                if let Err(e) = r {
+                    return self.fail(e.to_string());
+                }
+                self.flow = Some(Flow::May(rx, Instant::now()));
+                Some(Go::Find(Instant::now()))
+            }
+            Go::Find(_) if self.cam.is_some() => Some(Go::Pair),
+            Go::Find(at) => {
+                let near = |x: &&Seen| x.at.elapsed() < Duration::from_secs(5);
+                let v: Vec<Dev> = (self.st.seen.iter().filter(near))
+                    .map(|x| x.dev.clone())
+                    .collect();
+                match &v[..] {
+                    [d] if at.elapsed() >= LOOK => {
+                        if std::mem::take(&mut self.looks) {
+                            self.cmd(Cmd::Scan(false))
+                        }
+                        self.cmd(Cmd::Connect(d.clone()));
+                        self.st.busy = Some("Connecting over Bluetooth");
+                        Some(Go::Pair)
+                    }
+                    [_, _, ..] if at.elapsed() >= LOOK => {
+                        return self.fail(tr!(
+                            "{n} cameras nearby: connect to yours under Bluetooth at the side, then press this again",
+                            n = v.len()
+                        ));
+                    }
+                    [] if at.elapsed() >= FIND => {
+                        return self.fail(t(
+                            "no X5 found nearby: turn the camera on, unplug its USB cable and try again",
+                        ));
+                    }
+                    _ => Some(Go::Find(at)),
+                }
+            }
+            Go::Pair if self.st.paired => Some(Go::Ap),
+            Go::Pair => {
+                self.cmd(Cmd::Pair);
+                Some(Go::Ap)
+            }
+            Go::Wake => {
+                let d = self.st.dev.clone();
+                let x = self.st.seen.iter().find(|x| Some(&x.dev) == d.as_ref());
+                let Some(k) = x.map(|x| x.token.clone()).filter(|k| k != "?") else {
+                    return self.fail(t("the camera is asleep"));
+                };
+                self.cmd(Cmd::Wake(k));
+                Some(Go::Ap)
+            }
+            Go::Ap => {
+                self.cmd(Cmd::Ap);
+                Some(Go::Join)
+            }
+            Go::Join => {
+                let Some((ssid, pw)) = self.st.ap.clone() else {
+                    return self.fail(t("the camera did not report its Wi-Fi."));
+                };
+                self.off = Default::default();
+                let (w, off) = (self.wlan.clone(), self.off.clone());
+                let (tx, rx) = mpsc::channel();
+                let th = thread::Builder::new().name("x5-wlan".into());
+                let r = th.spawn(move || {
+                    let mut w = w.lock().unwrap();
+                    let r = w.join(&ssid, &pw, JOIN);
+                    let ok = r.is_ok();
+                    // sent first: a cancel sets `off`, then looks for what was sent, so one of the two goes back
+                    let sent = tx.send(r).is_ok();
+                    if ok && (!sent || off.load(Relaxed)) {
+                        let _ = w.leave();
+                    }
+                });
+                if let Err(e) = r {
+                    return self.fail(e.to_string());
+                }
+                self.flow = Some(Flow::Net(rx));
+                self.st.busy = Some("Joining the camera's Wi-Fi");
+                Some(Go::There)
+            }
+            Go::There => {
+                self.st.net += 1;
+                self.halt();
+                None
+            }
+        };
+        self.dirty = true
     }
 
     fn need(&mut self) -> Option<Camera> {
@@ -272,7 +447,43 @@ impl W {
                     (self.flow, self.st.busy) = (None, None);
                     self.note(t("pairing canceled"), false)
                 }
+                if self.go.is_some() {
+                    self.off.store(true, Relaxed);
+                    if let Some(Flow::Net(p)) = self.flow.take()
+                        && let Ok(Ok(())) = p.try_recv()
+                    {
+                        self.st.joined = true;
+                        self.leave()
+                    }
+                    if self.conn.is_some() {
+                        self.close()
+                    }
+                    self.halt();
+                    self.note(t("connection canceled"), false)
+                }
             }
+            Cmd::Go => {
+                if self.go.is_some() {
+                    return;
+                }
+                self.st.note = None;
+                self.leave();
+                if self.cam.is_none() && !self.st.scan {
+                    self.cmd(Cmd::Scan(true));
+                    self.looks = self.st.scan;
+                    if !self.st.scan {
+                        // no adapter, off or not allowed
+                        let e = self.st.err.clone();
+                        if let Some(e) = e {
+                            self.note(e, true)
+                        }
+                        return;
+                    }
+                }
+                self.go = Some(Go::May);
+                (self.st.going, self.st.busy) = (true, Some("Looking for the camera"));
+            }
+            Cmd::Leave => self.leave(),
             Cmd::Wake(s) => {
                 let Some(b) = self.adapter() else { return };
                 self.close();
@@ -309,20 +520,8 @@ impl W {
             }
             Cmd::Ap => {
                 if let Some(c) = self.need() {
-                    self.flow = Some(Flow::Ap(c.wifi()));
+                    self.flow = Some(Flow::Ap(c.own_wifi(WAKE)));
                     self.st.busy = Some("Reading the access point");
-                }
-            }
-            Cmd::Join(s, p) => {
-                if let Some(c) = self.need() {
-                    self.flow = Some(Flow::Join(s.clone(), c.station(&s, &p, JOIN)));
-                    self.st.busy = Some("The camera joins the network");
-                }
-            }
-            Cmd::Sta => {
-                if let Some(c) = self.need() {
-                    self.flow = Some(Flow::Mode(c.clone(), c.wifi_mode()));
-                    self.st.busy = Some("Reading the station connection");
                 }
             }
             Cmd::Quit => {}
@@ -335,7 +534,7 @@ impl W {
             let _ = c.close().wait();
         }
         let s = &mut self.st;
-        (s.conn, s.dev, s.link, s.busy, s.paired, s.ap, s.sta) = Default::default();
+        (s.conn, s.dev, s.link, s.busy, s.paired, s.ap) = Default::default();
         self.dirty = true
     }
 
@@ -358,7 +557,11 @@ impl W {
             self.conn = None;
             match r {
                 Ok(c) => {
+                    let mute = c.link().first.is_none();
                     self.connected(c);
+                    if mute && self.go.is_some() {
+                        self.halt()
+                    }
                     if self.st.note.as_ref().is_none_or(|n| !n.1) {
                         self.note(t("connected"), false)
                     }
@@ -366,18 +569,44 @@ impl W {
                 Err(e) => {
                     (self.st.conn, self.st.dev) = (Conn::Off, None);
                     self.refused(&e);
+                    if self.go.is_some() {
+                        self.halt()
+                    }
                     self.note(tr!("connect: {e}", e), true)
                 }
             }
         }
         let Some(f) = self.flow.take() else { return };
+        let mut asleep = false;
         let done = match &f {
+            Flow::May(p, at) => match p.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    // an answer given before comes at once
+                    if at.elapsed() > Duration::from_millis(500) && self.st.busy != Some(QUESTION) {
+                        (self.st.busy, self.dirty) = (Some(QUESTION), true)
+                    }
+                    None
+                }
+                Ok(Ok(())) => {
+                    self.go = Some(Go::Find(Instant::now()));
+                    (self.st.busy, self.dirty) = (Some("Looking for the camera"), true);
+                    return;
+                }
+                Ok(Err(e)) => Some((tr!("Wi-Fi: {e}", e = why_net(&e)), true)),
+                // its thread died
+                Err(TryRecvError::Disconnected) => {
+                    Some((tr!("Wi-Fi: {e}", e = why_net(&wlan::Error::Failed)), true))
+                }
+            },
             Flow::Pair(p) => p.poll().map(|r| match r {
                 Ok(()) => {
                     self.st.paired = true;
                     (t("this computer is allowed on the camera").into(), false)
                 }
-                Err(e) => (tr!("pairing: {e}", e = why(&e)), true),
+                Err(e) => {
+                    asleep = matches!(e, Error::Unauthorized(7));
+                    (tr!("pairing: {e}", e = why(&e)), true)
+                }
             }),
             Flow::Wake(p) => p.poll().map(|r| match r {
                 Ok(c) => {
@@ -397,62 +626,29 @@ impl W {
                 }
                 Err(e) => (tr!("access point: {e}", e = why(&e)), true),
             }),
-            Flow::Join(s, p) => p.poll().map(|r| match r {
-                Ok(r) => {
-                    let ip = r.station.map(|i| i.ip).unwrap_or_default();
-                    let k = r.result;
-                    self.st.sta = Some((k, s.clone(), ip.clone()));
-                    let ok = matches!(k, 0 | 5);
-                    let r = joined(k);
-                    let n = match ok {
-                        true => tr!(
-                            "the camera {result} {ssid} at {ip}",
-                            result = r,
-                            ssid = s,
-                            ip
-                        ),
-                        false => tr!("the camera {result} {ssid}", result = r, ssid = s),
-                    };
-                    (n, !ok)
+            Flow::Net(p) => match p.try_recv() {
+                Err(TryRecvError::Empty) => None,
+                Ok(Ok(())) => {
+                    self.st.joined = true;
+                    Some((t("on the camera's Wi-Fi").into(), false))
                 }
-                Err(e) => (tr!("station mode: {e}", e = why(&e)), true),
-            }),
-            Flow::Mode(c, p) => match p.poll() {
-                // a mode that cannot be read leaves the connection to tell
-                Some(r) => {
-                    self.flow = Some(Flow::Sta(r.ok(), c.read_station()));
-                    return;
+                Ok(Err(e)) => Some((tr!("Wi-Fi: {e}", e = why_net(&e)), true)),
+                // its thread died
+                Err(TryRecvError::Disconnected) => {
+                    Some((tr!("Wi-Fi: {e}", e = why_net(&wlan::Error::Failed)), true))
                 }
-                None => None,
             },
-            Flow::Sta(m, p) => p.poll().map(|r| match r {
-                Ok(i) => {
-                    let ap = *m == Some(msg::AP);
-                    self.st.sta = (!ap && !i.ip.is_empty()).then_some((i.result, i.ssid, i.ip));
-                    let n = match (ap, &self.st.sta) {
-                        (true, _) => {
-                            t("the camera's Wi-Fi is in access-point mode: no station connection")
-                                .into()
-                        }
-                        (_, None) => t("the camera reports no station connection").into(),
-                        (_, Some((k, s, ip))) => tr!(
-                            "the camera {result} {ssid} at {ip}",
-                            result = joined(*k),
-                            ssid = s,
-                            ip
-                        ),
-                    };
-                    (
-                        n,
-                        (self.st.sta.as_ref()).is_some_and(|x| !matches!(x.0, 0 | 5)),
-                    )
-                }
-                Err(e) => (tr!("station connection: {e}", e = why(&e)), true),
-            }),
         };
         match done {
             Some((s, e)) => {
                 self.st.busy = None;
+                if asleep && self.go.is_some() && ble::WAKES {
+                    self.go = Some(Go::Wake);
+                    return;
+                }
+                if e && self.go.is_some() {
+                    self.halt()
+                }
                 self.note(s, e)
             }
             None => self.flow = Some(f),
@@ -490,8 +686,17 @@ impl W {
             }
         }
         if let Some(e) = lost {
+            // this computer on its way to the camera's network needs Bluetooth no more
+            let net = self.flow.take_if(|f| matches!(f, Flow::Net(_)));
             self.cam = None;
             self.close();
+            if net.is_some() {
+                (self.flow, self.st.busy) = (net, Some("Joining the camera's Wi-Fi"));
+                return;
+            }
+            if self.go.is_some() {
+                self.halt()
+            }
             self.note(tr!("Bluetooth link lost: {e}", e), true)
         }
     }
@@ -501,8 +706,8 @@ impl W {
 pub enum Act {
     /// Show the camera over USB.
     Usb,
-    /// Connect the camera worker to the camera at this address (station mode).
-    Wifi(IpAddr),
+    /// This computer joined the camera's network by hand: connect the camera worker over it.
+    Wifi,
 }
 
 pub struct Bt {
@@ -510,12 +715,9 @@ pub struct Bt {
     rx: Receiver<St>,
     th: Option<JoinHandle<()>>,
     pub st: St,
-    ssid: String,
-    pw: String,
-    /// the camera's address on the user's network, as joined, read or typed
-    addr: String,
     show: bool,
-    ask: bool,
+    /// the one click got this computer to the camera's network: [`Bt::entered`]
+    here: bool,
 }
 
 impl Drop for Bt {
@@ -528,13 +730,15 @@ impl Drop for Bt {
 }
 
 impl Bt {
-    /// Its station-mode question is up.
-    pub fn asking(&self) -> bool {
-        self.ask
-    }
-
-    /// `id`: the client id the camera authorizes; `first`: commands to run at once (test hook).
-    pub fn new(ctx: &egui::Context, open: Open, id: String, first: Vec<Cmd>) -> Bt {
+    /// `id`: the client id the camera authorizes; `wlan`: this computer's Wi-Fi; `first`: commands to run at once (test
+    /// hook).
+    pub fn new(
+        ctx: &egui::Context,
+        open: Open,
+        id: String,
+        wlan: Box<dyn Wlan>,
+        first: Vec<Cmd>,
+    ) -> Bt {
         let (tx, crx) = mpsc::channel();
         let (utx, rx) = mpsc::channel();
         let c = ctx.clone();
@@ -552,6 +756,10 @@ impl Bt {
             st: St::default(),
             dirty: false,
             again: false,
+            wlan: Arc::new(Mutex::new(wlan)),
+            go: None,
+            looks: false,
+            off: Default::default(),
         };
         let th = thread::Builder::new()
             .name("x5-bt".into())
@@ -562,22 +770,23 @@ impl Bt {
             rx,
             th: Some(th),
             st: St::default(),
-            ssid: String::new(),
-            pw: String::new(),
-            addr: String::new(),
             show: false,
-            ask: false,
+            here: false,
         }
+    }
+
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+
+    /// Once for each time the one click got this computer to the camera's network.
+    pub fn entered(&mut self) -> bool {
+        std::mem::take(&mut self.here)
     }
 
     pub fn tick(&mut self) {
         while let Ok(s) = self.rx.try_recv() {
-            // a new join or read fills the address in
-            if let Some((0 | 5, _, ip)) = &s.sta
-                && s.sta != self.st.sta
-            {
-                self.addr.clone_from(ip)
-            }
+            self.here |= s.net != self.st.net;
             self.st = s
         }
     }
@@ -585,12 +794,12 @@ impl Bt {
     /// Nothing running or waiting (test hook).
     pub fn idle(&self) -> bool {
         let s = &self.st;
-        s.busy.is_none() && s.queued == 0 && s.conn != Conn::Connecting
+        s.busy.is_none() && s.queued == 0 && s.conn != Conn::Connecting && !s.going
     }
 
     /// Bluetooth and Wi-Fi in a column of the Camera place's panel; `usb`: an X5 is plugged in in app mode.
     pub fn ui(&mut self, ui: &mut egui::Ui, usb: bool) -> Option<Act> {
-        use crate::{capture::untested, theme::*, viewer};
+        use crate::{theme::*, viewer};
         let mut act = None;
         let (s, tx) = (&self.st, self.tx.clone());
         let send = |c| drop(tx.send(c));
@@ -657,7 +866,8 @@ impl Bt {
                 {
                     send(Cmd::Connect(x.dev.clone()));
                 }
-                if ui
+                if ble::WAKES
+                    && ui
                     .add_enabled(free && x.token != "?", egui::Button::new(t("Wake")))
                     .on_hover_text(
                         t("Connect to a camera in standby (screen dark after a short press of its power button), pair \
@@ -750,145 +960,28 @@ impl Bt {
             }
             None => quiet(
                 ui,
-                "The name and password of the camera's own Wi-Fi network.",
+                "The name and password of the camera's own Wi-Fi network, which this switches on if it is off.",
             ),
         }
-        quiet(
-            ui,
-            "Joining the camera's network takes this computer off its current one; X5Desk does not switch networks \
-             for you. Station mode below keeps both on your network.",
-        );
-        head(ui, "Wi-Fi: station mode");
-        quiet(
-            ui,
-            "The camera joins your Wi-Fi network, and X5Desk connects to it there. The network's name and password go \
-             to the camera over Bluetooth: connect and pair first. This changes the camera's Wi-Fi setting.",
-        );
-        let field = |ui: &mut egui::Ui, v: &mut String, hint: &str, pw: bool| {
-            ui.add(
-                egui::TextEdit::singleline(v)
-                    .hint_text(t(hint))
-                    .password(pw)
-                    .desired_width(f32::INFINITY),
-            )
-        };
-        field(ui, &mut self.ssid, "Network", false);
-        field(ui, &mut self.pw, "Password", true);
-        if ui
-            .add_enabled(
-                on && free && !self.ssid.is_empty(),
-                egui::Button::new(t("Join…")),
-            )
-            .clicked()
-        {
-            self.ask = true;
-        }
-        let tip = "Asks the camera over Bluetooth for its Wi-Fi mode and the network and address it has in station mode \
-                   (from an earlier join); changes nothing. Untested: not run on an X5 yet; its messages are tested on \
-                   a simulated camera";
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(on && free, egui::Button::new(t("Read station connection")))
-                .on_hover_text(t(tip))
-                .clicked()
-            {
-                send(Cmd::Sta);
-            }
-            untested(ui, tip);
-        });
-        if let Some((k, ssid, ip)) = &s.sta {
-            let r = joined(*k);
-            match k {
-                0 | 5 => viewer::text(
-                    ui,
-                    &tr!(
-                        "The camera {result} {ssid}: its address there is {ip}.",
-                        result = r,
-                        ssid,
-                        ip
-                    ),
-                    12.0,
-                    SECOND,
-                ),
-                _ => viewer::text(
-                    ui,
-                    &tr!(
-                        "The camera {result} {ssid} (result {k}).",
-                        result = r,
-                        ssid,
-                        k
-                    ),
-                    12.0,
-                    DANGER,
-                ),
-            }
-        }
-        field(
-            ui,
-            &mut self.addr,
-            "Camera address, e.g. 192.168.1.57",
-            false,
-        )
-        .on_hover_text(t(
-            "Filled in by a join or a read; or type the address your router gave the camera",
-        ));
-        let a = self.addr.trim().parse::<IpAddr>();
-        if ui
-            .add_enabled(a.is_ok(), egui::Button::new(t("Connect over Wi-Fi")))
-            .on_hover_text(t("The Camera place connects to the camera at this address"))
-            .clicked()
-            && let Ok(a) = a
-        {
-            act = Some(Act::Wifi(a));
-        }
-        if self.ask {
-            let mut go = None;
-            let r = egui::Modal::new(egui::Id::unique("bt join")).show(ui.ctx(), |ui| {
-                ui.set_max_width(420.0);
-                ui.heading(t("Station mode"));
-                ui.label(tr!(
-                    "Make the camera join \"{ssid}\"? It changes the camera's Wi-Fi setting; the camera's own network \
-                     may go off while it is on yours.",
-                    ssid = self.ssid
-                ));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(t("Join")).clicked() {
-                        go = Some(true);
-                    }
-                    if ui.button(t("Cancel")).clicked() {
-                        go = Some(false);
-                    }
-                });
-            });
-            if r.should_close() && go.is_none() {
-                go = Some(false);
-            }
-            if let Some(g) = go {
-                self.ask = false;
-                if g {
-                    send(Cmd::Join(self.ssid.clone(), self.pw.clone()));
-                }
+        if s.ap.is_some() {
+            quiet(
+                ui,
+                "Join this network in the system's Wi-Fi settings, then connect. Without another connection, such as \
+                 Ethernet, this computer is offline meanwhile.",
+            );
+            if ui.button(t("Connect on the camera's network")).clicked() {
+                act = Some(Act::Wifi);
             }
         }
         act
     }
 }
 
-#[cfg(test)]
-impl Bt {
-    /// Its station-mode question raised, as Join… raises it.
-    pub fn ask_join(&mut self) {
-        self.ask = true
-    }
-}
-
-/// A simulated adapter with one X5 that answers like the camera unplugged from USB ([`answer`]; the `ble=sim` hook);
-/// `sta`: the camera joined [`home`] in an earlier session (`ble=sta`).
-pub fn sim(sta: bool) -> Open {
+/// A simulated adapter with one X5 that answers like the camera unplugged from USB ([`answer`]; the `ble=sim` hook).
+pub fn sim() -> Open {
     Box::new(move || {
-        let mut w = if sta { home() } else { Net::default() };
-        let (b, ev, _) = Ble::sim(vec![adv()], move |c, q, s| answer(c, q, s, &mut w))?;
+        let mut m = msg::AP;
+        let (b, ev, _) = Ble::sim(vec![adv()], move |c, q, s| answer(c, q, s, &mut m))?;
         Ok((b, ev))
     })
 }
@@ -897,20 +990,6 @@ pub fn sim(sta: bool) -> Open {
 pub fn off() -> Open {
     let e = format!("{} (ble=sim simulates one)", crate::camera::NOREAL);
     Box::new(move || Err(Error::Os(e.clone())))
-}
-
-/// The simulated X5's Wi-Fi: its mode ([`msg::AP`] at first), its station-mode connection.
-type Net = (i32, msg::Station);
-
-/// On HomeNet from an earlier session.
-fn home() -> Net {
-    let i = msg::Station {
-        ssid: "HomeNet".into(),
-        ip: "192.168.1.57".into(),
-        result: 5,
-        ..Default::default()
-    };
-    (msg::STA, i)
 }
 
 /// The simulated X5's advertisement, both of its kinds merged as BlueZ shows them.
@@ -929,9 +1008,9 @@ fn adv() -> ble::Adv {
     }
 }
 
-/// The simulated X5: identity and access point, an authorization its user allows after a second, a station-mode
-/// join that succeeds after a second and stays in `w` (Wi-Fi mode and connection, read back as asked).
-fn answer(c: u16, q: &[u8], s: &ble::Sim, w: &mut Net) -> (u16, Vec<u8>) {
+/// The simulated X5: identity and access point, an authorization its user allows after a second, its Wi-Fi
+/// mode `m`, an access point switched back on after a second.
+fn answer(c: u16, q: &[u8], s: &ble::Sim, m: &mut i32) -> (u16, Vec<u8>) {
     let later = |c: u16, b: Vec<u8>| {
         let s = s.clone();
         thread::spawn(move || {
@@ -962,34 +1041,14 @@ fn answer(c: u16, q: &[u8], s: &ble::Sim, w: &mut Net) -> (u16, Vec<u8>) {
             let r = pb::AuthorizeReply { status: 1 };
             (200, r.encode_to_vec())
         }
-        code::JOIN_STATION => {
-            let i = msg::JoinStation::decode(q)
-                .ok()
-                .and_then(|m| m.station)
-                .unwrap_or_default();
-            w.1 = msg::Station {
-                ssid: i.ssid,
-                ip: "192.168.1.57".into(),
-                ..Default::default()
-            };
-            let r = msg::StationNote {
-                result: 0,
-                station: Some(w.1.clone()),
-            };
-            later(code::STATION_NOTE, r.encode_to_vec());
-            (200, vec![])
-        }
         code::WRITE_WIFI_MODE => {
-            w.0 = msg::WriteWifiMode::decode(q).map_or(w.0, |m| m.mode);
+            *m = msg::WriteWifiMode::decode(q).map_or(*m, |x| x.mode);
+            if *m == msg::AP {
+                later(code::WIFI_UP, vec![])
+            }
             (200, vec![])
         }
-        code::READ_WIFI_MODE => (200, msg::WifiModeReply { mode: w.0 }.encode_to_vec()),
-        code::READ_STATION => {
-            let r = msg::StationReply {
-                station: Some(w.1.clone()),
-            };
-            (200, r.encode_to_vec())
-        }
+        code::READ_WIFI_MODE => (200, msg::WifiModeReply { mode: *m }.encode_to_vec()),
         _ => (200, vec![]),
     }
 }

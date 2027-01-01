@@ -75,9 +75,13 @@
 		</dict>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>X5Desk finds your Insta360 camera over Bluetooth, wakes it, pairs with it and sets up its Wi-Fi.</string>
+	<string>X5Desk finds your Insta360 camera over Bluetooth, pairs with it and switches its Wi-Fi on.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>X5Desk talks to your Insta360 camera over its Wi-Fi network and streams to RTMP servers on your local network.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>macOS tells an app the names of Wi-Fi networks only with this permission. X5Desk needs it to join your camera's Wi-Fi and doesn't read your location.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>macOS tells an app the names of Wi-Fi networks only with this permission. X5Desk needs it to join your camera's Wi-Fi and doesn't read your location.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
 	<string>X5Desk lists and imports the recordings on your camera's card when it is connected as a disk.</string>
 	<key>NSDocumentsFolderUsageDescription</key>

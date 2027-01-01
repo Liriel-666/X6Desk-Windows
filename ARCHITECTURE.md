@@ -181,7 +181,8 @@ code uses them.
   their level 0, NVIDIA H.264 2 and H.265 3 (`encode`'s `NV`, 8 and 10 bit). NVIDIA's 7 H.265 and 5 H.264 levels all
   prefer VBR and a 250-frame GOP and differ in the B-frames (H.265 0, 1, 2, 3, 3, 3, 3; H.264 0, 0, 1, 3, 3) and
   references they prefer, which our P-only single-reference streams don't use (H.265 levels 0–2 write the same stream).
-  Measured (`target/nv-scratch/level`: 2 s of v606 and v627 exported flat 1080p and 360 4K, H.264, H.265 and Main 10,
+  Measured (scripts in `target/nv-scratch/level`, results in `worktable:/archive/x5desk/measurements/nv-scratch/level`:
+  2 s of v606 and v627 exported flat 1080p and 360 4K, H.264, H.265 and Main 10,
   CBR 20 / 60 Mbit/s and QP 24, PSNR(Y) against a QP 0 export of the same frames; the encoder alone at 3840 × 1920 CBR
   60 Mbit/s): NVIDIA's 0 already lands −0.4 to +0.8 dB of RADV's 0 (worst frames higher under CBR) at 246 fps for H.265
   (RADV 200) and 215 for H.264 (RADV 207); its defaults add 0.05 to 0.17 dB (H.265 3, 136 fps) and 0.05 to 0.25 dB
@@ -586,12 +587,14 @@ code uses them.
   cargo-packager's keys (identifier `io.github.anlumo.x5desk`, versions, a UTC time stamp as the build number,
   `LSMinimumSystemVersion` 15.0 for the Core ML package, the video category) with `crates/app/macos/Info.plist` merged
   over them: the usage strings for Bluetooth (without it macOS kills the app at its first scan), the local network (the
-  camera's Wi-Fi, RTMP on the LAN), removable volumes, Documents, Downloads and Desktop. Signed inside out (every Mach-O
-  in the bundle, deepest first: the framework's binary, the plugin's, which codesign takes as its whole bundle,
-  re-signed over the script's signature with the app's options, hardened runtime included; then `MacOS/x5desk`, the
-  framework, the app, then the disk image) with a timestamp by `macos.signing-identity`, the maintainer's Developer ID
-  Application certificate (team G96388C3P5), the app with the hardened runtime: its library validation loads only a
-  framework signed by the app's team (an ad hoc one fails, "different Team IDs"), and macOS's privacy grants follow the
+  camera's Wi-Fi, RTMP on the LAN), the location (with `crates/app/macos/entitlements.plist`, which the hardened runtime
+  wants for it: CoreWLAN leaves the name out of a scanned network without that permission, and `airportd` then refuses
+  to join it, -3900 "tmpErr"), removable volumes, Documents, Downloads and Desktop. Signed inside out (every Mach-O in
+  the bundle, deepest first: the framework's binary, the plugin's, which codesign takes as its whole bundle, re-signed
+  over the script's signature with the app's options, hardened runtime included; then `MacOS/x5desk`, the framework, the
+  app, then the disk image) with a timestamp by `macos.signing-identity`, the maintainer's Developer ID Application
+  certificate (team G96388C3P5), the app with the hardened runtime: its library validation loads only a framework signed
+  by the app's team (an ad hoc one fails, "different Team IDs"), and macOS's privacy grants follow the
   signature, which an ad hoc one (`-`) changes with every build (the move from Apple Development asked for them again).
   cargo-packager 0.11.8 signs the framework without the hardened runtime (CodeDirectory flags 0x0, the app's 0x10000),
   which acts on main executables only; notarisation doesn't ask for it there (below). codesign needs the login keychain
@@ -886,9 +889,11 @@ code uses them.
   file, an AEB shot's per bracket, whose group joins them; empty files left out), imported as `file://` download
   entries; the bar takes U-disk mode from a mounted disk of the camera's own, else from the scan's `Plug::Disk`
   (`070a:4027`, also the first seconds of app mode); an X6 in app mode (`Plug::X6`) is named as such, not connected;
-  `bt.rs`: Bluetooth and station-mode Wi-Fi: join, a read of the
-  camera's existing station connection over BLE, a typed camera address; the scan row says when Bluetooth is off or not
-  allowed, macOS: System Settings > Privacy & Security > Bluetooth); `capture.rs` (worker `cam::capture` on the camera
+  `bt.rs`: Connect over Wi-Fi in one click (`Cmd::Go`: what the system wants allowed first (`Wlan::allowed`: macOS's
+  Location permission), scan, connect, pair, the access point, this computer's join through `ble::wlan`: NetworkManager
+  over D-Bus, a volatile profile without a default route; CoreWLAN on macOS; the end of the camera's session brings the
+  network before back) and the same steps one by one; the scan row says when Bluetooth is off or not allowed, macOS:
+  System Settings > Privacy & Security > Bluetooth); `capture.rs` (worker `cam::capture` on the camera
   session through `camera::Tap`; its reports carry the session (`Tap::sid`) they belong to, and the screen drops those
   of an earlier one; the shutter sends a photo, or the start or stop its button shows; `cam::conf`: the `/CONF` model
   and its wire values, the lists of what ran on an X5, which the screen marks untested when not in them; `cards`: the
@@ -1164,8 +1169,7 @@ code uses them.
     `gpu-lose[=<s>]` (destroy the device and poll on the UI thread after s seconds, 3 by default: a simulated loss),
     `lost=keep|always|again` (the alert's choice once it shows; with `lostfile=<file>` once that file exists),
     `check=keep|always` (the GPU check alert's choice once it shows; OK when none passed),
-    `import`, `ble=sim`, `ble=sta` (the simulated X5 on
-    HomeNet from an earlier session: connect, pair, read its station connection; no join), `battery=<%>` (the `replay=`
+    `import`, `ble=sim`, `battery=<%>` (the `replay=`
     camera's level);
   - library: `lib=folder|exports|recent|album|new|card` (the browser's source at start; follows no USB bus: with
     `replay=` the simulated camera's), `pick=<text>` (select the first tile with a file whose name holds it),

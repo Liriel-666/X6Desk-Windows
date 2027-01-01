@@ -34,11 +34,6 @@ enum AuthOp {
   AUTH_OP_BLE = 0;
 }
 
-message Phone {
-  string maker = 2;
-  string os    = 4;
-}
-
 message Error {
   Code code   = 1;
   string text = 2;

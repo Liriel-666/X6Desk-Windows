@@ -1464,7 +1464,6 @@ impl Settings {
             vec![
                 ("Video decode", "VideoToolbox: H.264, H.265".into()),
                 ("Video encode", "VideoToolbox: H.264, H.265".into()),
-                ("DMA-BUF export", "no (PipeWire camera: Linux only)".into()),
             ],
         ]
         .concat();
@@ -2909,7 +2908,7 @@ mod tests {
             false,
             &p,
             None,
-            (crate::bt::sim(false), vec![]),
+            (crate::bt::sim(), ::ble::wlan::none(), vec![]),
             false,
             false,
         );

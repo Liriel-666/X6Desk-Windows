@@ -455,9 +455,17 @@ fn run(sh: &Sh) {
                     }
                 }
                 Err(e) => {
-                    let e = format!("{}: {e}", path.display());
+                    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+                    let e = match e.kind() {
+                        // nobody serves it: X5Desk only does while it is live
+                        NotFound | ConnectionRefused => format!(
+                            "X5Desk isn't live: in its Stream place switch on OBS source and press Go live ({})",
+                            path.display()
+                        ),
+                        _ => format!("{}: {e}", path.display()),
+                    };
                     if st.err != e {
-                        log(LOG_INFO, &format!("waiting for X5Desk at {e}"));
+                        log(LOG_INFO, &format!("waiting for X5Desk: {e}"));
                         st.err = e;
                     }
                     retry = Instant::now() + Duration::from_millis(500);
