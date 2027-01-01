@@ -991,7 +991,7 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
 
 Asked for on r/Insta360 (<https://www.reddit.com/r/Insta360/comments/1yyu81i/comment/19v0h4wnwk6qo/>): names, titles,
 logos and infographics (PNG with transparency, SVG) placed, turned, sized and anchored in the 360° scene like an object,
-beside a person in an interview, instead of flat on the equirect. The user wants it (2027-01-01); after 0.1.0.
+beside a person in an interview, instead of flat on the equirect. The user wants it in 0.1.0, which waits (2027-01-01).
 
 There already (read in the code on 2027-01-01): text and PNG overlays with `fx::Place::Sphere`, a plane tangent to the
 sphere, so a 360 export shows them undistorted. Missing: they last the whole edit; `Overlay::uniform` takes every frame
@@ -1005,7 +1005,7 @@ line in the field; no SVG.
 - [ ] **Stage 2, placed by hand.** Put down where the viewer looks, dragged, sized and turned in the viewer; their span
   on the timeline; lower thirds: several lines, weights, a plate behind the text.
 - [ ] **Stage 3, beside a person.** An overlay follows a tracked subject (`ai::Track`) at a set offset.
-- [ ] **SVG files.** Needs a renderer we don't have (resvg): the user's decision.
+- [ ] **SVG files**, with `resvg` (Apache-2.0 or MIT; the user's yes of 2027-01-01 to adding and downloading it).
 
 ## Colour
 
