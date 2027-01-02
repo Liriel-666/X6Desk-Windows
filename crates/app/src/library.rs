@@ -50,6 +50,9 @@ const AGENT: &str = "Opened by an agent";
 /// The last Grab still: its job, or why it did not queue; once over, until when its confirmation shows.
 pub type Shot = (Result<Arc<Item>, String>, Option<Instant>);
 
+/// Shown in place of a video closed for an export.
+const PAUSED: &str = "Preview closed while the export runs; it opens again afterwards.";
+
 /// Opened files, newest first, one path per line in a file: the recent list, and the same opens as the editor's media
 /// ([`Recent::load`]).
 pub struct Recent {
@@ -147,6 +150,9 @@ pub struct Library {
     /// the open item shows (else the browser)
     pub viewing: bool,
     player: Option<Arc<Mutex<Player>>>,
+    /// Windows: a video export runs ([`Library::exporting`]), and the video to open again once it ends
+    exporting: bool,
+    resume: Option<PathBuf>,
     /// A recording opened off the UI thread; (requested path, recent-list path, result).
     opening: Option<(PathBuf, PathBuf, mpsc::Receiver<Result<Player, String>>)>,
     photo: Option<photo::Photo>,
@@ -220,6 +226,8 @@ impl Library {
             br,
             viewing: false,
             player: None,
+            exporting: false,
+            resume: None,
             opening: None,
             photo: None,
             movie: None,
@@ -295,6 +303,11 @@ impl Library {
             self.photo = Some(ph);
             self.opened(&p);
             (self.err, self.viewing) = (None, true);
+            return;
+        }
+        if self.exporting && matches!(ext(&p).as_str(), "insv" | "lrv" | "mp4") {
+            self.resume = Some(p);
+            self.err = Some(PAUSED.into());
             return;
         }
         // no trailer: a plain video, e.g. one of our exports
@@ -481,7 +494,42 @@ impl Library {
 
     /// Every frame, whatever screen is shown: the clock, frame hand-over, finished dialogs, the lists' files and the
     /// browser's folders (`dirs`: the download and the export folder).
+    /// Windows: a preview decoding beside a full-size export has exhausted memory and lost the graphics card, so the
+    /// open video closes while a video export runs and opens again afterwards.
+    pub fn exporting(&mut self, on: bool) {
+        let on = on && cfg!(windows);
+        self.exporting = on;
+        if !on {
+            if let Some(p) = self.resume.take() {
+                if self.err.as_deref() == Some(PAUSED) {
+                    self.err = None;
+                }
+                self.open(&p);
+            }
+            return;
+        }
+        let open = match (&self.player, &self.opening) {
+            (Some(p), _) => {
+                let p = p.lock().unwrap();
+                p.work.main.first().or(p.work.lrv.as_ref()).cloned()
+            }
+            (_, Some((requested, ..))) => Some(requested.clone()),
+            _ => None,
+        };
+        if open.is_some() || self.movie.is_some() {
+            self.resume = open.or_else(|| self.recent.list.first().cloned());
+            (self.player, self.opening, self.movie) = (None, None, None);
+            self.shows(false);
+            self.viewing = false;
+            self.err = Some(PAUSED.into());
+        }
+    }
+
     pub fn tick(&mut self, dirs: [&Path; 2]) {
+        let (viewing, playing, exporting) = (self.viewing, self.playing(), self.exporting);
+        crate::memlog::watch(&self.g, || {
+            format!("grew (viewer open {viewing}, playing {playing}, exporting {exporting})")
+        });
         if let Some((requested, recent, rx)) = self.opening.take() {
             match rx.try_recv() {
                 Ok(Ok(player)) => {

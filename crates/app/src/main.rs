@@ -2964,6 +2964,10 @@ impl eframe::App for App {
                 eprintln!("x5desk: finder: {} shown, the Library idle", p.display())
             }
         }
+        let exporting = (self.exp.running().lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        self.lib.exporting(exporting);
         self.lib.tick([self.cam.dest(), &self.exp.dest]);
         if self.cam.sink.is_none() {
             self.cam.sink = self.lib.sink()

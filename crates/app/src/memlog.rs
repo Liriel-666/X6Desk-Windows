@@ -28,6 +28,20 @@ fn private_mb() -> u64 {
     0
 }
 
+/// [`log`] each time the process's memory has grown by another 500 MB, to find what takes it.
+pub fn watch(g: &video::Gpu, what: impl FnOnce() -> String) {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = private_mb();
+    let last = LAST.load(Relaxed);
+    if now >= last + 500 {
+        LAST.store(now, Relaxed);
+        log(g, &what());
+    } else if now + 500 <= last {
+        LAST.store(now, Relaxed);
+    }
+}
+
 pub fn log(g: &video::Gpu, what: &str) {
     let (used, reserved) = g
         .device
