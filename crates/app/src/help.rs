@@ -67,10 +67,7 @@ const PAGES: [(Page, &str, &str, &str); 9] = [
     (
         Page::Camera,
         "Camera",
-        match crate::webcam::UVC {
-            true => "Connecting, shooting, highlight marks, Webcam Mode, wireless",
-            false => "Connecting, shooting, highlight marks, wireless",
-        },
+        "Connecting, shooting, highlight marks, Webcam Mode, wireless",
         "camera",
     ),
     (
@@ -555,13 +552,8 @@ fn guide(p: Page) -> Guide {
                     "Live preview",
                     "The live preview is stitched live in the Viewer's lens presets, with Dewarp; Level straightens \
                      the horizon, Smooth keeps the camera's pace, and the three-dot menu shows the statistics or \
-                     stops the preview.",
-                ),
-                #[cfg(target_os = "linux")]
-                (
-                    "Webcam Mode",
-                    "Webcam Mode (UVC), beside Live preview in the header, shows the camera's own equirect or flat \
-                     picture instead.",
+                     stops the preview. Webcam Mode (UVC) shows the camera's own equirect or flat picture instead \
+                     (Linux only).",
                 ),
                 (
                     "Shooting",
@@ -632,8 +624,8 @@ fn guide(p: Page) -> Guide {
                     "Outputs",
                     "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate), the \
                      OBS source (add \"X5 Camera (X5Desk)\" in OBS, plugin x5desk-obs.so; frames arrive without \
-                     copies) and the PipeWire camera (other apps see it as a camera). Stop ends them all. On \
-                     the OBS card, Background behind the person makes the view \
+                     copies) and the PipeWire camera (other apps see it as a camera). Stop ends them all. The \
+                     PipeWire camera is Linux only. On the OBS card, Background behind the person makes the view \
                      source transparent around the person the view follows, or blurs the rest; put your own \
                      background under it in OBS. It works while live and following someone; the preview then shows \
                      the view source as OBS gets it (Transparent over a checkerboard), unless RTMP is on: then it \
@@ -645,7 +637,7 @@ fn guide(p: Page) -> Guide {
                     "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate), the \
                      OBS source (add \"X5 Camera (X5Desk)\" in OBS, our plugin x5desk-obs.plugin, which Install in \
                      OBS on its card puts into OBS; restart OBS then. Frames arrive without copies, with the \
-                     Player's sound in sync, on OBS's OpenGL or Metal renderer) and Syphon (for OBS's Syphon Client and \
+                     Player's sound in sync, on OBS's OpenGL or Metal renderer), Syphon (for OBS's Syphon Client and \
                      other Syphon apps: pick [X5Desk] view or [X5Desk] 360; no sound; keep OBS on its OpenGL renderer \
                      for it). Stop ends them all. \
                      Background behind the person makes the view transparent around the person the view follows, or \
@@ -1774,8 +1766,8 @@ mod tests {
             );
             assert!(p.4.contains("END OF TERMS AND CONDITIONS") && p.4.len() > 17000);
         }
-        // the Stream page as this system has it: on macOS our plugin and Syphon, the PipeWire camera and Webcam Mode on
-        // Linux alone, never what another system has
+        // the Stream page as this system has it: on macOS our plugin and Syphon, no Linux plugin, only the camera
+        // Linux only
         let stream = guide(Page::Stream)
             .2
             .iter()
@@ -1793,14 +1785,18 @@ mod tests {
             "Syphon Client",
             "[X5Desk] view",
             "Allow Transparency",
+            "the PipeWire camera, which is Linux only",
         ];
         for k in mac {
             assert_eq!(stream.contains(k), cfg!(target_os = "macos"), "{k}");
         }
-        for k in ["x5desk-obs.so", "PipeWire camera", "Webcam Mode"] {
-            assert_eq!(stream.contains(k), cfg!(target_os = "linux"), "{k}");
+        for k in ["x5desk-obs.so", "The PipeWire camera is Linux only."] {
+            assert_eq!(stream.contains(k), !cfg!(target_os = "macos"), "{k}");
         }
-        for k in ["macOS Audio Capture", "Linux only"] {
+        for k in [
+            "macOS Audio Capture",
+            "OBS and the PipeWire camera are Linux only",
+        ] {
             assert!(!stream.contains(k), "{k}");
         }
         assert!(env!("X5_DEPS").contains("eframe 0.37"));

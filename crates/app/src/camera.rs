@@ -1075,9 +1075,10 @@ impl Cam {
             }
             // at the right: on this row, or right-aligned on the next one when it doesn't fit
             let items = ["Live preview", "Webcam Mode"];
+            let uvc = "The camera in Webcam Mode (UVC): its own 360° equirect or flat picture";
             let tips = [
                 "The camera in app mode (USB): its preview, stitched here",
-                "The camera in Webcam Mode (UVC): its own 360° equirect or flat picture",
+                if web { uvc } else { crate::webcam::ONLY },
             ];
             // Cancel here only over Webcam Mode: the not-connected state has its own
             let b = match i.conn {
@@ -1085,8 +1086,7 @@ impl Cam {
                 Conn::Connecting if cap.src == Src::Webcam => Some("Cancel"),
                 _ => None,
             };
-            // where Webcam Mode doesn't run the preview is the only source: nothing to pick
-            let pw = if web { pills_w(ui, &items, 13.0) } else { 0.0 };
+            let pw = pills_w(ui, &items, 13.0);
             let bw = b.map_or(0.0, |s| {
                 ui.painter()
                     .layout_no_wrap(t(s).into(), medium(13.0), TEXT)
@@ -1099,12 +1099,20 @@ impl Cam {
                 ui.end_row();
             }
             ui.add_space((ui.available_size_before_wrap().x - w).max(0.0));
-            if web {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(pw, 34.0), egui::Sense::hover());
-                let cur = Some(cap.src as usize);
-                if let Some(k) = pills(ui, r, "src", &items, cur, false, &tips, &[], 13.0) {
-                    cap.src = [Src::Preview, Src::Webcam][k];
-                }
+            let (r, _) = ui.allocate_exact_size(egui::vec2(pw, 34.0), egui::Sense::hover());
+            if let Some(k) = pills(
+                ui,
+                r,
+                "src",
+                &items,
+                Some(cap.src as usize),
+                false,
+                &tips,
+                // Webcam Mode where it doesn't run: its tip says why, it isn't picked
+                &[true, web],
+                13.0,
+            ) {
+                cap.src = [Src::Preview, Src::Webcam][k];
             }
             if on {
                 let tip = "This camera: its details, clock, Wi-Fi, SD card, connection";
