@@ -5240,8 +5240,6 @@ dependencies = [
  "video",
  "wgpu",
  "wgpu-hal",
- "windows",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

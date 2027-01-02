@@ -1,8 +1,8 @@
 //! Clients that stop reading: each holds at most `HOLD` frames, stays connected, and resumes with
 //! the newest frame, also when this user's fds in flight exceed `RLIMIT_NOFILE` (`ETOOMANYREFS`, Linux) or its
-//! queue is full (macOS: 64 messages, Windows: the pipe's buffer). Neither a full listen backlog (macOS and Windows: 16
-//! connects) nor an app that stopped reading blocks a client. Its own binary: on Linux it lowers the process's fd
-//! limit.
+//! queue is full (macOS: 64 messages). Neither a full listen backlog (macOS: 16 connects) nor an app that stopped
+//! reading blocks a client. Its own binary: on Linux it lowers the process's fd limit.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[cfg(target_os = "macos")]
 mod mach;
@@ -114,37 +114,6 @@ mod os {
     pub fn end(_: Os) {}
 }
 
-#[cfg(windows)]
-mod os {
-    use live::obs::{Kmt, KmtRef};
-    use std::path::PathBuf;
-
-    pub struct Os;
-
-    pub fn start() -> (Os, PathBuf, PathBuf) {
-        let p = |w| format!(r"\\.\pipe\x5desk-test-{w}-{}", std::process::id()).into();
-        (Os, p("stall"), p("hung"))
-    }
-
-    pub struct Buf(Kmt);
-
-    pub fn bufs() -> Buf {
-        Buf(Kmt::from_raw(0x4000_0002))
-    }
-
-    impl Buf {
-        pub fn plane(&self) -> KmtRef<'_> {
-            self.0.as_ref()
-        }
-
-        pub fn sync(&self) -> KmtRef<'_> {
-            self.0.as_ref()
-        }
-    }
-
-    pub fn end(_: Os) {}
-}
-
 /// The frames waiting for `c`, each handed back; their timestamps.
 fn drain(c: &mut Client) -> Vec<u64> {
     let mut v = vec![];
@@ -249,9 +218,9 @@ fn stall() {
         c
     };
 
-    // a client that never reads: its queue (macOS: 64, the hello reply first; Windows: 512 KB) fills with audio, the
-    // rest is missed, and it stays connected
-    #[cfg(not(target_os = "linux"))]
+    // a client that never reads: its queue (64, the hello reply first) fills with audio, the rest is missed, and it
+    // stays connected
+    #[cfg(target_os = "macos")]
     let c = {
         let mut c = Client::connect(&p, 2, &[]).unwrap();
         s.poll();
@@ -267,12 +236,7 @@ fn stall() {
                 Err(e) => panic!("{e}"),
             }
         }
-        assert_eq!(got, sent, "received, sent");
-        #[cfg(target_os = "macos")]
-        assert_eq!(sent, 63);
-        // 20 ms each: over a second of sound fits
-        #[cfg(windows)]
-        assert!((50..200).contains(&sent), "{sent} sent");
+        assert_eq!((got, sent), (63, 63), "received, sent");
         assert_eq!(s.audio(2, 200, 48000, 2, &pcm), 1);
         assert!(matches!(c.recv(w).unwrap(), Msg::Audio { ts: 200, .. }));
         println!("never-reading client: {sent} of 200 audio messages queued, kept");
@@ -282,7 +246,7 @@ fn stall() {
     // an app that stops reading (its UI thread stalls): the client's sends fail instead of blocking, and go through
     // again once it reads. macOS: unaccepted, so the hello waits on P too
     let x = Client::connect(&p, 1, &[]).unwrap();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     s.poll();
     let t = std::time::Instant::now();
     let mut n = 0;
@@ -317,7 +281,7 @@ fn stall() {
         assert!(q.len() < 100);
     };
     assert_eq!(e.kind(), ErrorKind::WouldBlock);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     assert_eq!(q.len(), 16);
     assert_eq!(
         Server::bind(&p2).err().map(|e| e.kind()),

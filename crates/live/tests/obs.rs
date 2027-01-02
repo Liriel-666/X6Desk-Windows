@@ -1,7 +1,7 @@
 //! Loopback: one server, two sources, four clients. The DMA-BUFs and the sync_file are memfds on Linux; on macOS an
 //! IOSurface's port and a plain port, with leak checks per name and over the names holding receive rights or dead
-//! names (this binary runs this one test, so nothing else opens ports beside it); on Windows share handles, numbers no
-//! one opens here, with a leak check over the process's handles.
+//! names (this binary runs this one test, so nothing else opens ports beside it).
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[cfg(target_os = "macos")]
 mod mach;
@@ -175,83 +175,6 @@ mod os {
 
     pub fn end(o: Os, _: &Path) {
         assert_eq!(mach::held(), o.0, "receive rights or dead names leaked");
-    }
-}
-
-#[cfg(windows)]
-mod os {
-    use live::obs::{Client, Handle, Kmt, KmtRef, Server};
-    use std::{
-        io::ErrorKind,
-        path::{Path, PathBuf},
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-
-    fn handles() -> u32 {
-        let mut n = 0;
-        // SAFETY: the pseudo handle is always valid, `n` a valid out pointer
-        assert_ne!(
-            unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) },
-            0
-        );
-        n
-    }
-
-    fn pipe(what: &str) -> PathBuf {
-        format!(r"\\.\pipe\x5desk-test-{what}-{}", std::process::id()).into()
-    }
-
-    /// The handles open before.
-    pub struct Os(u32);
-
-    pub fn start() -> (Os, PathBuf) {
-        // warm-up: what the system opens once per process
-        let p = pipe("warm");
-        let mut s = Server::bind(&p).unwrap();
-        let c = Client::connect(&p, 0, &[]).unwrap();
-        s.poll();
-        drop((c, s));
-        (Os(handles()), pipe("loopback"))
-    }
-
-    pub struct Buf(Kmt, Kmt);
-
-    pub fn bufs(_: &[u8]) -> Buf {
-        Buf(Kmt::from_raw(0x4000_0002), Kmt::from_raw(0xc000_0042))
-    }
-
-    impl Buf {
-        pub fn plane(&self) -> KmtRef<'_> {
-            self.0.as_ref()
-        }
-
-        pub fn sync(&self) -> KmtRef<'_> {
-            self.1.as_ref()
-        }
-    }
-
-    /// The number as it was sent; `d3d11`'s tests open one.
-    pub fn plane(pl: &Handle, b: &Buf, _: u32, _: &[u8]) {
-        assert_eq!(*pl, b.0);
-    }
-
-    pub fn sync(sy: Handle, b: &Buf) {
-        assert_eq!(sy, b.1);
-    }
-
-    pub fn rounds(_: &Buf) {}
-
-    /// No instance listens: the name is gone, or for as long as the clients keep their ends open taken.
-    pub fn shut(p: &Path) {
-        let e = Client::connect(p, 0, &[]).err().map(|e| e.kind());
-        assert!(
-            matches!(e, Some(ErrorKind::NotFound | ErrorKind::WouldBlock)),
-            "{e:?}"
-        );
-    }
-
-    pub fn end(o: Os, _: &Path) {
-        assert_eq!(handles(), o.0, "handle leak");
     }
 }
 

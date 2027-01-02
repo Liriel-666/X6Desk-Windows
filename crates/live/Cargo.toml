@@ -11,7 +11,7 @@ wgpu.workspace = true
 wgpu-hal.workspace = true
 ash.workspace = true
 
-# the stand-ins for DMA-BUF and PipeWire elsewhere (`stub.rs`) name the device and its textures
+# the stand-ins for DMA-BUF, OBS and PipeWire elsewhere (`stub.rs`) name the device and its textures
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 video.workspace = true
 wgpu.workspace = true
@@ -30,21 +30,9 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "objc2", "IOSurfaceRef", "IOSurfaceTypes", "libc", "objc2-core-foundation"] }
 objc2-metal = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-io-surface", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes"] }
 
-# the OBS transport (a named pipe, `obs_win.rs`) and the ring of shared D3D11 textures (`d3d11.rs`); `windows` is
-# wgpu-hal's and btleplug's already
-[target.'cfg(windows)'.dependencies]
-ash.workspace = true
-wgpu-hal = { workspace = true, features = ["vulkan"] }
-windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
-
 # tests/rtmp.rs: the listener guard's signals
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
-
-# tests/obs.rs: the process's handles, counted
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 # the tests' tools (ffmpeg, lsof, gst-launch) start with their stdio only, as the app's children do
 [dev-dependencies]
