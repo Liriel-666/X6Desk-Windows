@@ -19,7 +19,7 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// The fake card: files, their bytes, favourite flags, and every request with the time it came.
@@ -38,10 +38,14 @@ pub struct Card {
     /// files DELETE_FILES has trouble with: 1 a request of several with it fails, 2 a request of several answers
     /// but leaves it, 3 every request with it fails
     pub stuck: HashMap<String, u8>,
+    /// files SET_FAVORITES has trouble with: a request with one fails
+    pub nofav: Vec<String>,
     /// request codes answered with status 500
     pub refuse: Vec<u16>,
     /// request codes never answered
     pub mute: Vec<u16>,
+    /// request codes answered this much later (logged when they come; the link's I/O thread waits meanwhile)
+    pub slow: HashMap<u16, Duration>,
     /// the camera clock WRITE_SETTINGS set and when; until then 30 s ahead of this computer's
     pub clk: Option<(u64, Instant)>,
     /// a WRITE_SETTINGS without the clock (the sync's second, the zone alone) answered with status 500 (the clock's is
@@ -49,6 +53,11 @@ pub struct Card {
     pub zone: bool,
     /// the capture state CAPTURE_STATUS answers (no notification goes with a change)
     pub cap: i32,
+    /// when a capture START_RECORDING or START_LAPSE began did (wall time: a shared card keeps it across processes);
+    /// CAPTURE_STATUS answers its capture time from it, as the camera does (none, as when `cap` is set alone: 0)
+    pub cap_at: Option<SystemTime>,
+    /// each stopped capture's time from its start (`cap_at`) to its stop: what its clip holds
+    pub clips: Vec<Duration>,
     /// the access point's SSID and password READ_SETTINGS reports; none: `X5 SIM001.OSC`, `88888888`
     pub ap: Option<(String, String)>,
     /// the battery level READ_SETTINGS reports (%); none: 80
@@ -75,6 +84,8 @@ pub struct Capt {
     pub nameless: bool,
     /// a start answered at once, the capture state (and its 8208) this much later
     pub lag: Option<Duration>,
+    /// a start with a `lag` begins no sooner than this is lowered: a test's own moment, not a time that load can pass
+    pub held: bool,
 }
 
 /// A `/CONF` for the simulated X5: 360 modes switched and shot on an X5 (PHOTO_SINGLE, VIDEO_NORMAL) and others
@@ -147,6 +158,7 @@ impl Capt {
             n: 1,
             nameless: false,
             lag: None,
+            held: false,
         }
     }
 
@@ -243,8 +255,15 @@ pub fn card(names: &[&str]) -> Fake {
 pub fn handler(f: Fake) -> impl FnMut(u16, &[u8]) -> (u16, Vec<u8>) + Send + 'static {
     let ramp = nv12();
     move |code, b| {
+        let lag = {
+            let mut c = f.lock().unwrap();
+            c.log.push((Instant::now(), code, b.to_vec()));
+            c.slow.get(&code).copied()
+        };
+        if let Some(d) = lag {
+            thread::sleep(d)
+        }
         let mut c = f.lock().unwrap();
-        c.log.push((Instant::now(), code, b.to_vec()));
         if c.refuse.contains(&code) {
             return (500, vec![]);
         }
@@ -402,14 +421,19 @@ pub fn handler(f: Fake) -> impl FnMut(u16, &[u8]) -> (u16, Vec<u8>) + Send + 'st
                 (200, pb::WriteSettingsReply::default().encode_to_vec())
             }
             link::code::CAPTURE_STATUS => ok(&|| {
+                let at = c.cap_at.and_then(|t| t.elapsed().ok());
                 let s = pb::CaptureStatus {
                     state: c.cap,
-                    ..Default::default()
+                    elapsed: at.map_or(0, |d| d.as_secs() as u32),
                 };
                 pb::CaptureStatusReply { status: Some(s) }.encode_to_vec()
             }),
             link::code::SET_FAVORITES => {
-                for s in pb::SetFavorites::decode(b).unwrap().flags {
+                let q = pb::SetFavorites::decode(b).unwrap();
+                if q.flags.iter().any(|s| c.nofav.contains(&s.path)) {
+                    return (500, vec![]);
+                }
+                for s in q.flags {
                     c.favs.retain(|f| f.0 != s.path);
                     c.favs.push((s.path, s.on == 1));
                 }
@@ -503,7 +527,7 @@ fn capt(f: &Fake, c: &mut Card, code: u16, b: &[u8]) -> (u16, Vec<u8>) {
             } as i32;
             match k.lag {
                 None => {
-                    c.cap = to;
+                    (c.cap, c.cap_at) = (to, Some(SystemTime::now()));
                     state(c)
                 }
                 Some(d) => {
@@ -511,7 +535,12 @@ fn capt(f: &Fake, c: &mut Card, code: u16, b: &[u8]) -> (u16, Vec<u8>) {
                     thread::spawn(move || {
                         thread::sleep(d);
                         let mut c = f.lock().unwrap();
-                        c.cap = to;
+                        while c.capture.as_ref().is_some_and(|k| k.held) {
+                            drop(c);
+                            thread::sleep(Duration::from_millis(10));
+                            c = f.lock().unwrap();
+                        }
+                        (c.cap, c.cap_at) = (to, Some(SystemTime::now()));
                         state(&c)
                     });
                 }
@@ -525,7 +554,10 @@ fn capt(f: &Fake, c: &mut Card, code: u16, b: &[u8]) -> (u16, Vec<u8>) {
             );
             let named = !k.nameless;
             k.n += 1;
-            c.cap = C::Idle as i32;
+            if let Some(d) = c.cap_at.and_then(|t| t.elapsed().ok()) {
+                c.clips.push(d)
+            }
+            (c.cap, c.cap_at) = (C::Idle as i32, None);
             for u in [&v, &l] {
                 c.uris.push(u.clone());
                 c.data.insert(u.clone(), Arc::new(vec![9; 8192]));
@@ -650,3 +682,60 @@ pub const NAMES: [&str; 8] = [
     "LRV_20260117_141148_01_635.lrv",
     "LRV_20260503_190639_01_710.lrv",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pb::CaptureState as C;
+
+    /// CAPTURE_STATUS through `h`: the capture state and its time, s.
+    fn status(h: &mut impl FnMut(u16, &[u8]) -> (u16, Vec<u8>)) -> (i32, u32) {
+        let (code, b) = h(link::code::CAPTURE_STATUS, &[]);
+        assert_eq!(code, 200);
+        let s = (pb::CaptureStatusReply::decode(&b[..]).unwrap().status).unwrap();
+        (s.state, s.elapsed)
+    }
+
+    /// CAPTURE_STATUS answers the capture time as the camera does, from when START_RECORDING began it (here 7 s ago,
+    /// no sleep): at least that long while it records, 0 once stopped (its clip's time kept, `Card::clips`); 0 with the
+    /// state set alone (as tests do), and a lagged start counts from when it began.
+    #[test]
+    fn capture_time() {
+        let f = card(&[]);
+        capture(&mut f.lock().unwrap());
+        let mut h = handler(f.clone());
+        assert_eq!(status(&mut h), (C::Idle as i32, 0));
+        assert_eq!(h(link::code::START_RECORDING, &[]).0, 200);
+        assert_eq!(status(&mut h).0, C::Recording as i32);
+        let ago = SystemTime::now() - Duration::from_secs(7);
+        f.lock().unwrap().cap_at = Some(ago);
+        let (s, e) = status(&mut h);
+        assert_eq!(s, C::Recording as i32);
+        assert!((7..60).contains(&e), "{e} s");
+        assert_eq!(h(link::code::STOP_RECORDING, &[]).0, 200);
+        assert_eq!(status(&mut h), (C::Idle as i32, 0));
+        assert_eq!(f.lock().unwrap().cap_at, None);
+        let held = f.lock().unwrap().clips.clone();
+        assert!(
+            held.len() == 1 && (7..60).contains(&held[0].as_secs()),
+            "{held:?}"
+        );
+        f.lock().unwrap().cap = C::Recording as i32;
+        assert_eq!(
+            status(&mut h),
+            (C::Recording as i32, 0),
+            "the state set alone"
+        );
+        // a start the camera begins late: its time from then
+        f.lock().unwrap().cap = C::Idle as i32;
+        f.lock().unwrap().capture.as_mut().unwrap().lag = Some(Duration::from_millis(100));
+        h(link::code::START_RECORDING, &[]);
+        assert_eq!(status(&mut h), (C::Idle as i32, 0), "not begun yet");
+        let end = Instant::now() + Duration::from_secs(5);
+        while f.lock().unwrap().cap_at.is_none() {
+            assert!(Instant::now() < end, "the lagged start never began");
+            thread::sleep(Duration::from_millis(10))
+        }
+        assert_eq!(status(&mut h), (C::Recording as i32, 0));
+    }
+}

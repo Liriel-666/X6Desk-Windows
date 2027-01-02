@@ -170,6 +170,11 @@ impl Input {
         }
     }
 
+    /// The frames whose GPU copy is done (`filled`'s value: frames below it); all of them on a lost device.
+    pub fn filled(&self) -> u64 {
+        unsafe { self.dev.get_semaphore_counter_value(self.filled) }.unwrap_or(u64::MAX)
+    }
+
     /// Makes the next encoded frame an IDR, from any thread (an RTMP reconnect). The GOP restarts there; a request
     /// that meets a scheduled IDR (or frame 0) adds none.
     pub fn key(&self) {

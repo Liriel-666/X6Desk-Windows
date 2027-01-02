@@ -1,15 +1,16 @@
 //! The MCP side of a host: one [`Conn`] per client, an rmcp `ServerHandler` over the shared host. The tools are a
 //! table ([`TOOLS`]: name, tier, description, input schema, annotations); the capture tools and the camera's file
-//! writes are in [`capture`], the GPU tools and the render jobs in [`render`]. `tools/list` lists those of the enabled
-//! tiers (a connection's own `--tiers` narrowing them: the hosting process's `stdio`); `tools/call` checks the tier
-//! again (a client's list can be stale), runs the tool and logs the call. A tool's
+//! writes are in [`capture`], the GPU tools and the render jobs in [`render`], the player tools (x5desk's window's
+//! Viewer, refused by any other host) in [`player`]. `tools/list` lists those of the enabled tiers (a connection's own
+//! `--tiers` narrowing them: the hosting process's `stdio`); `tools/call` checks the tier again (a client's list can be
+//! stale), runs the tool and logs the call. A tool's
 //! failure is a tool result with `isError` (the model reads it), an unknown tool a protocol error. Results are JSON
 //! built field by field from the worker's state: the access point's password and the Wi-Fi client id are never in
 //! them, and the id goes only to a local address. Thumbnails are JPEG.
 
 use crate::{
     config::{Tier, Tiers},
-    host::{Host, Shared, State, capturing},
+    host::{Host, Kind as HostKind, Lineage, SHUTTING, Shared, State, capturing},
     job::{self, Job, Prog, Which},
     log::utc,
     paths,
@@ -25,9 +26,10 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::{common::schema_for_empty_input, tool::schema_for_input},
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        JsonObject, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
-        ServerCapabilities, ServerConfig, SubscriptionFilter, Tool, ToolAnnotations,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
+        CustomResult, ErrorCode, Implementation, JsonObject, ListToolsResult,
+        PaginatedRequestParams, ProgressNotificationParam, ServerCapabilities, ServerConfig,
+        SubscriptionFilter, Tool, ToolAnnotations,
     },
     schemars::{self, JsonSchema},
     service::{RequestContext, SubscriptionContext, SubscriptionSink},
@@ -39,12 +41,17 @@ use std::{
     net::IpAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
 mod capture;
+pub(crate) mod player;
 pub(crate) mod render;
+mod takeover;
 
 use capture::{DeleteArgs, FavArgs, ModeArgs, PhotoArgs, RecordArgs, SetArgs};
 
@@ -55,6 +62,34 @@ pub(crate) struct Conn {
     /// this client's own `--tiers` on top of the host's (the hosting process's `stdio`)
     narrow: Option<Tiers>,
     pub sinks: Arc<Mutex<Vec<SubscriptionSink>>>,
+    /// x5desk's window's own connection ([`Host::serve_window`]): its job_list and job_cancel whatever the tiers
+    privileged: bool,
+    /// a call's `_meta` named tiers this host does not know: said once
+    warned: AtomicBool,
+}
+
+/// The tools a paused host still answers ([`Host::pause`]).
+const PAUSED_OK: [&str; 5] = ["status", "job_list", "job_status", "job_wait", "job_cancel"];
+
+/// What a paused host answers the others.
+const PAUSED: &str = "x5desk's window paused agents for now (the user lets them on again in its Activity pane); \
+                      status, job_list, job_status, job_wait and job_cancel still answer";
+
+/// What the host of a window that quits once its running work ends answers the others ([`Host::quitting`]).
+const QUITTING: &str = "x5desk's window quits once its running work ends and refuses new calls until then; call \
+                        again once it closed (an agent's x5desk mcp takes over then); status, job_list, job_status, \
+                        job_wait and job_cancel still answer";
+
+/// Why agents' new work is refused now: the window quits ([`QUITTING`]) or paused them ([`PAUSED`]). A call looks
+/// when it comes, and again where its job or recording begins (a render's reservation and a download's registration
+/// under `jobs`, a recording's start under `st`), which the window's Stop agents' jobs and its Disconnect question read
+/// after they paused agents: a call past its first look then begins nothing they miss.
+fn held_off(sh: &Shared) -> Option<&'static str> {
+    match (sh.quitting.load(Relaxed), sh.paused.load(Relaxed)) {
+        (true, _) => Some(QUITTING),
+        (_, true) => Some(PAUSED),
+        _ => None,
+    }
 }
 
 impl Conn {
@@ -64,7 +99,27 @@ impl Conn {
             client: client.into(),
             narrow,
             sinks: Default::default(),
+            privileged: false,
+            warned: AtomicBool::new(false),
         }
+    }
+
+    /// x5desk's window's own connection, client `window` ([`Host::serve_window`]).
+    pub fn window(host: Arc<Host>) -> Conn {
+        Conn {
+            privileged: true,
+            ..Conn::new(host, "window", None)
+        }
+    }
+
+    /// The name it has in the log.
+    pub fn client(&self) -> &str {
+        &self.client
+    }
+
+    /// Whether it is x5desk's window's own ([`Host::serve_window`]).
+    pub fn is_window(&self) -> bool {
+        self.privileged
     }
 
     fn sh(&self) -> &Shared {
@@ -96,8 +151,12 @@ pub(crate) fn left_out(name: &str, tier: Tier, narrow: Tiers) -> String {
 /// What the server says before any tool is enabled.
 const OFF: &str = "x5desk (Insta360 X5 camera control) has no tools enabled. The user enables them once, in a \
                    terminal: `x5desk mcp enable --tiers read,local` (add `camera` to let agents connect to the \
-                   camera and capture; `delete` and `untested` only by name). Enabled tiers show up here without a \
-                   restart.";
+                   camera and capture; `delete`, `untested` and `player` only by name: `player` drives x5desk's \
+                   window's Viewer). Enabled tiers show up here without a restart.";
+
+/// What the instructions add with the player tier.
+const PLAYER: &str = " With the player tier, x5desk's window's Viewer (the window open): open_file, then seek, \
+                      set_view, view_frame (its picture), play, pause; status, in the read tier, says what it shows.";
 
 /// What the instructions add with a GPU backend.
 const RENDERS: &str = " Stills and exports of X5 recordings: catalog, then render_still or export, then job_wait; \
@@ -129,6 +188,9 @@ pub struct Def {
     ann: Option<(bool, bool)>,
     /// needs the GPU backend: listed only with one ([`crate::render::Backend`])
     pub gpu: bool,
+    /// drives x5desk's window's player: listed with its tier on every host, run only by the window's
+    /// ([`crate::host::Attach::player`]; elsewhere refused, [`player::NO_WINDOW`])
+    pub gui: bool,
 }
 
 fn input<T: JsonSchema + 'static>() -> Arc<JsonObject> {
@@ -240,10 +302,12 @@ pub const TOOLS: &[Def] = &[
         name: "status",
         tier: Tier::Read,
         desc: "Start here: the x5desk host, the enabled tiers, a camera summary, the jobs, the agent folder (where \
-               downloads go) and the read roots (what file_info may read).",
+               downloads go) and the read roots (what file_info and open_file may read); with the player tier, what \
+               x5desk's Viewer shows.",
         schema: schema_for_empty_input,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "camera_status",
@@ -253,17 +317,20 @@ pub const TOOLS: &[Def] = &[
         schema: schema_for_empty_input,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "album_list",
         tier: Tier::Read,
         desc: "Items of the album (the connected camera's files, or an opened card's), newest first: key, files, \
                kind, size, date, length, dimensions, favourite, an AEB shot's brackets (one item, the first \
-               bracket's size, date and dimensions), and the local copy in the agent folder if there is one. Needs \
-               camera_connect or card_open first.",
+               bracket's size, date and dimensions), and the local copy in the agent folder if there is one. A \
+               connected X5's size is its own listing's, which leaves out a video's Insta360 trailer (about 12 MB), \
+               so the downloaded file is that much larger. Needs camera_connect or card_open first.",
         schema: input::<ListArgs>,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "album_thumbnail",
@@ -272,6 +339,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<KeyArgs>,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "capture_status",
@@ -283,6 +351,7 @@ pub const TOOLS: &[Def] = &[
         schema: schema_for_empty_input,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "card_list",
@@ -291,6 +360,7 @@ pub const TOOLS: &[Def] = &[
         schema: schema_for_empty_input,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "card_open",
@@ -299,6 +369,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<PathArgs>,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "card_close",
@@ -307,15 +378,19 @@ pub const TOOLS: &[Def] = &[
         schema: schema_for_empty_input,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "file_info",
         tier: Tier::Read,
         desc: "Size, time and metadata (camera, serial, firmware, dimensions, length, GPS, tracks) of a local X5 \
-               file (insv, insp, lrv, mp4, jpg, dng) under the read roots (status lists them).",
+               file (insv, insp, lrv, mp4, jpg, dng) under the read roots (status lists them). An AAC track's audio \
+               is \"mono\", \"stereo\", \"surround\" or \"ambisonic\" (the camera's 360° audio setting, audio_mode 10: \
+               four channels, played and exported as the omnidirectional one on both sides).",
         schema: input::<PathArgs>,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "job_status",
@@ -326,6 +401,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<JobArgs>,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "job_list",
@@ -336,6 +412,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<JobListArgs>,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "job_wait",
@@ -345,6 +422,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<WaitArgs>,
         ann: None,
         gpu: false,
+        gui: false,
     },
     Def {
         name: "catalog",
@@ -355,6 +433,7 @@ pub const TOOLS: &[Def] = &[
         schema: schema_for_empty_input,
         ann: None,
         gpu: true,
+        gui: false,
     },
     Def {
         name: "album_download",
@@ -367,6 +446,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<DownloadArgs>,
         ann: Some((false, false)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "job_cancel",
@@ -378,6 +458,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<JobArgs>,
         ann: Some((false, true)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "render_still",
@@ -393,6 +474,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<render::StillArgs>,
         ann: Some((false, false)),
         gpu: true,
+        gui: false,
     },
     Def {
         name: "export",
@@ -410,6 +492,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<render::ExportArgs>,
         ann: Some((false, false)),
         gpu: true,
+        gui: false,
     },
     Def {
         name: "camera_connect",
@@ -421,6 +504,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<ConnectArgs>,
         ann: Some((false, true)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "camera_release",
@@ -430,6 +514,7 @@ pub const TOOLS: &[Def] = &[
         schema: schema_for_empty_input,
         ann: Some((false, true)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "capture_mode",
@@ -440,6 +525,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<ModeArgs>,
         ann: Some((false, true)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "capture_set",
@@ -450,6 +536,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<SetArgs>,
         ann: Some((false, true)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "capture_photo",
@@ -461,18 +548,21 @@ pub const TOOLS: &[Def] = &[
         schema: input::<PhotoArgs>,
         ann: Some((false, false)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "capture_record",
         tier: Tier::Camera,
         desc: "Starts or stops a recording or timelapse of the current video mode, or waits for the camera to stop \
-               capturing. start with seconds (1-600): the host stops it then, and up to 45 s the call waits and \
-               answers the clip; refused while this host renders (render_still, export). stop answers the clip's \
-               album key. A recording this host started stops when the host ends (status names the host); a crash \
-               of this host leaves an untimed one running: capture_record stop ends it.",
+               capturing. start with seconds (1-600): the host stops it once the camera has recorded that long \
+               (counted from when the camera says it records, so the clip holds at least that much), and up to 45 s \
+               the call waits and answers the clip; refused while this host renders (render_still, export). stop \
+               answers the clip's album key. A recording this host started stops when the host ends (status names \
+               the host); a crash of this host leaves an untimed one running: capture_record stop ends it.",
         schema: input::<RecordArgs>,
         ann: Some((false, false)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "capture_mark",
@@ -481,6 +571,7 @@ pub const TOOLS: &[Def] = &[
         schema: schema_for_empty_input,
         ann: Some((false, false)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "camera_favourite",
@@ -490,6 +581,7 @@ pub const TOOLS: &[Def] = &[
         schema: input::<FavArgs>,
         ann: Some((false, true)),
         gpu: false,
+        gui: false,
     },
     Def {
         name: "camera_delete",
@@ -501,6 +593,77 @@ pub const TOOLS: &[Def] = &[
         schema: input::<DeleteArgs>,
         ann: Some((true, false)),
         gpu: false,
+        gui: false,
+    },
+    Def {
+        name: "open_file",
+        tier: Tier::Player,
+        desc: "Opens an X5 recording (a path under the read roots: its .insv, or the .lrv proxy alone) in x5desk's \
+               Viewer in place of what it shows, without switching the window's tab, raising it or adding to the \
+               user's recent files. Answers once its first frame shows (paused): length, frames, rate, size, the \
+               view. Needs x5desk's window open (a headless x5desk mcp refuses it). Refused while a live output of \
+               the window streams the Viewer, and while the Viewer runs a Deep Track, auto framing or a frame grab \
+               on the file it shows.",
+        schema: input::<player::OpenArgs>,
+        ann: Some((false, true)),
+        gpu: false,
+        gui: true,
+    },
+    Def {
+        name: "seek",
+        tier: Tier::Player,
+        desc: "Shows the Viewer's frame at time_s (seconds from the recording's first frame; past its end: the last \
+               frame); playing goes on from there. view_frame waits for it to show. Refused while a live output \
+               streams the Viewer.",
+        schema: input::<player::SeekArgs>,
+        ann: Some((false, true)),
+        gpu: false,
+        gui: true,
+    },
+    Def {
+        name: "play",
+        tier: Tier::Player,
+        desc: "Plays the Viewer's recording from the frame shown (from the start once at its end), with its sound \
+               on the user's speakers. Refused while the system reports x5desk's window not on screen (minimised or \
+               hidden; on macOS also covered or on another Space: only the sound would play) and while a live \
+               output streams the Viewer.",
+        schema: schema_for_empty_input,
+        ann: Some((false, true)),
+        gpu: false,
+        gui: true,
+    },
+    Def {
+        name: "pause",
+        tier: Tier::Player,
+        desc: "Pauses the Viewer at the frame shown. Refused while a live output streams the Viewer.",
+        schema: schema_for_empty_input,
+        ann: Some((false, true)),
+        gpu: false,
+        gui: true,
+    },
+    Def {
+        name: "set_view",
+        tier: Tier::Player,
+        desc: "Turns the Viewer's view: a lens preset (tiny_planet, wide, linear, narrow) or the whole sphere \
+               (equirect), dewarp, and where it looks (yaw_deg, pitch_deg) with its field of view (fov_deg, held \
+               within the preset's range); what is not given stays. Not saved: the user's settings stay. Refused \
+               while a live output streams the Viewer.",
+        schema: input::<player::ViewArgs>,
+        ann: Some((false, true)),
+        gpu: false,
+        gui: true,
+    },
+    Def {
+        name: "view_frame",
+        tier: Tier::Player,
+        desc: "The Viewer's frame as it shows it now (its view and stabilisation; paused, the RAFT stitch), as a \
+               JPEG of at most 1568 px on its long side, saved in the agent folder or a subfolder (never over a \
+               file) and answered with the file and the image. Waits up to 30 s for the frame to settle (the first \
+               stitch compiles GPU kernels); works while the window is not on screen and while a live output streams.",
+        schema: input::<player::FrameArgs>,
+        ann: Some((false, false)),
+        gpu: false,
+        gui: true,
     },
 ];
 
@@ -631,6 +794,19 @@ fn camera(s: &State) -> Value {
     v
 }
 
+/// Whose the camera's session is, for an attached host: an agent's (its `camera_connect`, and that one's reconnects
+/// after a lost link) or the window's; none while it is not connected.
+fn session(s: &State, sh: &Shared) -> Option<&'static str> {
+    (sh.win.is_some() && s.info.conn == Link::On).then(|| {
+        let mine = (s.agent.as_ref())
+            .is_some_and(|l| s.info.id.as_ref().is_some_and(|i| i.serial == l.serial));
+        match mine {
+            true => "an agent's (camera_connect)",
+            false => "x5desk's window's",
+        }
+    })
+}
+
 /// A friendlier word for what a failed connect noted: a camera another process holds, another client's session, no
 /// camera.
 fn why(m: &str) -> String {
@@ -742,6 +918,26 @@ fn wanted(q: &dl::Queue, d: &Path) -> bool {
                 _ => false,
             }
     })
+}
+
+/// Cancels download job `h`: its own downloads stopped, but none another job still wants (two calls for one item
+/// share them) nor one a later job started again; saved. What it stopped (a running download ends once the link sees
+/// the flag).
+pub(crate) fn cancel_download(sh: &Shared, h: &str) -> Vec<PathBuf> {
+    let mut jobs = sh.jobs.lock().unwrap();
+    let Ok(Which::Dl(i)) = jobs.which(h) else {
+        return vec![];
+    };
+    let cut = jobs.cut(i);
+    let mut q = sh.q.lock().unwrap();
+    for d in &cut {
+        if let Some(i) = q.v.iter().position(|x| x.dst == *d) {
+            q.cancel(i)
+        }
+    }
+    jobs.v[i].cancelled = true;
+    sh.save(&mut jobs, &mut q);
+    cut
 }
 
 /// The queue's URI of an album file: a card's is an import (`file://`).
@@ -865,7 +1061,11 @@ fn item(it: &Item, have: Option<Vec<String>>, card: Option<&Path>) -> Value {
         "kind": kind(it.kind),
         "files": files,
         "uris": it.uris,
-        "path": path.map(|(r, u)| paths::shown(&r.join(u.trim_start_matches('/')))),
+        // the URI's segments one by one: its `/`s are not a Windows path's separators
+        "path": path.map(|(r, u)| {
+            let p = (u.split('/').filter(|s| !s.is_empty())).fold(r.to_path_buf(), |p, s| p.join(s));
+            paths::shown(&p)
+        }),
         "size_bytes": it.size,
         "date": (it.date > 0).then(|| album::date(it.date)),
         "duration_ms": it.ms,
@@ -877,7 +1077,8 @@ fn item(it: &Item, have: Option<Vec<String>>, card: Option<&Path>) -> Value {
     })
 }
 
-/// What `file_info` reads: the file system's size and time, the trailer's metadata, the MP4's tracks.
+/// What `file_info` reads: the file system's size and time, the trailer's metadata, the MP4's tracks (an AAC one's
+/// channels, sample rate and kind, `foa::kind`; null channels and kind where the decoder refuses its layout).
 fn file_info(p: &Path) -> Result<Value, String> {
     let m = std::fs::metadata(p).map_err(|e| format!("{}: {e}", paths::shown(p)))?;
     let ext = p
@@ -913,6 +1114,8 @@ fn file_info(p: &Path) -> Result<Value, String> {
                 "frames": x.frames,
                 "gps": gps,
                 "stabilised_in_camera": x.stabilised,
+                // 0: the trailer has none
+                "audio_mode": (x.audio_mode > 0).then_some(x.audio_mode),
             }),
         );
     }
@@ -922,14 +1125,20 @@ fn file_info(p: &Path) -> Result<Value, String> {
         let s = |b: [u8; 4]| String::from_utf8_lossy(&b).into_owned();
         let tracks: Vec<Value> = (f.tracks.iter())
             .map(|t| {
-                json!({
+                let mut v = json!({
                     "handler": s(t.handler),
                     "codec": s(t.fourcc),
                     "width": t.width,
                     "height": t.height,
                     "duration_s": t.secs(),
                     "samples": t.samples.len(),
-                })
+                });
+                if let media::mp4::Codec::Aac { rate, ch, .. } = t.codec {
+                    v["channels"] = json!(media::foa::channels(ch));
+                    v["sample_rate"] = rate.into();
+                    v["audio"] = json!(media::foa::kind(t));
+                }
+                v
             })
             .collect();
         o.insert(
@@ -945,6 +1154,17 @@ fn file_info(p: &Path) -> Result<Value, String> {
 }
 
 impl Conn {
+    /// `camera_status`'s answer: [`camera`], and for an attached host whose session it is.
+    fn camera_of(&self) -> Value {
+        let sh = self.sh();
+        let s = sh.st.lock().unwrap();
+        let mut v = camera(&s);
+        if sh.win.is_some() {
+            v["session"] = session(&s, sh).into()
+        }
+        v
+    }
+
     /// The album of the source, listed: waits up to 10 s for a listing under way. Fails without a camera or card.
     async fn album(&self) -> Result<(Vec<Item>, Option<PathBuf>), String> {
         let sh = self.sh();
@@ -965,8 +1185,13 @@ impl Conn {
         })
     }
 
-    fn status(&self, ctx: &RequestContext<RoleServer>) -> Result<CallToolResult, String> {
+    async fn status(&self, ctx: &RequestContext<RoleServer>) -> Result<CallToolResult, String> {
         let sh = self.sh();
+        // the window's Viewer, asked first with no lock held, for a client with the player tier only (its file)
+        let player = match self.tiers().has(Tier::Player) {
+            true => Some(self.player_status().await),
+            false => None,
+        };
         let roots: Vec<String> = sh.read_roots().iter().map(|r| paths::shown(r)).collect();
         let (run, wait, fin) = {
             let (j, q) = (sh.jobs.lock().unwrap(), sh.q.lock().unwrap());
@@ -992,14 +1217,39 @@ impl Conn {
         let tiers: Vec<&str> = t.iter().map(Tier::name).collect();
         let mut cam = summary(&s.info);
         cam["recording"] = capturing(&s).into();
-        ok(json!({
-            "host": {
-                "kind": "headless",
-                "id": sh.id,
-                "version": env!("CARGO_PKG_VERSION"),
-                "simulated_camera": sh.sim,
-                "clients": sh.conns.load(std::sync::atomic::Ordering::Relaxed),
+        let mut host = json!({
+            "kind": match sh.kind {
+                HostKind::Headless => "headless",
+                HostKind::Window => "window",
             },
+            "id": sh.id,
+            "version": env!("CARGO_PKG_VERSION"),
+            "simulated_camera": sh.sim,
+            "clients": sh.conns.load(Relaxed),
+        });
+        if let Some(w) = &sh.win {
+            host["note"] = format!(
+                "x5desk's window hosts: agents share its camera session and its camera tools; its auto-connect is \
+                 {}",
+                match w.auto.load(Relaxed) {
+                    true => "on: it also reconnects an agent's session after a lost link",
+                    false => "off: a lost link ends an agent's session",
+                }
+            )
+            .into();
+            host["window"] = json!({ "shown": w.shown.load(Relaxed) });
+            cam["session"] = session(&s, sh).into();
+        }
+        // another host holds the kept files: this one's jobs end with it
+        if let Some(m) = &sh.memory {
+            host["jobs_kept"] = false.into();
+            host["jobs_note"] = format!(
+                "{m}: jobs and downloads are this host's alone and end with it; renders need the kept files"
+            )
+            .into();
+        }
+        let mut v = json!({
+            "host": host,
             "protocol": ctx.protocol_version().map(|v| v.as_str().to_string()),
             "client": self.client,
             "tiers": tiers,
@@ -1009,7 +1259,11 @@ impl Conn {
             "read_roots": roots,
             "gpu": g,
             "next": next,
-        }))
+        });
+        if let Some(p) = player {
+            v["player"] = p
+        }
+        ok(v)
     }
 
     async fn album_list(&self, a: ListArgs) -> Result<CallToolResult, String> {
@@ -1079,6 +1333,10 @@ impl Conn {
 
     async fn card_open(&self, a: PathArgs) -> Result<CallToolResult, String> {
         let sh = self.sh();
+        // the window's album follows the source: not once the host's end began
+        if sh.ending() {
+            return Err(SHUTTING.into());
+        }
         if sh.st.lock().unwrap().deleting.is_some() {
             return Err("a delete runs on the camera: the album shows its outcome first".into());
         }
@@ -1094,28 +1352,46 @@ impl Conn {
         };
         let root =
             root.ok_or_else(|| format!("{}: not a mounted X5 card; card_list lists them", a.path))?;
+        // this host's from here, while the album shows it (x5desk's window says so); seen once the worker reports it
+        // after this (it reports each source it is sent): the album may show it still while the window's pick of
+        // another source, sent before this, has yet to come back
+        sh.st.lock().unwrap().opened = Some((root.clone(), false));
         sh.cmd(Cmd::Source(Some(root.clone())));
         let n = sh.until(10.0, |s| {
             (s.info.src.as_ref() == Some(&root)).then(|| s.album.as_ref().map(Vec::len))?
         });
         match n.await {
             Some(n) => ok(json!({ "album_source": root.display().to_string(), "items": n })),
-            None => Err(format!(
-                "{}: the card was not listed within 10 s",
-                root.display()
-            )),
+            None => {
+                // never shown: not this host's
+                let mut s = sh.st.lock().unwrap();
+                if s.opened.as_ref().is_some_and(|o| o.0 == root && !o.1) {
+                    s.opened = None
+                }
+                Err(format!(
+                    "{}: the card was not listed within 10 s",
+                    root.display()
+                ))
+            }
         }
     }
 
     async fn card_close(&self) -> Result<CallToolResult, String> {
         let sh = self.sh();
+        if sh.ending() {
+            return Err(SHUTTING.into());
+        }
         if sh.st.lock().unwrap().deleting.is_some() {
             return Err("a delete runs on the camera: the album shows its outcome first".into());
         }
-        if sh.st.lock().unwrap().info.src.is_none() {
-            return ok(
-                json!({ "album_source": "camera", "note": "the album showed the camera already" }),
-            );
+        {
+            let mut s = sh.st.lock().unwrap();
+            s.opened = None;
+            if s.info.src.is_none() {
+                return ok(
+                    json!({ "album_source": "camera", "note": "the album showed the camera already" }),
+                );
+            }
         }
         sh.cmd(Cmd::Source(None));
         match sh.until(10.0, |s| s.info.src.is_none().then_some(())).await {
@@ -1145,7 +1421,15 @@ impl Conn {
                 let (j, q) = (&jobs.v[i], sh.q.lock().unwrap());
                 job_dto(j.h.clone(), j, &j.prog(&q), cam, rec)
             }
-            Which::Render(i) => render::render_dto(&jobs.r.v[i], &jobs.r.prog(i)),
+            Which::Render(i) => {
+                let (r, p) = (&jobs.r.v[i], jobs.r.prog(i));
+                let mut v = render::render_dto(r, &p);
+                // held back while x5desk's window encodes: what it encodes
+                if let Some(w) = jobs.r.waits.get(&r.h).filter(|_| !p.finished()) {
+                    v["waiting_for"] = w.as_str().into()
+                }
+                v
+            }
         })
     }
 
@@ -1158,9 +1442,11 @@ impl Conn {
         };
         let (jobs, q) = (sh.jobs.lock().unwrap(), sh.q.lock().unwrap());
         let want = |k: JobKind| a.kind.is_none_or(|w| w == k);
-        let mut all: Vec<(std::time::SystemTime, Which)> = vec![];
+        let mut all: Vec<(std::time::SystemTime, (&str, u64), Which)> = vec![];
         if want(JobKind::Download) {
-            all.extend(jobs.v.iter().enumerate().map(|(i, j)| (j.at, Which::Dl(i))))
+            all.extend(
+                (jobs.v.iter().enumerate()).map(|(i, j)| (j.at, job::seq(&j.h), Which::Dl(i))),
+            )
         }
         for (i, r) in jobs.r.v.iter().enumerate() {
             let k = match r.kind {
@@ -1168,14 +1454,14 @@ impl Conn {
                 crate::render::Kind::Still => JobKind::Still,
             };
             if want(k) {
-                all.push((r.at, Which::Render(i)))
+                all.push((r.at, job::seq(&r.h), Which::Render(i)))
             }
         }
-        // oldest first, those of one time as made; then the other way round
-        all.sort_by_key(|x| x.0);
+        // oldest first, one host's of one time as made (by handle); then the other way round
+        all.sort_by_key(|x| (x.0, x.1));
         let n = all.len();
         let v: Vec<Value> = (all.iter().rev().take(a.limit.unwrap_or(50).clamp(1, 500)))
-            .map(|(_, w)| match *w {
+            .map(|(_, _, w)| match *w {
                 Which::Dl(i) => {
                     let j = &jobs.v[i];
                     job_dto(j.h.clone(), j, &j.prog(&q), cam, rec)
@@ -1273,6 +1559,10 @@ impl Conn {
         let h = {
             // the jobs before the queue, both held until the job is in: a cancel meanwhile sees it with its files
             let mut jobs = sh.jobs.lock().unwrap();
+            // paused (or quitting) since the call came: the window's Stop reads the jobs after its pause
+            if let Some(w) = held_off(sh) {
+                return Err(w.into());
+            }
             let mut q = sh.q.lock().unwrap();
             let mut taken = HashSet::new();
             // every item placed before any is queued: a refused one queues nothing
@@ -1311,24 +1601,10 @@ impl Conn {
     async fn job_cancel(&self, a: JobArgs) -> Result<CallToolResult, String> {
         let sh = self.sh();
         let w = sh.jobs.lock().unwrap().which(&a.job)?;
-        let Which::Dl(i) = w else {
+        let Which::Dl(_) = w else {
             return self.render_cancel(&a.job).await;
         };
-        // its own downloads stopped, but none another job still wants (two calls for one item share them) nor one a
-        // later job started again (`i` holds: a running host only adds jobs)
-        let cut: Vec<PathBuf> = {
-            let mut jobs = sh.jobs.lock().unwrap();
-            let cut = jobs.cut(i);
-            let mut q = sh.q.lock().unwrap();
-            for d in &cut {
-                if let Some(i) = q.v.iter().position(|x| x.dst == *d) {
-                    q.cancel(i)
-                }
-            }
-            jobs.v[i].cancelled = true;
-            sh.save(&mut jobs, &mut q);
-            cut
-        };
+        let cut = cancel_download(sh, &a.job);
         // a running download ends once the link sees the flag
         let end = Instant::now() + Duration::from_secs(3);
         while Instant::now() < end {
@@ -1345,6 +1621,14 @@ impl Conn {
     async fn camera_connect(&self, a: ConnectArgs) -> Result<CallToolResult, String> {
         let sh = self.sh();
         let _a = sh.act.lock().await;
+        // a call that waited for its turn while the host's end began sends nothing (the window's session lives on)
+        if sh.ending() {
+            return Err(SHUTTING.into());
+        }
+        // nor one whose turn came after the camera was lent to x5desk's window
+        if sh.leased().is_some_and(|l| l.lent) {
+            return Err(crate::host::LENT.into());
+        }
         let ip = (a.wifi_ip.as_deref().map(str::trim))
             .map(|s| {
                 s.parse::<IpAddr>()
@@ -1396,21 +1680,66 @@ impl Conn {
             }
             s.since(seq).find(|n| fail(&n.1)).map(|n| Err(n.1.clone()))
         });
-        match r.await {
+        let r = r.await;
+        // x5desk's window's own connect began just before this one, which the worker then left (it sets the clock,
+        // an agent's never does): the session is the window's
+        let theirs = (sh.st.lock().unwrap().since(seq))
+            .any(|n| n.1.starts_with("connected") && n.1.contains("camera clock set to"));
+        // the window's notes stay out of the log: the outcome of the agent's connect goes in
+        if sh.win.is_some() {
+            let l = {
+                let s = sh.st.lock().unwrap();
+                let n = s
+                    .since(seq)
+                    .find(|n| n.1.starts_with("connected") || fail(&n.1));
+                n.map(|n| n.1.clone())
+            };
+            match l {
+                Some(_) if theirs => sh
+                    .log
+                    .line("camera: connected by x5desk's window (its own session)"),
+                Some(l) => sh.log.line(&format!("camera: {l}")),
+                None => {}
+            }
+        }
+        match r {
             Some(Ok(())) => {}
             Some(Err(e)) => return Err(why(&e)),
             None => {
                 return Err("still connecting after 20 s; camera_status shows how it goes".into());
             }
         }
-        // the camera's files in the album, not a card's
-        if sh.st.lock().unwrap().info.src.is_some() {
+        // the agent's session, by the camera's serial: its reconnects after a lost link go on as it
+        if conn == Link::Off && !theirs {
+            let mut s = sh.st.lock().unwrap();
+            s.agent = (s.info.id.as_ref()).map(|i| Lineage {
+                serial: i.serial.clone(),
+                sid: s.tsid,
+            })
+        }
+        // the camera's files in the album, not a card's; the window's album stays where the user put it
+        let card = sh.st.lock().unwrap().info.src.clone();
+        if card.is_some() && sh.win.is_none() {
+            sh.st.lock().unwrap().opened = None;
             sh.cmd(Cmd::Source(None));
             sh.until(5.0, |s| s.info.src.is_none().then_some(())).await;
         }
-        let mut v = camera(&sh.st.lock().unwrap());
-        if conn == Link::On {
-            v["note"] = "connected already".into()
+        let mut v = self.camera_of();
+        match (conn, card.filter(|_| sh.win.is_some())) {
+            (_, Some(c)) => {
+                v["note"] = format!(
+                    "{}the album shows the card {} (x5desk's window shows it): card_close shows the camera's files",
+                    if conn == Link::On {
+                        "connected already; "
+                    } else {
+                        ""
+                    },
+                    c.display()
+                )
+                .into()
+            }
+            (Link::On, None) => v["note"] = "connected already".into(),
+            _ => {}
         }
         ok(v)
     }
@@ -1427,7 +1756,33 @@ impl Conn {
                     .into(),
             );
         }
-        if sh.st.lock().unwrap().info.conn != Link::Off {
+        let (conn, acting) = {
+            let s = sh.st.lock().unwrap();
+            (s.info.conn, s.info.acting)
+        };
+        if conn != Link::Off {
+            // the window's session while the window uses it: its downloads from the camera queued or running, what
+            // the camera worker says runs of its own (its connect until its clock sync is answered, its delete, its
+            // Sync time), its preview, a live output on the Preview, its Capture screen
+            if let Some(w) = &sh.win {
+                let dl = w.queue.read(|q| {
+                    (q.v.iter()).any(|d| {
+                        matches!(d.st, dl::St::Queued | dl::St::Running)
+                            && dl::local(&d.uri).is_none()
+                    })
+                });
+                if dl || acting || (w.uses)() {
+                    let mut v = self.camera_of();
+                    // the connecting note only for the window's own connect (an agent's session's reconnect or an
+                    // agent's late opening is kept for the window's other uses)
+                    v["note"] = match conn == Link::Connecting && acting {
+                        true => "x5desk's window is connecting the camera; its connect goes on",
+                        false => "x5desk's window still uses the camera; it stays connected",
+                    }
+                    .into();
+                    return ok(v);
+                }
+            }
             sh.cmd(Cmd::Disconnect);
             if sh
                 .until(10.0, |s| (s.info.conn == Link::Off).then_some(()))
@@ -1436,9 +1791,11 @@ impl Conn {
             {
                 return Err("the camera did not disconnect within 10 s".into());
             }
+            if sh.win.is_some() {
+                sh.log.line("camera: disconnected")
+            }
         }
-        let v = camera(&sh.st.lock().unwrap());
-        ok(v)
+        ok(self.camera_of())
     }
 
     async fn run(
@@ -1448,8 +1805,8 @@ impl Conn {
         ctx: &RequestContext<RoleServer>,
     ) -> Result<CallToolResult, String> {
         match name {
-            "status" => self.status(ctx),
-            "camera_status" => ok(camera(&self.sh().st.lock().unwrap())),
+            "status" => self.status(ctx).await,
+            "camera_status" => ok(self.camera_of()),
             "album_list" => self.album_list(args(a)?).await,
             "album_thumbnail" => self.album_thumbnail(args(a)?).await,
             "card_list" => self.card_list(),
@@ -1474,6 +1831,12 @@ impl Conn {
             "catalog" => self.catalog(),
             "render_still" => self.render_still(a, ctx).await,
             "export" => self.export(a).await,
+            "open_file" => self.open_file(args(a)?, ctx).await,
+            "seek" => self.seek(args(a)?).await,
+            "play" => self.play().await,
+            "pause" => self.pause().await,
+            "set_view" => self.set_view(args(a)?).await,
+            "view_frame" => self.view_frame(args(a)?, ctx).await,
             _ => Err(format!("{name}: not implemented")),
         }
     }
@@ -1493,12 +1856,13 @@ impl ServerHandler for Conn {
                  connect the camera (camera_connect) or open a card (card_open), list the album (album_list), and \
                  download into the agent folder (album_download, then job_wait). With the camera tier: \
                  capture_status, then capture_mode, capture_set, capture_photo, capture_record. The camera's clock \
-                 is never set.{}",
+                 is never set.{}{}",
                 if self.sh().render.is_some() {
                     RENDERS
                 } else {
                     ""
-                }
+                },
+                if t.has(Tier::Player) { PLAYER } else { "" }
             ),
         };
         ServerConfig::new(
@@ -1538,18 +1902,39 @@ impl ServerHandler for Conn {
         let a = req.arguments.unwrap_or_default();
         let sum = serde_json::to_string(&a).unwrap_or_default();
         let t0 = Instant::now();
-        // a proxying front's --tiers (it refuses the tools those leave out itself; the rest it sends along)
-        let call = (ctx.meta.get(crate::front::NARROW))
-            .and_then(Value::as_str)
-            .map_or(Ok(Tiers::EVERY), Tiers::parse)
-            .unwrap_or(Tiers::NONE);
+        // a proxying front's --tiers (it refuses the tools those leave out itself; the rest it sends along); a tier a
+        // later front knows and this host does not is skipped (said once), the others narrow the call
+        let (call, skip) = match ctx.meta.get(crate::front::NARROW).and_then(Value::as_str) {
+            Some(v) => Tiers::lax(v),
+            None => (Tiers::EVERY, vec![]),
+        };
+        if !skip.is_empty() && !self.warned.swap(true, Relaxed) {
+            self.sh().log.line(&format!(
+                "{}: unknown tiers {skip:?} in a call's {} skipped (a later x5desk's front?)",
+                self.client,
+                crate::front::NARROW
+            ))
+        }
+        // the window's own job tools whatever the tiers
+        let free = self.privileged && matches!(name.as_str(), "job_list" | "job_cancel");
+        // paused, or the window quits: why
+        let off = held_off(self.sh()).filter(|_| !PAUSED_OK.contains(&name.as_str()));
+        // x5desk's window takes over (or, attached, closes): before anything else
+        let gone = self.sh().yielding.load(Relaxed);
         let r = CALL.scope(call, async {
             let _c = self.sh().call();
             let t = self.tiers();
             let narrow = self.narrow.map_or(call, |n| n.and(call));
             match (t.has(d.tier), Some(narrow).filter(|n| !n.has(d.tier))) {
+                _ if gone => Err(format!("{name}: {}", self.sh().gone())),
+                _ if off.is_some() => Err(format!("{name}: {}", off.unwrap_or_default())),
                 _ if d.gpu && !gpu => Err(format!("{name}: {NO_GPU}")),
-                (true, _) => self.run(&name, a, &ctx).await,
+                _ if d.gui && self.sh().player().is_none() => Err(format!("{name}: {}", self.no_player())),
+                _ if free => self.run(&name, a, &ctx).await,
+                (true, _) => match self.held(d, &a) {
+                    Some(e) => Err(e),
+                    None => self.run(&name, a, &ctx).await,
+                },
                 (false, Some(n)) => Err(left_out(&name, d.tier, n)),
                 (false, _) => Err(format!(
                     "{name} is in the {0} tier, which is not enabled (enabled: {t}). The user enables it with \
@@ -1560,18 +1945,44 @@ impl ServerHandler for Conn {
         });
         let r = r.await;
         let ms = t0.elapsed().as_secs_f64() * 1e3;
-        self.sh().log.call(
-            &self.client,
-            &name,
-            &sum,
-            r.as_ref().err().map(String::as_str),
-            ms,
-        );
+        // the window's Activity asks for the jobs once a second: those are not logged one by one
+        if !(self.privileged && name == "job_list" && r.is_ok()) {
+            self.sh().log.call(
+                &self.client,
+                &name,
+                &sum,
+                r.as_ref().err().map(String::as_str),
+                ms,
+            );
+        }
         Ok(match r {
             Ok(r) => r,
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e)]),
         }
         .into())
+    }
+
+    /// `x5desk/yield` ([`crate::endpoint::YIELD`]): x5desk's window asks to take the endpoint over (`takeover`);
+    /// `x5desk/look` ([`crate::endpoint::LOOK`]): what hosts, nothing yielded; any other method is not found, as rmcp's
+    /// default answers.
+    async fn on_custom_request(
+        &self,
+        req: CustomRequest,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        if req.method == crate::endpoint::LOOK {
+            return Ok(CustomResult::new(self.look()));
+        }
+        if req.method != crate::endpoint::YIELD {
+            return Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                req.method,
+                None,
+            ));
+        }
+        let a = (req.params_as::<takeover::YieldArgs>())
+            .map_err(|e| ErrorData::invalid_params(format!("{}: {e}", req.method), None))?;
+        Ok(CustomResult::new(self.give(a.unwrap_or_default()).await))
     }
 
     fn accepted_subscription_filter(&self, _: &SubscriptionFilter) -> Option<SubscriptionFilter> {
@@ -1591,6 +2002,16 @@ impl ServerHandler for Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `status`'s `usb` names an X6 in app mode for what it is: told "another USB mode", an agent would have the user
+    /// switch the camera to the mode it is in.
+    #[test]
+    fn usb_x6() {
+        assert_eq!(
+            plug(Some(Plug::X6)),
+            "an Insta360 X6 in app mode, which x5desk doesn't connect to yet (`x5desk --x6-status` reads its status)"
+        );
+    }
 
     /// A call's wait: its default, clamped to 0..=50 s whatever is asked (a 240 s job_wait timed out in Claude Code).
     #[test]

@@ -10,6 +10,7 @@
 //! them, sizes in decimal units.
 
 use crate::{
+    activity::head::HostAct,
     album,
     camera::Cam,
     editor::doc,
@@ -26,8 +27,6 @@ use eframe::egui::{
 };
 use mcp::config::{self, Tier, Tiers};
 use std::{
-    fs::File,
-    io::Read,
     path::{Path, PathBuf},
     sync::{
         Condvar, Mutex, OnceLock,
@@ -459,8 +458,8 @@ pub fn picked(f: Option<&Path>) -> Option<String> {
         .map(Into::into)
 }
 
-/// The choices of the alert at a start after a lost GPU ([`Settings::alert`]): keep using the GPU running now for now,
-/// always use it, try the lost one again.
+/// The choices of the alerts at a start ([`Settings::alert`]): keep using the GPU running now for now (the GPU check's
+/// OK too), always use it, try the lost one again (a lost GPU's alone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Keep,
@@ -469,7 +468,7 @@ pub enum Choice {
 }
 
 impl Choice {
-    /// The test hook's `lost=keep|always|again`.
+    /// The test hooks' `lost=keep|always|again`, `check=keep|always`.
     pub fn parse(v: &str) -> Option<Choice> {
         let c = [Choice::Keep, Choice::Always, Choice::Again];
         ["keep", "always", "again"]
@@ -502,6 +501,21 @@ impl Gone {
             auto: None,
         }
     }
+
+    /// Its alert shows: the start avoided the lost GPU and nothing was chosen yet (`lost` stays for Graphics after the
+    /// choice, which only sets `chose`).
+    pub fn alerting(&self) -> bool {
+        self.chose.is_none() && matches!(self.ask, gpu::Ask::Other { .. })
+    }
+}
+
+/// What the window's start check failed on ([`gpu::CHECK`]) as this start found it: Graphics says it, the alert
+/// once; its choice (None: not made), the test hook's choice to make.
+#[derive(Debug)]
+pub struct Check {
+    pub f: gpu::Failed,
+    pub chose: Option<Choice>,
+    pub auto: Option<Choice>,
 }
 
 /// The alert's choice `c` with x5desk on the adapter named `run`: Always makes it the GPU to use (`p` saved); Always
@@ -530,8 +544,20 @@ fn when(at: u64) -> String {
 /// A random (version 4) UUID.
 fn uuid() -> String {
     let mut b = [0u8; 16];
-    if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
+    #[cfg(unix)]
+    if let Err(e) = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))
+    {
         eprintln!("x5desk: /dev/urandom: {e}");
+    }
+    // no /dev/urandom: std's hasher keys are random per process and differ per `RandomState`
+    #[cfg(not(unix))]
+    for c in b.chunks_mut(8) {
+        use std::hash::{BuildHasher, Hasher};
+        let h = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        c.copy_from_slice(&h.to_le_bytes()[..c.len()]);
     }
     (b[6], b[8]) = (b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80);
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -725,7 +751,7 @@ pub const SECS: [&str; 8] = [
 ];
 
 /// The tiers as AI agents lists them: what each lets an agent do.
-const TIERS: [(Tier, &str, &str); 5] = [
+const TIERS: [(Tier, &str, &str); 6] = [
     (
         Tier::Read,
         "Read",
@@ -747,44 +773,131 @@ const TIERS: [(Tier, &str, &str); 5] = [
         "Untested",
         "Modes, settings and shutters x5desk has not run on an X5, and favorites",
     ),
+    (
+        Tier::Player,
+        "Player",
+        "Agents may open files in the Viewer, play, seek, turn the view and see its picture",
+    ),
 ];
+
+/// What AI agents says while the player tier is on: an older x5desk mcp (an agent's own install) does not know it.
+const OLDER: &str = "An x5desk mcp older than this x5desk does not know Player: it leaves it off, and one from \
+                     before agents could work through this window enables no tier at all while Player is on.";
+
+/// AI agents' line on this window's hosting: what it says, its tooltip (the reason in full), whether it says that the
+/// window hosts no agents because something is wrong (the danger colour).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hosts {
+    pub text: String,
+    pub tip: Option<String>,
+    pub bad: bool,
+}
+
+impl Hosts {
+    /// This window hosts no agents because of `why` (its endpoint, its host's start).
+    pub fn none(why: &str) -> Hosts {
+        Hosts {
+            text: tr!("This window hosts no agents: {why}", why),
+            tip: None,
+            bad: true,
+        }
+    }
+}
+
+/// AI agents' line for this window's hosting in state `st` (`mcp::window::Hosting::state`): who hosts agents, or why
+/// this window does not.
+#[cfg(unix)]
+pub fn hosts(st: &mcp::window::HostSt) -> Hosts {
+    use mcp::{endpoint, window};
+    let line = |text: String| Hosts {
+        text,
+        tip: None,
+        bad: false,
+    };
+    match st {
+        window::HostSt::Starting => line(t("This window is taking the agents over").into()),
+        window::HostSt::Waiting { .. } => line(
+            t("An agent's x5desk mcp finishes its jobs first; this window hosts agents then").into(),
+        ),
+        window::HostSt::Hosting { clients } => line(trn!(
+            *clients,
+            "Agents work through this window: {n} agent connected",
+            "Agents work through this window: {n} agents connected",
+            n = *clients
+        )),
+        window::HostSt::Client { why } if why == endpoint::WINDOW || why == endpoint::ANOTHER => line(
+            t("Another x5desk window hosts agents; this one takes over once it closes").into(),
+        ),
+        window::HostSt::Client { why } if why == window::OLD => line(
+            t("An older x5desk mcp hosts agents and cannot hand them to this window; restart the agent's session")
+                .into(),
+        ),
+        window::HostSt::Client { why } if why.starts_with(window::SPLIT) => Hosts {
+            text: t(
+                "Another process holds the camera (an x5desk mcp on another endpoint, or another app): this window \
+                 hosts agents once its own camera is connected",
+            )
+            .into(),
+            tip: Some(why.clone()),
+            bad: true,
+        },
+        window::HostSt::Client { why } => line(tr!(
+            "An agent's x5desk mcp hosts: {why}; this window asks again every {s} s",
+            why,
+            s = window::AGAIN.as_secs()
+        )),
+        window::HostSt::Failed(why) => Hosts::none(why),
+        window::HostSt::Ending => line(t("This window hands the agents back").into()),
+    }
+}
 
 /// The design's dropdown chevron.
 const CHEVRON: &str = "M6 9l6 6 6-6";
 /// The design's warning sign.
 const WARN: &str = "M12 3.5l9.5 16.5h-19z M12 10v4.5 M12 17.2v.3";
 
-/// What agents may do: the tiers file of `mcp::config` (`<config>/x5desk/mcp`), read with its [`config::Watch`]
-/// (again when the file changes: `x5desk mcp enable` in a terminal) and written with `enable_at`, as `x5desk mcp
-/// enable` and `disable` write it; without a file (a test hook's run without `agents=`) only on the page.
+/// What agents may do: the tiers file of `mcp::config` (`<config>/x5desk/mcp`), read as a host reads it
+/// ([`config::Watch::host`]: a tier name this x5desk does not know, a later x5desk's, is skipped and said, the others
+/// count; again when the file changes: `x5desk mcp enable` in a terminal) and written as `x5desk mcp enable` writes it
+/// (the `tiers` line whole, the file's other lines kept), the names it does not know kept in the line; without a file
+/// (a test hook's run without `agents=`) only on the page.
 struct Mcp {
     file: Option<PathBuf>,
     watch: Option<config::Watch>,
     on: Tiers,
+    /// the tier names the file holds that this x5desk does not know
+    unknown: Vec<String>,
     /// why the last write failed
     err: Option<String>,
 }
 
 impl Mcp {
     fn new(file: Option<PathBuf>) -> Mcp {
-        let watch = (file.clone()).map(|f| config::Watch::new(config::Source::File(f), None));
+        let watch = (file.clone()).map(|f| config::Watch::host(config::Source::File(f), None));
         let on = watch.as_ref().map_or(Tiers::NONE, |w| w.tiers());
+        let unknown = watch.as_ref().map_or(vec![], |w| w.unknown().to_vec());
         Mcp {
             file,
             watch,
             on,
+            unknown,
             err: None,
         }
     }
 
     /// The file read again if it changed.
     fn poll(&mut self) {
-        if let Some(t) = self.watch.as_mut().and_then(|w| w.poll()) {
+        let Some(w) = self.watch.as_mut() else { return };
+        if let Some(t) = w.poll() {
             self.on = t
+        }
+        if w.unknown() != self.unknown {
+            self.unknown = w.unknown().to_vec()
         }
     }
 
-    /// `t` switched: the set written whole (the file's other lines kept), as `enable` writes it.
+    /// `t` switched: the `tiers` line written whole (the file's other lines kept), as `enable` writes it, with the
+    /// names this x5desk does not know kept at its end; then read back as a host reads it.
     fn flip(&mut self, t: Tier) {
         let n = (Tier::ALL.into_iter())
             .filter(|x| self.on.has(*x) != (*x == t))
@@ -793,8 +906,13 @@ impl Mcp {
             self.on = n;
             return;
         };
-        match config::enable_at(f, n) {
-            Ok(n) => (self.on, self.err) = (n, None),
+        let line: Vec<String> = (n.iter().map(|x| x.name().to_string()))
+            .chain(self.unknown.iter().cloned())
+            .collect();
+        let r = config::set(f, "tiers", &line.join(","))
+            .and_then(|_| std::fs::read_to_string(f).map(|s| config::parse_lax(&s)));
+        match r {
+            Ok((n, u)) => (self.on, self.unknown, self.err) = (n, u, None),
             Err(e) => self.err = Some(format!("{}: {e}", f.display())),
         }
     }
@@ -807,7 +925,7 @@ pub struct Settings {
     /// the adapter running, and why the ones tried before it failed (`video::Gpu::first`, the test hook's `passed=`)
     run: wgpu::AdapterInfo,
     passed: Option<String>,
-    /// the GPU picked did not open at this start: x5desk runs on Automatic's
+    /// the GPU picked did not come up at this start: x5desk runs on Automatic's
     fell: bool,
     /// every adapter (`video::list`), listed on the device's instance when the page first shows
     cards: Option<Vec<(wgpu::AdapterInfo, [String; 2], bool)>>,
@@ -837,6 +955,13 @@ pub struct Settings {
     go: Option<usize>,
     /// the GPU lost last time (Graphics says it; the alert asks)
     pub lost: Option<Gone>,
+    /// what the start check failed on (Graphics says it; the alert tells it, once the lost GPU's is answered)
+    pub check: Option<Check>,
+    /// who hosts agents, or why this window does not (AI agents says it; the window sets it while the page shows),
+    /// the button beside it (Take over now, Retry), and that button pressed
+    pub hosts: Option<Hosts>,
+    pub hosts_act: Option<HostAct>,
+    pub hosts_hit: Option<HostAct>,
 }
 
 type Usage = (usize, u64);
@@ -851,6 +976,36 @@ pub fn driver(i: &wgpu::AdapterInfo) -> String {
     match v.is_empty() {
         true => format!("{:?}", i.backend),
         false => v.join(" "),
+    }
+}
+
+/// The header's line: where the settings are saved (`cfg`; none: not saved, as in a test hook's run) and the
+/// thumbnails and what the library search saw (`cache`; none: no cache).
+fn saved(cfg: Option<&Path>, cache: Option<&Path>) -> String {
+    let c = match cfg {
+        Some(d) => tr!(
+            "Saved as you change them, in {config}",
+            config = sheet::tilde(d)
+        ),
+        None => t("Not saved: they last until the app quits").into(),
+    };
+    let k = match cache {
+        Some(d) => tr!(
+            "thumbnails and what the library search saw: {cache}",
+            cache = sheet::tilde(d)
+        ),
+        None => t("no thumbnail cache").into(),
+    };
+    format!("{c} · {k}")
+}
+
+/// Graphics' Type row: the adapter's kind, backend and PCI vendor and device, those left out where both are 0 (Metal
+/// reports none).
+fn ty(i: &wgpu::AdapterInfo) -> String {
+    let k = format!("{} · {:?}", t(kind(i.device_type)), i.backend);
+    match (i.vendor, i.device) {
+        (0, 0) => k,
+        (v, d) => format!("{k} · {v:04x}:{d:04x}"),
     }
 }
 
@@ -1152,6 +1307,226 @@ fn warn(ui: &mut Ui, title: &str, body: &str, more: &str) {
         });
 }
 
+/// What x5desk does when no GPU passed the start check (`run`: the one it runs on; `flag`: `--gpu`'s value when it
+/// chose that one), as Graphics and the alert say it.
+fn anyway(run: &str, flag: &Option<String>) -> String {
+    match flag {
+        Some(f) => tr!(
+            "This start took --gpu {f}: x5desk runs on the {run} although it failed the check, and video may not \
+             decode or show right.",
+            f,
+            run
+        ),
+        None => tr!(
+            "No GPU passed it at this start: x5desk runs on the {run} anyway, and video may not decode or show right. \
+             It checks again at the next start.",
+            run
+        ),
+    }
+}
+
+/// Whether [`alerts`] has one to show: the lost GPU's, else the start check's, not once x5desk starts again for the
+/// lost one.
+fn alerting(lost: Option<&Gone>, check: Option<&Check>) -> bool {
+    let again = lost.is_some_and(|g| g.chose == Some(Choice::Again));
+    lost.is_some_and(Gone::alerting) || (!again && check.is_some_and(|k| k.chose.is_none()))
+}
+
+/// The alerts at a start ([`Settings::alert`]) with x5desk on the GPU named `run`, one at a time, each until answered:
+/// the lost GPU's first ([`gpu::Ask::Other`]: what happened, the GPU and when; [`chosen`]), as its Try the lost one
+/// again starts x5desk again, whose start checks the GPUs again; then the start check's ([`Check`]: the GPU it passed
+/// over and why, the one picked in Settings when `fell`, keep using this one or always use it (`p` saved); none
+/// passing, why and OK). True: start again (Try the lost one again).
+fn alerts(
+    ctx: &egui::Context,
+    p: &mut Prefs,
+    run: &str,
+    fell: bool,
+    lost: &mut Option<Gone>,
+    check: &mut Option<Check>,
+) -> bool {
+    if let Some(g) = lost.as_mut().filter(|g| g.chose.is_none())
+        && let gpu::Ask::Other { here } = g.ask
+    {
+        let l = &g.l;
+        let s = match here {
+            true => tr!(
+                "It stopped answering while x5desk ran on it (a driver reset, a timeout, or the GPU went away), \
+                 and x5desk had to close. x5desk runs on the {run} now.",
+                run
+            ),
+            false => tr!(
+                "It stopped answering while x5desk ran on it, and it is not here now (unplugged, or its driver \
+                 did not load). x5desk runs on the {run} now.",
+                run
+            ),
+        };
+        let again = match here {
+            true => tr!("Restarts x5desk on the {name}.", name = l.name),
+            false => t("It is not here now.").into(),
+        };
+        let h = tr!("The {name} was lost", name = l.name);
+        let w = tr!(
+            "{when} · driver {driver}",
+            when = when(l.at),
+            driver = l.driver
+        );
+        let cs = [
+            (
+                Choice::Keep,
+                "Keep using this one for now",
+                t("Asks again at the next start.").into(),
+                true,
+            ),
+            (
+                Choice::Always,
+                "Always use this one",
+                t("Picks it under GPU to use in Settings.").into(),
+                true,
+            ),
+            (Choice::Again, "Try the lost one again", again, here),
+        ];
+        let a = ask(ctx, "gpu lost", [&h, &w, &s], &cs, g.err.as_deref());
+        let Some(c) = a.or(g.auto.take()) else {
+            return false;
+        };
+        return match chosen(c, p, &g.f, run) {
+            Ok(()) => {
+                g.chose = Some(c);
+                c == Choice::Again
+            }
+            Err(e) => {
+                eprintln!("x5desk: the lost GPU's marker: {e}");
+                g.err = Some(e);
+                false
+            }
+        };
+    }
+    // x5desk starts again, and checks again then
+    if (lost.as_ref()).is_some_and(|g| g.chose == Some(Choice::Again)) {
+        return false;
+    }
+    let Some(k) = check.as_mut().filter(|k| k.chose.is_none()) else {
+        return false;
+    };
+    let (h, w, s, cs) = match &k.f {
+        gpu::Failed::Over(n, w) => {
+            let s = match fell {
+                true => tr!(
+                    "x5desk checks its GPU at every start, and the one picked under GPU to use in Settings did \
+                     not pass. x5desk runs on the {run} now.",
+                    run
+                ),
+                false => tr!(
+                    "x5desk checks its GPU at every start, and the one it would have started on did not pass. x5desk \
+                     runs on the {run} now.",
+                    run
+                ),
+            };
+            let again = tr!("Checks the {name} again at the next start.", name = n);
+            let cs = vec![
+                (Choice::Keep, "Keep using this one for now", again, true),
+                (
+                    Choice::Always,
+                    "Always use this one",
+                    t("Picks it under GPU to use in Settings.").into(),
+                    true,
+                ),
+            ];
+            (
+                tr!("The {name} failed the GPU check", name = n),
+                w.clone(),
+                s,
+                cs,
+            )
+        }
+        gpu::Failed::Anyway(w, flag) => {
+            let w = w.split("; ").next().unwrap_or(w);
+            let cs = vec![(Choice::Keep, "OK", String::new(), true)];
+            (
+                t("The GPU check failed").into(),
+                w.into(),
+                anyway(run, flag),
+                cs,
+            )
+        }
+    };
+    let a = ask(ctx, "gpu check", [&h, &w, &s], &cs, None);
+    let Some(c) = a.or(k.auto.take()) else {
+        return false;
+    };
+    // a choice not offered (the hook's always when none passed, with OK alone) is OK's: nothing changes
+    let c = cs.iter().find(|x| x.0 == c).map_or(Choice::Keep, |x| x.0);
+    if c == Choice::Always {
+        p.gpu = Some(run.into());
+        p.save()
+    }
+    eprintln!("x5desk: the GPU check's alert: {c:?}, on the {run}");
+    k.chose = Some(c);
+    false
+}
+
+/// An alert at a start ([`Settings::alert`]) over the window: the warning sign, `head` over `sub` (quieter), `body`, a
+/// row per choice (its button, the line beside it, whether it can be pressed; Keep's the main one), `err` under them.
+/// The choice clicked; Keep on Escape or a click beside it.
+fn ask(
+    ctx: &egui::Context,
+    id: &str,
+    [head, sub, body]: [&str; 3],
+    cs: &[(Choice, &str, String, bool)],
+    err: Option<&str>,
+) -> Option<Choice> {
+    let w = (ctx.content_rect().width() - 48.0).clamp(280.0, 480.0);
+    let frame = egui::Frame::new()
+        .fill(SURFACE)
+        .stroke((1.0, LINE))
+        .corner_radius(14)
+        .inner_margin(Margin::same(22))
+        .shadow(egui::Shadow {
+            offset: [0, 24],
+            blur: 64,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(128),
+        });
+    let mut c = None;
+    let m = egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(egui::Color32::from_rgba_unmultiplied(8, 9, 10, 199))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (r, _) = ui.allocate_exact_size(vec2(20.0, 22.0), Sense::hover());
+                let r = Rect::from_min_size(r.min + vec2(0.0, 1.0), vec2(20.0, 20.0));
+                icon(ui.painter(), r, WARN, 1.75, AMBER);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(Label::new(RichText::new(head).font(semibold(16.0)).color(TEXT)).wrap());
+                    ui.add(Label::new(RichText::new(sub).size(12.0).color(QUIET)).wrap());
+                });
+            });
+            ui.add_space(4.0);
+            ui.add(Label::new(RichText::new(body).size(13.0).color(TEXT)).wrap());
+            ui.add_space(8.0);
+            for (k, b, sub, on) in cs {
+                ui.horizontal(|ui| {
+                    if btn(ui, None, b, *k == Choice::Keep, false, Some(214.0), *on).clicked() {
+                        c = Some(*k)
+                    }
+                    ui.add(Label::new(RichText::new(sub).size(12.0).color(SECOND)).wrap());
+                });
+            }
+            if let Some(e) = err {
+                ui.add(Label::new(RichText::new(e).size(12.0).color(DANGER)).wrap());
+            }
+        });
+    if m.should_close() && c.is_none() {
+        c = Some(Choice::Keep)
+    }
+    c
+}
+
 impl Settings {
     /// `at`: the MCP host's config dir (its tiers file `<dir>/mcp`) and the agent folder, as Activity reads them;
     /// `go` and `passed`: the test hook's `settings=` (an index of [`SECS`]) and `passed=` (an adapter's name: shown
@@ -1190,10 +1565,7 @@ impl Settings {
             vec![
                 ("Video decode", "VideoToolbox: H.264, H.265".into()),
                 ("Video encode", "VideoToolbox: H.264, H.265".into()),
-                (
-                    "DMA-BUF export",
-                    "no (OBS, PipeWire camera: Linux only)".into(),
-                ),
+                ("DMA-BUF export", "no (PipeWire camera: Linux only)".into()),
             ],
         ]
         .concat();
@@ -1227,6 +1599,14 @@ impl Settings {
             copied: None,
             go,
             lost: None,
+            check: gpu::CHECK.get().map(|f| Check {
+                f: f.clone(),
+                chose: None,
+                auto: None,
+            }),
+            hosts: None,
+            hosts_act: None,
+            hosts_hit: None,
         }
     }
 
@@ -1291,12 +1671,14 @@ impl Settings {
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(20, 14)))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(t("Settings")).font(semibold(20.0)).color(TEXT));
-                let d = |d: Option<&Path>| d.map_or(t("none").to_string(), sheet::tilde);
-                let s = tr!(
-                    "Saved as you change them, in {config} · thumbnails and what the library search saw: {cache}",
-                    config = d(self.p.file.as_deref().and_then(Path::parent)),
-                    cache = d(self.cache.dir().and_then(Path::parent))
+                ui.label(
+                    RichText::new(t("Settings"))
+                        .font(semibold(20.0))
+                        .color(TEXT),
+                );
+                let s = saved(
+                    self.p.file.as_deref().and_then(Path::parent),
+                    self.cache.dir().and_then(Path::parent),
                 );
                 ui.add(Label::new(RichText::new(s).size(12.0).color(QUIET)).wrap());
             });
@@ -1504,6 +1886,13 @@ impl Settings {
                 };
                 warn(ui, "Passed over", w, t(s));
             }
+            if let Some(Check {
+                f: gpu::Failed::Anyway(w, flag),
+                ..
+            }) = &self.check
+            {
+                warn(ui, "GPU check failed", w, &anyway(&self.run.name, flag));
+            }
             if let Some(g) = &self.lost {
                 let run = &self.run.name;
                 let s = match (g.ask, g.chose) {
@@ -1536,16 +1925,9 @@ impl Settings {
                 );
             }
             let i = &self.run;
-            let ty = format!(
-                "{} · {:?} · {:04x}:{:04x}",
-                t(kind(i.device_type)),
-                i.backend,
-                i.vendor,
-                i.device
-            );
             let mut rows = vec![
                 (t("Adapter"), i.name.clone(), false),
-                (t("Type"), ty, false),
+                (t("Type"), ty(i), false),
             ];
             rows.extend((self.gpu.iter()).map(|(k, v)| (t(k), t(v).to_string(), false)));
             #[cfg(target_os = "linux")]
@@ -1586,7 +1968,7 @@ impl Settings {
                             video::windows::encode::set_preference(&self.p.encoder);
                             self.p.save();
                         }
-                        note(ui, "Selects the encoder used for video export. Software uses the Windows CPU encoder (8-bit only); changing this does not change the GPU used for rendering.");
+                        note(ui, "Selects the encoder used for video export. Software encodes on the CPU (H.265 with x265, 8 and 10 bit; slow at high resolutions); changing this does not change the GPU used for rendering.");
                     }
                 })
                 .response
@@ -1617,9 +1999,9 @@ impl Settings {
             let tag = match (x == run, no) {
                 (true, _) => t("running now"),
                 (_, true) if self.fell && self.gpu0.as_ref() == Some(&x.name) => {
-                    t("did not open at this start: on Automatic")
+                    t("passed over at this start: on Automatic")
                 }
-                (_, true) => t("did not open at this start"),
+                (_, true) => t("passed over at this start"),
                 _ if self.lost.as_ref().is_some_and(|g| g.l.is(x)) => t("lost last time"),
                 _ => "",
             };
@@ -1658,119 +2040,65 @@ impl Settings {
             ),
         };
         ui.add(Label::new(RichText::new(s).size(12.0).color(TEXT)).wrap());
+        // --gpu's example: a part of a name this system's GPUs have
         note(
             ui,
-            "--gpu on the command line overrides this: x5desk --gpu radeon, or a GPU's number from x5desk --gpu \
-             list. x5desk mcp takes --gpu too.",
+            match cfg!(target_os = "macos") {
+                true => {
+                    "--gpu on the command line overrides this: x5desk --gpu apple, or a GPU's number from x5desk \
+                     --gpu list. x5desk mcp takes --gpu too."
+                }
+                false => {
+                    "--gpu on the command line overrides this: x5desk --gpu radeon, or a GPU's number from x5desk \
+                     --gpu list. x5desk mcp takes --gpu too."
+                }
+            },
         );
     }
 
-    /// The alert at a start after a lost GPU ([`gpu::Ask::Other`]): what happened (the GPU, when) and the choices
-    /// ([`chosen`]; Escape or a click beside it keeps this one for now). True: start again (Try the lost one again).
-    pub fn alert(&mut self, ctx: &egui::Context) -> bool {
-        let Some(g) = self.lost.as_mut().filter(|g| g.chose.is_none()) else {
-            return false;
-        };
-        let gpu::Ask::Other { here } = g.ask else {
-            return false;
-        };
-        let (mut c, run, l) = (g.auto.take(), &self.run.name, &g.l);
-        let w = (ctx.content_rect().width() - 48.0).clamp(280.0, 480.0);
-        let frame = egui::Frame::new()
-            .fill(SURFACE)
-            .stroke((1.0, LINE))
-            .corner_radius(14)
-            .inner_margin(Margin::same(22))
-            .shadow(egui::Shadow {
-                offset: [0, 24],
-                blur: 64,
-                spread: 0,
-                color: egui::Color32::from_black_alpha(128),
-            });
-        let m = egui::Modal::new(egui::Id::unique("gpu lost"))
-            .backdrop_color(egui::Color32::from_rgba_unmultiplied(8, 9, 10, 199))
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_width(w);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let (r, _) = ui.allocate_exact_size(vec2(20.0, 22.0), Sense::hover());
-                    let r = Rect::from_min_size(r.min + vec2(0.0, 1.0), vec2(20.0, 20.0));
-                    icon(ui.painter(), r, WARN, 1.75, AMBER);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        let h = tr!("The {name} was lost", name = l.name);
-                        ui.add(Label::new(RichText::new(h).font(semibold(16.0)).color(TEXT)).wrap());
-                        let s = tr!("{when} · driver {driver}", when = when(l.at), driver = l.driver);
-                        ui.add(Label::new(RichText::new(s).size(12.0).color(QUIET)).wrap());
-                    });
-                });
-                ui.add_space(4.0);
-                let s = match here {
-                    true => tr!(
-                        "It stopped answering while x5desk ran on it (a driver reset, a timeout, or the GPU went \
-                         away), and x5desk had to close. x5desk runs on the {run} now.",
-                        run
-                    ),
-                    false => tr!(
-                        "It stopped answering while x5desk ran on it, and it is not here now (unplugged, or its \
-                         driver did not load). x5desk runs on the {run} now.",
-                        run
-                    ),
-                };
-                ui.add(Label::new(RichText::new(s).size(13.0).color(TEXT)).wrap());
-                ui.add_space(8.0);
-                let again = match here {
-                    true => tr!("Restarts x5desk on the {name}.", name = l.name),
-                    false => t("It is not here now.").into(),
-                };
-                for (k, b, sub, on) in [
-                    (Choice::Keep, "Keep using this one for now", t("Asks again at the next start.").into(), true),
-                    (Choice::Always, "Always use this one", t("Picks it under GPU to use in Settings.").into(), true),
-                    (Choice::Again, "Try the lost one again", again, here),
-                ] {
-                    ui.horizontal(|ui| {
-                        if btn(ui, None, b, k == Choice::Keep, false, Some(214.0), on).clicked() {
-                            c = Some(k)
-                        }
-                        let sub: String = sub;
-                        ui.add(Label::new(RichText::new(sub).size(12.0).color(SECOND)).wrap());
-                    });
-                }
-                if let Some(e) = &g.err {
-                    ui.add(Label::new(RichText::new(e).size(12.0).color(DANGER)).wrap());
-                }
-            });
-        if m.should_close() && c.is_none() {
-            c = Some(Choice::Keep)
-        }
-        let Some(c) = c else { return false };
-        match chosen(c, &mut self.p, &g.f, run) {
-            Ok(()) => {
-                g.chose = Some(c);
-                c == Choice::Again
-            }
-            Err(e) => {
-                eprintln!("x5desk: the lost GPU's marker: {e}");
-                g.err = Some(e);
-                false
-            }
-        }
+    /// An alert of a start asks ([`alerting`]): a modal state for the menus.
+    pub fn alerting(&self) -> bool {
+        alerting(self.lost.as_ref(), self.check.as_ref())
     }
 
-    /// AI agents: what x5desk mcp is, the tiers, the folders, the command that adds it. Its rect and that of the part
-    /// from the agent folder on.
+    /// The alerts at a start ([`alerts`]). True: start again (Try the lost one again).
+    pub fn alert(&mut self, ctx: &egui::Context) -> bool {
+        let (run, fell) = (&self.run.name, self.fell);
+        alerts(ctx, &mut self.p, run, fell, &mut self.lost, &mut self.check)
+    }
+
+    /// AI agents: what x5desk mcp is, who hosts agents, the tiers, the folders, the command that adds it. Its rect and
+    /// that of the part from the agent folder on.
     fn agents(&mut self, ui: &mut Ui) -> [Rect; 2] {
         let mut add = Rect::NOTHING;
         let r = card(ui, "AI agents", |ui| {
             viewer::text(
                 ui,
                 "x5desk mcp is an MCP server. Through it an agent such as Claude Code lists and downloads the album, \
-                 renders stills and runs exports, as far as the tiers here allow. It runs apart from this window; its \
-                 jobs show in Activity.",
+                 renders stills and runs exports, as far as the tiers here allow. While this window is open, agents \
+                 work through it and share its camera; when it closes, an agent's x5desk mcp takes over. Their jobs \
+                 show in Activity.",
                 13.0,
                 SECOND,
+            );
+            if let Some(h) = &self.hosts {
+                let c = if h.bad { DANGER } else { TEXT };
+                let r = ui.add(Label::new(RichText::new(&h.text).size(12.0).color(c)).wrap());
+                if let Some(tip) = &h.tip {
+                    r.on_hover_text(tip);
+                }
+                // Take over now while an agent's x5desk mcp finishes its jobs first, Retry after a failure
+                if let Some(a) = self.hosts_act
+                    && (btn(ui, None, a.label(), false, false, None, true).clicked()
+                        || crate::press::hit(a.name()))
+                {
+                    self.hosts_hit = Some(a)
+                }
+            }
+            note(
+                ui,
+                "With Auto-connect on (the Camera place), this window also reconnects an agent's camera session \
+                 after a lost link.",
             );
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -1798,8 +2126,20 @@ impl Settings {
                         self.mcp.flip(k)
                     }
                 }
+                // an older x5desk mcp reading the line: player off, or (from before M4) every tier
+                if self.mcp.on.has(Tier::Player) {
+                    ui.add(Label::new(RichText::new(t(OLDER)).size(12.0).color(AMBER)).wrap());
+                }
                 if let Some(e) = &self.mcp.err {
                     ui.add(Label::new(RichText::new(e).size(12.0).color(DANGER)).wrap());
+                }
+                if !self.mcp.unknown.is_empty() {
+                    let s = tr!(
+                        "The tiers file also names {names}, which this x5desk does not know (a later x5desk's): \
+                         left off here, kept in the file",
+                        names = self.mcp.unknown.join(", ")
+                    );
+                    ui.add(Label::new(RichText::new(s).size(12.0).color(SECOND)).wrap());
                 }
             });
             note(
@@ -1854,6 +2194,79 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A start's alerts ask (the menus' modal state, `Settings::alerting`) exactly while [`alerts`] shows one: the lost
+    /// GPU's only while the start avoided that GPU and nothing was chosen yet (not after a choice, `lost` staying for
+    /// Graphics; not when the start took another GPU or the lost one as the only one); the start check's until
+    /// answered, after the lost GPU's, not once x5desk starts again.
+    #[test]
+    fn alerting() {
+        let l = || gpu::Lost {
+            name: "GPU".into(),
+            vendor: 0,
+            device: 0,
+            driver: String::new(),
+            at: 0,
+            why: String::new(),
+        };
+        let g = |ask| Gone::new(l(), ask, PathBuf::new());
+        assert!(g(gpu::Ask::Other { here: true }).alerting());
+        assert!(g(gpu::Ask::Other { here: false }).alerting());
+        for c in [Choice::Keep, Choice::Always, Choice::Again] {
+            let mut x = g(gpu::Ask::Other { here: true });
+            x.chose = Some(c);
+            assert!(!x.alerting(), "{c:?}");
+        }
+        assert!(!g(gpu::Ask::No).alerting());
+        assert!(!g(gpu::Ask::Only).alerting());
+        // both alerts, against what `alerts` draws (its modal's buttons), faded in or out; no choice is made, so no
+        // settings file is written
+        let mut p = Prefs::load(None);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut t = 0.0;
+        let mut shows = |lost: &mut Option<Gone>, check: &mut Option<Check>| {
+            let mut on = false;
+            for _ in 0..5 {
+                t += 0.1;
+                let raw = egui::RawInput {
+                    time: Some(t),
+                    ..Default::default()
+                };
+                let mut o = ctx.run_ui(raw, |ui| {
+                    alerts(ui.ctx(), &mut p, "GPU", false, lost, check);
+                });
+                o.textures_delta.clear();
+                let u = o.platform_output.accesskit_update.expect("AccessKit is on");
+                on = (u.nodes.iter()).any(|(_, x)| x.role() == egui::Role::Button)
+            }
+            on
+        };
+        let over = gpu::Failed::Over("B".into(), "why".into());
+        let mut seen = [0; 2];
+        for ask in [
+            None,
+            Some(gpu::Ask::No),
+            Some(gpu::Ask::Only),
+            Some(gpu::Ask::Other { here: true }),
+        ] {
+            for chose in [None, Some(Choice::Keep), Some(Choice::Again)] {
+                for k in [None, Some(None), Some(Some(Choice::Keep))] {
+                    let mut lost = ask.map(|a| Gone { chose, ..g(a) });
+                    let mut check = k.map(|chose| Check {
+                        f: over.clone(),
+                        chose,
+                        auto: None,
+                    });
+                    let a = super::alerting(lost.as_ref(), check.as_ref());
+                    assert_eq!(a, shows(&mut lost, &mut check), "{ask:?} {chose:?} {k:?}");
+                    seen[a as usize] += 1;
+                }
+            }
+        }
+        assert!(seen[0] > 5 && seen[1] > 5, "{seen:?}");
+    }
 
     /// Saved and read back; a new file gets an id of its own, kept across loads; unknown lines are skipped. The
     /// language: none (System) until picked, a tag of `l10n::LOCALES` after, an unknown one System again; under a
@@ -2073,6 +2486,44 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// The header's line: where the settings and the thumbnails go; neither under the test hook, which said "in none".
+    #[test]
+    fn saved_in() {
+        let (c, k) = (Path::new("/n/x5desk"), Path::new("/n/cache/x5desk"));
+        assert_eq!(
+            saved(Some(c), Some(k)),
+            "Saved as you change them, in /n/x5desk · thumbnails and what the library search saw: /n/cache/x5desk"
+        );
+        assert_eq!(
+            saved(None, None),
+            "Not saved: they last until the app quits · no thumbnail cache"
+        );
+    }
+
+    /// Graphics' Type row: kind, backend, PCI ids; none where the backend reports 0 for both (Metal), not 0000:0000.
+    #[test]
+    fn gpu_type() {
+        let i = |vendor, device, t, b| wgpu::AdapterInfo {
+            name: "x".into(),
+            vendor,
+            device,
+            ..wgpu::AdapterInfo::new(t, b)
+        };
+        use wgpu::{Backend as B, DeviceType as D};
+        assert_eq!(
+            ty(&i(0x10de, 0x2684, D::DiscreteGpu, B::Vulkan)),
+            "Discrete · Vulkan · 10de:2684"
+        );
+        assert_eq!(
+            ty(&i(0x1002, 0, D::IntegratedGpu, B::Vulkan)),
+            "Integrated · Vulkan · 1002:0000"
+        );
+        assert_eq!(
+            ty(&i(0, 0, D::IntegratedGpu, B::Metal)),
+            "Integrated · Metal"
+        );
+    }
+
     /// The lost GPU alert's choices: Keep changes nothing, the marker stays; Always makes the GPU running now the GPU
     /// to use (saved, read back as the next start's pick) and clears the marker; Again clears it alone (x5desk then
     /// starts again: `main::again`). A marker gone already is no error; one that can't go is, and stays.
@@ -2108,9 +2559,274 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// AI agents' tiers: read from the tiers file with mcp's reader (none when it is missing or its line doesn't
-    /// parse), a switch writing the set whole through mcp's `enable_at` (its other lines kept, a bad line replaced),
-    /// a change from elsewhere (`x5desk mcp enable`) picked up; without a file only on the page.
+    /// The start alerts as drawn (their texts and buttons in the AccessKit tree) and answered. The GPU check passing
+    /// over Automatic's GPU or the one picked in Settings: which and why, the one running, Keep using this one (the
+    /// settings file as it was; Escape too) or Always use this one (the one running picked in it; the hook's choice
+    /// too). None passing, and `--gpu`'s failing: why up to its first `; `, OK alone (the hook's always answers it,
+    /// nothing picked). Each shown until answered, then no more. With a lost GPU's alert at the same start, that one
+    /// first, the check's once it is answered, none after Try the lost one again. No GPU.
+    #[test]
+    fn check_alert() {
+        use egui::{Event, PointerButton, Pos2};
+        use std::collections::BTreeSet;
+        // what the alerts read and answer: the settings, the Settings pick passed over, the lost GPU's, the check's
+        struct St {
+            p: Prefs,
+            fell: bool,
+            lost: Option<Gone>,
+            check: Option<Check>,
+        }
+        let d = tmp("checkalert");
+        let (f, m) = (d.join("settings"), d.join("gpu-lost"));
+        let mut s = St {
+            p: Prefs::load(Some(f.clone())),
+            fell: false,
+            lost: None,
+            check: None,
+        };
+        let run = "AMD Radeon 8060S Graphics (RADV GFX1151)";
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let now = std::cell::Cell::new(0.0);
+        // a pass at 10 a second: whether x5desk starts again; the texts; the buttons (label, centre, can be pressed)
+        type Btns = Vec<(String, Pos2, bool)>;
+        let pass = |s: &mut St, ev: Vec<Event>| -> (bool, Vec<String>, Btns) {
+            now.set(now.get() + 0.1);
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+                time: Some(now.get()),
+                events: ev,
+                ..Default::default()
+            };
+            let mut r = false;
+            let mut o = ctx.run_ui(raw, |ui| {
+                r = alerts(ui.ctx(), &mut s.p, run, s.fell, &mut s.lost, &mut s.check)
+            });
+            o.textures_delta.clear();
+            let u = o.platform_output.accesskit_update.expect("AccessKit is on");
+            let x = (u.nodes.iter())
+                .flat_map(|(_, x)| [x.value(), x.label()])
+                .flatten()
+                .map(str::to_owned)
+                .collect();
+            let b = (u.nodes.iter())
+                .filter(|(_, x)| x.role() == egui::Role::Button)
+                .filter_map(|(_, x)| {
+                    let b = x.bounds()?;
+                    let m = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+                    Some((x.label()?.to_string(), m, !x.is_disabled()))
+                })
+                .collect();
+            (r, x, b)
+        };
+        // shown (faded in)
+        let show = |s: &mut St| (0..5).map(|_| pass(s, vec![])).last().unwrap();
+        // the button labelled `l` clicked, each event in a pass of its own as a hand gives them; started again
+        let press = |s: &mut St, b: &Btns, l: &str| {
+            let at = b
+                .iter()
+                .find(|x| x.0 == l)
+                .unwrap_or_else(|| panic!("{l}: {b:?}"))
+                .1;
+            let k = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let mut r = false;
+            for e in [Event::PointerMoved(at), k(true), k(false)] {
+                r |= pass(s, vec![e]).0
+            }
+            r
+        };
+        // in any order: AccessKit's is not the drawing's
+        fn labels(b: &Btns) -> BTreeSet<(&str, bool)> {
+            b.iter().map(|x| (x.0.as_str(), x.2)).collect()
+        }
+        let has = |x: &[String], w: &[&str]| {
+            for w in w {
+                assert!(x.iter().any(|x| x == w), "{w:?} not in {x:?}");
+            }
+        };
+        let gone = |s: &mut St| {
+            let (r, x, b) = show(s);
+            assert!(!r && b.is_empty(), "{x:?}");
+        };
+        let picked = || super::picked(Some(&f));
+        let nv = "NVIDIA GeForce RTX 4090";
+        let why = "this GPU cannot decode the X5's 2880 × 2880 H.265: test";
+        let set = |s: &mut St, f: gpu::Failed, auto| {
+            s.check = Some(Check {
+                f,
+                chose: None,
+                auto,
+            })
+        };
+        let chose = |s: &St| s.check.as_ref().unwrap().chose;
+        let over = || gpu::Failed::Over(nv.into(), why.into());
+        let (keep, always) = ("Keep using this one for now", "Always use this one");
+        let again = format!("Checks the {nv} again at the next start.");
+        let head = format!("The {nv} failed the GPU check");
+        // Automatic's passed over: Keep leaves the settings file as it was
+        set(&mut s, over(), None);
+        let (r, x, b) = show(&mut s);
+        let auto = format!(
+            "x5desk checks its GPU at every start, and the one it would have started on did not pass. x5desk runs on \
+             the {run} now."
+        );
+        has(
+            &x,
+            &[
+                &head,
+                why,
+                &auto,
+                &again,
+                "Picks it under GPU to use in Settings.",
+            ],
+        );
+        assert_eq!(
+            (r, labels(&b)),
+            (false, BTreeSet::from([(keep, true), (always, true)]))
+        );
+        assert!(!press(&mut s, &b, keep));
+        assert_eq!(
+            (chose(&s), s.p.gpu.as_deref(), picked()),
+            (Some(Choice::Keep), None, None)
+        );
+        gone(&mut s);
+        // the Settings pick passed over: Escape keeps this one too
+        s.fell = true;
+        set(&mut s, over(), None);
+        let (_, x, _) = show(&mut s);
+        let pick = format!(
+            "x5desk checks its GPU at every start, and the one picked under GPU to use in Settings did not pass. \
+             x5desk runs on the {run} now."
+        );
+        has(&x, &[&head, why, &pick]);
+        let esc = Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        pass(&mut s, vec![esc]);
+        assert_eq!((chose(&s), picked()), (Some(Choice::Keep), None));
+        gone(&mut s);
+        // Always: the one running picked in the settings file
+        set(&mut s, over(), None);
+        let (_, _, b) = show(&mut s);
+        assert!(!press(&mut s, &b, always));
+        assert_eq!(chose(&s), Some(Choice::Always));
+        assert_eq!(
+            (s.p.gpu.as_deref(), picked().as_deref()),
+            (Some(run), Some(run))
+        );
+        gone(&mut s);
+        // and by the hook, in its first pass
+        s.p.gpu = None;
+        s.p.save();
+        set(&mut s, over(), Some(Choice::Always));
+        assert!(!pass(&mut s, vec![]).0);
+        assert_eq!(
+            (chose(&s), picked().as_deref()),
+            (Some(Choice::Always), Some(run))
+        );
+        gone(&mut s);
+        s.p.gpu = None;
+        s.p.save();
+        // none passed: why up to its first `; `, OK alone
+        let w = "this GPU cannot decode; passed over RTX A: the GPU check crashed (signal: 11 (SIGSEGV))";
+        let none = format!(
+            "No GPU passed it at this start: x5desk runs on the {run} anyway, and video may not decode or show right. \
+             It checks again at the next start."
+        );
+        assert_eq!(anyway(run, &None), none, "Graphics' note's");
+        set(&mut s, gpu::Failed::Anyway(w.into(), None), None);
+        let (_, x, b) = show(&mut s);
+        has(
+            &x,
+            &["The GPU check failed", "this GPU cannot decode", &none],
+        );
+        assert!(!x.iter().any(|x| x == w), "{x:?}");
+        assert_eq!(labels(&b), BTreeSet::from([("OK", true)]));
+        assert!(!press(&mut s, &b, "OK"));
+        assert_eq!((chose(&s), picked()), (Some(Choice::Keep), None));
+        gone(&mut s);
+        // --gpu's failed; the hook's always is its OK: nothing picked
+        let flag = format!(
+            "This start took --gpu 1: x5desk runs on the {run} although it failed the check, and video may not \
+             decode or show right."
+        );
+        assert_eq!(anyway(run, &Some("1".into())), flag, "Graphics' note's");
+        let crash = "the GPU check crashed (signal: 6 (SIGABRT))";
+        set(
+            &mut s,
+            gpu::Failed::Anyway(crash.into(), Some("1".into())),
+            None,
+        );
+        let (_, x, b) = show(&mut s);
+        has(&x, &["The GPU check failed", crash, &flag]);
+        assert_eq!(labels(&b), BTreeSet::from([("OK", true)]));
+        s.check.as_mut().unwrap().auto = Some(Choice::Always);
+        pass(&mut s, vec![]);
+        assert_eq!(
+            (chose(&s), s.p.gpu.as_deref(), picked()),
+            (Some(Choice::Keep), None, None)
+        );
+        gone(&mut s);
+        // with a lost GPU's at the same start: that one first, the check's once it is answered
+        let lost = gpu::Lost {
+            name: nv.into(),
+            vendor: 0x10de,
+            device: 0x2684,
+            driver: "drv 1.0".into(),
+            at: 1_765_000_000,
+            why: "test".into(),
+        };
+        let gone_l = || {
+            Some(Gone::new(
+                lost.clone(),
+                gpu::Ask::Other { here: true },
+                m.clone(),
+            ))
+        };
+        lost.write(&m).unwrap();
+        (s.fell, s.lost) = (false, gone_l());
+        set(&mut s, over(), None);
+        let (_, x, b) = show(&mut s);
+        let lh = format!("The {nv} was lost");
+        has(&x, &[&lh]);
+        assert!(!x.contains(&head), "{x:?}");
+        let tl = "Try the lost one again";
+        assert_eq!(
+            labels(&b),
+            BTreeSet::from([(keep, true), (always, true), (tl, true)])
+        );
+        assert!(!press(&mut s, &b, keep));
+        assert!(m.exists() && chose(&s).is_none());
+        let (_, x, b) = show(&mut s);
+        has(&x, &[&head, why]);
+        assert!(!x.contains(&lh), "{x:?}");
+        assert!(!press(&mut s, &b, keep));
+        assert_eq!(chose(&s), Some(Choice::Keep));
+        gone(&mut s);
+        // Try the lost one again: x5desk starts again, the check's not shown
+        s.lost = gone_l();
+        set(&mut s, over(), None);
+        let (_, _, b) = show(&mut s);
+        assert!(press(&mut s, &b, tl));
+        assert!(!m.exists() && chose(&s).is_none());
+        gone(&mut s);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// AI agents' tiers: read from the tiers file as a host reads it (none when it is missing; a name this x5desk does
+    /// not know, a later one's, left off and said), a switch writing the line whole as `enable` does (the file's other
+    /// lines kept, the names it does not know kept in the line), a change from elsewhere (`x5desk mcp enable`) picked
+    /// up; without a file only on the page.
     #[test]
     fn tiers() {
         let d = tmp("tiers");
@@ -2124,27 +2840,49 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "tiers = read,local\n");
         m.flip(Tier::Read);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "tiers = local\n");
-        // a file that doesn't parse: nothing on; a switch writes the line anew, the others stay
-        std::fs::write(&f, "id = keep\ntiers = read,all\n").unwrap();
+        // a tier this x5desk does not know (a later one's): the others on, that one said; a switch keeps the other
+        // tiers and that name, and the file's other lines
+        std::fs::write(&f, "id = keep\ntiers = read,later,local\n").unwrap();
         let mut m = Mcp::new(Some(f.clone()));
-        assert_eq!(m.on, Tiers::NONE);
+        let on = |m: &Mcp| (m.on.to_string(), m.unknown.join(","));
+        assert_eq!(on(&m), ("read,local".into(), "later".into()));
         m.flip(Tier::Camera);
         let s = std::fs::read_to_string(&f).unwrap();
         assert_eq!(
-            (config::parse(&s), config::get(&s, "id")),
-            (m.on, Some("keep"))
+            (config::get(&s, "tiers"), config::get(&s, "id")),
+            (Some("read,local,camera,later"), Some("keep"))
         );
-        assert_eq!(m.on.to_string(), "camera");
+        assert_eq!(on(&m), ("read,local,camera".into(), "later".into()));
+        m.flip(Tier::Read);
+        m.flip(Tier::Local);
+        let s = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(config::get(&s, "tiers"), Some("camera,later"));
+        assert_eq!(on(&m), ("camera".into(), "later".into()));
         // `x5desk mcp enable`'s write
         config::enable_at(&f, Tiers::parse("read,delete").unwrap()).unwrap();
         m.poll();
-        assert_eq!(m.on.to_string(), "read,delete");
+        assert_eq!(on(&m), ("read,delete".into(), String::new()));
         config::enable_at(&f, Tiers::NONE).unwrap();
         m.poll();
         assert_eq!(m.on, Tiers::NONE);
         let mut n = Mcp::new(None);
         n.flip(Tier::Untested);
         assert_eq!((n.on.to_string(), n.err), ("untested".into(), None));
+        // the player tier: written by name at its place in the line, the names it does not know still kept after
+        // it; read back (the strict reading too), and by a host's reading as one it knows
+        std::fs::write(&f, "tiers = read,later\n").unwrap();
+        let mut m = Mcp::new(Some(f.clone()));
+        m.flip(Tier::Player);
+        let s = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(config::get(&s, "tiers"), Some("read,player,later"));
+        assert_eq!(on(&m), ("read,player".into(), "later".into()));
+        config::enable_at(&f, Tiers::parse("player,local").unwrap()).unwrap();
+        assert_eq!(config::load(&f).to_string(), "local,player");
+        m.poll();
+        assert_eq!(on(&m), ("local,player".into(), String::new()));
+        assert_eq!(Mcp::new(Some(f.clone())).on.to_string(), "local,player");
+        m.flip(Tier::Player);
+        assert_eq!(on(&m), ("local".into(), String::new()));
         // an unwritable place: the error, the set as it was
         let mut b = Mcp::new(Some(d.join("settings-file").join("mcp")));
         std::fs::write(d.join("settings-file"), "").unwrap();
@@ -2294,6 +3032,7 @@ mod tests {
             None,
             (crate::bt::sim(false), vec![]),
             false,
+            false,
         );
         let mut exp = export::Exp::new(&g, &cx, &ctx, Some(d.join("out")), false);
         let mut s = Settings::new(&g, p, None, None, None);
@@ -2379,5 +3118,195 @@ mod tests {
             "{r}"
         );
         assert!(r.ends_with(", 0 could not be decoded"), "{r}");
+    }
+
+    /// AI agents' line on this window's hosting: hosting with its agents counted, another window hosting (or taking
+    /// over), an older x5desk mcp, the split endpoint (the danger colour, mcp's reason as the tooltip), another host
+    /// that stays for another reason, a failure, and the passing states.
+    #[cfg(unix)]
+    #[test]
+    fn hosts_line() {
+        use mcp::{endpoint, window::HostSt::*};
+        let l = |st| {
+            let h = hosts(&st);
+            (h.text, h.bad)
+        };
+        let ok = |s: &str| (s.to_string(), false);
+        assert_eq!(
+            l(Hosting { clients: 0 }),
+            ok("Agents work through this window: 0 agents connected")
+        );
+        assert_eq!(
+            l(Hosting { clients: 1 }),
+            ok("Agents work through this window: 1 agent connected")
+        );
+        let other = ok("Another x5desk window hosts agents; this one takes over once it closes");
+        for why in [endpoint::WINDOW, endpoint::ANOTHER] {
+            assert_eq!(l(Client { why: why.into() }), other);
+        }
+        assert_eq!(
+            l(Client {
+                why: mcp::window::OLD.into()
+            }),
+            ok(
+                "An older x5desk mcp hosts agents and cannot hand them to this window; restart the agent's \
+                 session"
+            )
+        );
+        let why = format!(
+            "{}; it hosts them once its own camera is connected",
+            mcp::window::SPLIT
+        );
+        let h = hosts(&Client { why: why.clone() });
+        assert_eq!(
+            (h.text.as_str(), h.bad, h.tip),
+            (
+                "Another process holds the camera (an x5desk mcp on another endpoint, or another app): this \
+                 window hosts agents once its own camera is connected",
+                true,
+                Some(why)
+            )
+        );
+        assert_eq!(
+            l(Client {
+                why: mcp::window::DROPPED.into()
+            }),
+            ok(
+                "An agent's x5desk mcp hosts: the x5desk mcp that hosts closed the connection without answering; \
+                 this window asks again every 30 s"
+            )
+        );
+        let e = "the agents' endpoint: Permission denied (os error 13)";
+        assert_eq!(
+            l(Failed(e.into())),
+            (format!("This window hosts no agents: {e}"), true)
+        );
+        assert_eq!(Hosts::none(e), hosts(&Failed(e.into())));
+        let busy = endpoint::Busy {
+            renders: vec![("h-1".into(), "export".into(), 0.4)],
+            recording: None,
+            deleting: false,
+            timed: false,
+            lent: true,
+            retry: Duration::from_secs(5),
+        };
+        assert_eq!(
+            l(Waiting { busy }),
+            ok("An agent's x5desk mcp finishes its jobs first; this window hosts agents then")
+        );
+        assert_eq!(l(Starting), ok("This window is taking the agents over"));
+        assert_eq!(l(Ending), ok("This window hands the agents back"));
+    }
+
+    /// AI agents says that agents work through this window while it is open, then draws the line on its hosting (the
+    /// text colour while it hosts; the danger colour for the split endpoint, mcp's reason as its tooltip on hover) and
+    /// the note that Auto-connect also reconnects an agent's session; no line while it has none (a window that hosts
+    /// nothing of its own); the note on a tier name the tiers file holds that this x5desk does not know.
+    #[cfg(unix)]
+    #[test]
+    fn agents_card() {
+        use egui::{Color32, Shape, epaint::ClippedShape};
+        let g = Gpu::new().unwrap();
+        let mut s = Settings::new(&g, Prefs::load(None), None, None, None);
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|st| {
+            st.interaction.tooltip_delay = 0.0;
+            st.interaction.show_tooltips_only_when_still = false;
+        });
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 1600.0));
+        let frame = |s: &mut Settings, at: Option<egui::Pos2>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events: at.map(egui::Event::PointerMoved).into_iter().collect(),
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(input, |ui| {
+                s.agents(ui);
+            });
+            // no renderer takes them
+            o.textures_delta.clear();
+            o.shapes
+        };
+        // the texts drawn: what each says, its colour, where
+        fn walk(s: &Shape, v: &mut Vec<(String, Color32, Rect)>) {
+            match s {
+                Shape::Text(t) => {
+                    let c = (t.galley.job.sections.first())
+                        .map_or(t.fallback_color, |x| x.format.color);
+                    let r = t.galley.rect.translate(t.pos.to_vec2());
+                    v.push((t.galley.text().to_string(), c, r))
+                }
+                Shape::Vec(x) => x.iter().for_each(|s| walk(s, v)),
+                _ => {}
+            }
+        }
+        let texts = |c: Vec<ClippedShape>| {
+            let mut v = vec![];
+            c.iter().for_each(|c| walk(&c.shape, &mut v));
+            v
+        };
+        let find = |v: &[(String, Color32, Rect)], s: &str| v.iter().find(|x| x.0 == s).cloned();
+        let note = "With Auto-connect on (the Camera place), this window also reconnects an agent's camera session \
+                    after a lost link.";
+        let v = texts(frame(&mut s, None));
+        let body = "While this window is open, agents work through it and share its camera; when it closes, an \
+                    agent's x5desk mcp takes over.";
+        assert!(v.iter().any(|x| x.0.contains(body)), "{v:?}");
+        assert!(
+            !v.iter().any(|x| x.0.contains("apart from this window")),
+            "{v:?}"
+        );
+        assert!(find(&v, note).is_some(), "{v:?}");
+        assert!(!v.iter().any(|x| x.0.starts_with("Agents work")), "{v:?}");
+        s.hosts = Some(hosts(&mcp::window::HostSt::Hosting { clients: 1 }));
+        let v = texts(frame(&mut s, None));
+        let l = find(&v, "Agents work through this window: 1 agent connected");
+        assert_eq!(l.map(|x| x.1), Some(TEXT), "{v:?}");
+        let why = format!(
+            "{}; it hosts them once its own camera is connected",
+            mcp::window::SPLIT
+        );
+        s.hosts = Some(hosts(&mcp::window::HostSt::Client { why: why.clone() }));
+        let v = texts(frame(&mut s, None));
+        let l = find(
+            &v,
+            "Another process holds the camera (an x5desk mcp on another endpoint, or another app): this window hosts \
+             agents once its own camera is connected",
+        );
+        let Some((_, c, r)) = l else { panic!("{v:?}") };
+        assert_eq!(c, DANGER);
+        assert!(find(&v, note).is_some(), "{v:?}");
+        // hovered: its tooltip (an area sized in a pass of its own first)
+        let tip = (0..4).any(|_| find(&texts(frame(&mut s, Some(r.center()))), &why).is_some());
+        assert!(tip, "no tooltip with mcp's reason");
+        // the Player row; the warning on older x5desk mcps while it is on, in amber
+        let v = texts(frame(&mut s, None));
+        let row =
+            "Agents may open files in the Viewer, play, seek, turn the view and see its picture";
+        assert!(
+            find(&v, "Player").is_some() && find(&v, row).is_some(),
+            "{v:?}"
+        );
+        assert!(find(&v, OLDER).is_none(), "{v:?}");
+        let d = tmp("agentsplayer");
+        let f = d.join("mcp");
+        std::fs::write(&f, "tiers = read,player\n").unwrap();
+        s.mcp = Mcp::new(Some(f));
+        let v = texts(frame(&mut s, None));
+        assert_eq!(find(&v, OLDER).map(|x| x.1), Some(AMBER), "{v:?}");
+        s.mcp.flip(Tier::Player);
+        assert!(find(&texts(frame(&mut s, None)), OLDER).is_none());
+        std::fs::remove_dir_all(&d).unwrap();
+        // a tiers file naming a tier this x5desk does not know (a later one's): said under the switches
+        let later = "The tiers file also names later, which this x5desk does not know (a later x5desk's): left off \
+                     here, kept in the file";
+        assert!(!texts(frame(&mut s, None)).iter().any(|x| x.0 == later));
+        let d = tmp("agentscard");
+        let f = d.join("mcp");
+        std::fs::write(&f, "tiers = read,later\n").unwrap();
+        s.mcp = Mcp::new(Some(f));
+        let v = texts(frame(&mut s, None));
+        assert_eq!(find(&v, later).map(|x| x.1), Some(SECOND), "{v:?}");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

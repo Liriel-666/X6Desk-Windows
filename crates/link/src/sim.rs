@@ -1,5 +1,5 @@
 //! A simulated camera for tests of the code above the link (feature `sim`): the real I/O thread runs over a
-//! transport that syncs like the X5, hands every request to a closure and serves HTTP through the socket tunnel the
+//! transport that syncs and heartbeats like the X5, hands every request to a closure and serves HTTP through the socket tunnel the
 //! way the X5 does (range start honoured, body to EOF in paced chunks, connections never closed by the camera).
 
 use crate::{Camera, Error, Event, Link, Msg, Result, start, wire};
@@ -16,8 +16,8 @@ use std::{
 
 /// Request handler: method and body in, status and body out; status 0 sends no answer (a camera silent on it).
 pub type Req = Box<dyn FnMut(u16, &[u8]) -> (u16, Vec<u8>) + Send>;
-/// The camera's files by URI.
-pub type Files = Arc<dyn Fn(&str) -> Option<Arc<Vec<u8>>> + Send + Sync>;
+/// The camera's files by URI, for a GET from the range start given.
+pub type Files = Arc<dyn Fn(&str, usize) -> Option<Arc<Vec<u8>>> + Send + Sync>;
 
 /// Control of a running simulation.
 #[derive(Clone)]
@@ -114,6 +114,9 @@ impl Link for Cam {
         if p == wire::SYNC {
             v.extend(wire::HB);
             v.extend(wire::SYNC);
+        } else if p == wire::HB {
+            // the X5 heartbeats about once a second, as the link does: without it an idle link is dead after `IDLE`
+            v.extend(wire::HB);
         } else if let Ok(Some((wire::Pkt::Msg { code, id, body, .. }, _))) = wire::next(p) {
             let (s, b) = (self.req)(code, body);
             if s != 0 {
@@ -137,7 +140,7 @@ impl Link for Cam {
             .unwrap_or(0);
         let stop = Arc::new(AtomicBool::new(false));
         self.open.push((c, stop.clone()));
-        let (tx, f, rate) = (self.tx.clone(), (self.files)(&uri), self.rate.max(1));
+        let (tx, f, rate) = (self.tx.clone(), (self.files)(&uri, a), self.rate.max(1));
         let hang = self.hang.clone();
         thread::spawn(move || {
             let send = |d: &[u8]| {
@@ -248,6 +251,15 @@ impl Camera {
     pub fn sim(
         req: impl FnMut(u16, &[u8]) -> (u16, Vec<u8>) + Send + 'static,
         files: impl Fn(&str) -> Option<Arc<Vec<u8>>> + Send + Sync + 'static,
+        rate: u64,
+    ) -> Result<(Camera, Receiver<Event>, Sim)> {
+        Camera::sim_ranged(req, move |u, _| files(u), rate)
+    }
+
+    /// [`Camera::sim`] whose `files` is told each GET's range start too.
+    pub fn sim_ranged(
+        req: impl FnMut(u16, &[u8]) -> (u16, Vec<u8>) + Send + 'static,
+        files: impl Fn(&str, usize) -> Option<Arc<Vec<u8>>> + Send + Sync + 'static,
         rate: u64,
     ) -> Result<(Camera, Receiver<Event>, Sim)> {
         let (stx, srx) = mpsc::sync_channel(1);

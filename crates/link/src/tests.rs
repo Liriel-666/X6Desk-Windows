@@ -709,7 +709,7 @@ fn thumbnail_nv12() {
 }
 
 /// The hotplug watch opens (netlink uevents need no privileges) and reports the bus state at once; with
-/// `X5_PLUG=none|disk|other|app` (what is plugged in now: `disk` for the X5 in U-disk mode) it is that.
+/// `X5_PLUG=none|disk|other|x6|app` (what is plugged in now: `disk` for the X5 in U-disk mode) it is that.
 #[test]
 fn watch_reports_now() {
     let (tx, rx) = mpsc::channel();
@@ -820,4 +820,68 @@ fn sim_frames() {
         ]
     );
     c.close().wait().unwrap();
+}
+
+/// A download cancelled while the link waits for its next bytes (the cancel wakes nothing; the link looks at it after
+/// each message and at its heartbeat) writes those bytes no more: its `.part` stays as it was at the cancel, and it
+/// ends cancelled.
+#[cfg(feature = "sim")]
+#[test]
+fn cancel_waiting() {
+    let big: Arc<Vec<u8>> = Arc::new((0..4_000_000u32).map(|i| (i * 7) as u8).collect());
+    let b2 = big.clone();
+    // a chunk (128 KiB) every 13 ms
+    let (c, _ev, s) =
+        Camera::sim(|_, _| (200, vec![]), move |_| Some(b2.clone()), 10_000_000).unwrap();
+    let dir = std::env::temp_dir().join(format!("x5link-cw{}", std::process::id()));
+    fs_create(&dir);
+    let p = dir.join("v.insv");
+    let part = dir.join("v.insv.part");
+    let d = c.download("/v", &p, 1);
+    let end = Instant::now() + Duration::from_secs(10);
+    while d.prog.done.load(Relaxed) < 256 << 10 {
+        assert!(Instant::now() < end, "flowing");
+        thread::sleep(Duration::from_millis(1))
+    }
+    // the file server held up: the link reads the chunks it sent, then waits
+    s.pause(Duration::from_secs(30));
+    let mut was = d.prog.done.load(Relaxed);
+    loop {
+        thread::sleep(Duration::from_millis(200));
+        let now = d.prog.done.load(Relaxed);
+        if now == was {
+            break;
+        }
+        was = now
+    }
+    let size = || std::fs::metadata(&part).map(|m| m.len()).unwrap();
+    let had = size();
+    // the cancel, then at once the next chunk (the server looks at its pause every 5 ms): before the link's next
+    // heartbeat, a second away at most
+    d.prog.cancel.store(true, Relaxed);
+    s.pause(Duration::ZERO);
+    assert!(matches!(d.done.wait(), Err(Error::Cancelled)));
+    assert_eq!(
+        (size(), d.prog.done.load(Relaxed)),
+        (had, was),
+        "nothing written after the cancel"
+    );
+    c.close().wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A claim another process holds reads as in use (a simulated camera's `ResourceBusy`); other errors, the camera's own
+/// busy session among them, do not.
+#[test]
+fn in_use() {
+    let io = |k| Error::Io(std::io::Error::new(k, "x"));
+    assert!(io(std::io::ErrorKind::ResourceBusy).in_use());
+    assert!(!io(std::io::ErrorKind::Other).in_use());
+    assert!(
+        !Error::Io(std::io::Error::other(
+            "could not open interface for exclusive access"
+        ))
+        .in_use()
+    );
+    assert!(!Error::Busy.in_use() && !Error::NoDevice.in_use());
 }

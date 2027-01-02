@@ -1,12 +1,15 @@
-//! AAC-LC decode (symphonia) from demuxed packets, and playback through cpal. The audio clock is the master clock:
-//! a decode thread fills a lock-free single-producer / single-consumer ring, the device callback drains it and
-//! counts the frames it consumed. Without sound (no AAC track, no device) [`Player::silent`] runs the same clock on
-//! wall time. The stream may run at another rate and channel count than the source ([`Conv`]): the clock still counts
-//! source frames. A stream that stops for good (its device unplugged, or its rate changed under it: CoreAudio pauses
-//! such a stream) hands the clock to a stand-in that runs on wall time, as the silent player's, from where it stood.
+//! AAC-LC decode (symphonia) from demuxed packets, and playback through cpal on two channels ([`Aac::stereo`]). The
+//! audio clock is the master clock: a decode thread fills a lock-free single-producer / single-consumer ring, the
+//! device callback drains it and counts the frames it consumed. Without sound (no AAC track, no device)
+//! [`Player::silent`] runs the same clock on wall time. The stream may run at another rate and channel count than the
+//! source ([`Conv`]): the clock still counts source frames. A stream that stops for good (its device unplugged, or its
+//! rate changed under it: CoreAudio pauses such a stream) hands the clock to a stand-in that runs on wall time, as the
+//! silent player's, from where it stood.
 
 use crate::{
-    mp4::{Codec, Mp4, asc_info},
+    aacsplit::Split,
+    foa::{self, Layout},
+    mp4::{Codec, Mp4, Sa3d, Track, asc_info},
     resample::Resampler,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -34,42 +37,125 @@ fn err(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 }
 
 pub struct Aac {
-    dec: AacDecoder,
-    out: Option<SampleBuffer<f32>>,
+    dec: Dec,
     pub rate: u32,
+    /// Channels: 1–6, or 8 for configuration 7.
     pub ch: u16,
+    /// What the channels are: [`Aac::stereo`] hears them on two by it. [`Layout::of`] fits `ch`; one set by hand need
+    /// not (`stereo` still gives two samples a frame).
+    pub layout: Layout,
+    /// [`Aac::stereo`]'s frame.
+    st: Vec<f32>,
+}
+
+enum Dec {
+    /// Channel configurations 1 and 2: symphonia's decoder on the whole access unit.
+    One(Box<AacDecoder>, Option<SampleBuffer<f32>>),
+    /// 3–7: each channel element on a stock decoder of its own.
+    Split(Split),
 }
 
 impl Aac {
+    /// An ASC alone (the live outputs get no track), the layout by its channel configuration. AAC-LC of channel
+    /// configuration 1 to 7. Configurations 1 and 2 run on symphonia's decoder alone; 3–7 split each access unit into
+    /// its channel elements for decoders of one or two channels (`aacsplit`), the planes in ffmpeg's order
+    /// (configuration 4, the X5's 360° audio: CPE.L = W, CPE.R, SCE 0, SCE 1). A program config element (configuration
+    /// 0) or a coupling channel element is refused.
     pub fn new(asc: &[u8]) -> io::Result<Aac> {
-        let (rate, ch) = asc_info(asc)?;
-        let mut p = CodecParameters::new();
-        p.for_codec(CODEC_TYPE_AAC).with_extra_data(asc.into());
+        Aac::with(asc, None)
+    }
+
+    /// An AAC track: its ASC, as [`Aac::new`], and its `SA3D` box ([`Layout::of`]).
+    pub fn of(t: &Track) -> io::Result<Aac> {
+        let Codec::Aac { asc, .. } = &t.codec else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not an AAC track",
+            ));
+        };
+        Aac::with(asc, t.sa3d.as_ref())
+    }
+
+    /// The decoder of `asc`, the layout by its configuration and `sa3d`.
+    fn with(asc: &[u8], sa3d: Option<&Sa3d>) -> io::Result<Aac> {
+        let (rate, cc) = asc_info(asc)?;
+        let (dec, ch) = if cc >= 3 {
+            let s = Split::new(asc)?;
+            let ch = s.ch;
+            (Dec::Split(s), ch)
+        } else {
+            let mut p = CodecParameters::new();
+            p.for_codec(CODEC_TYPE_AAC).with_extra_data(asc.into());
+            let dec = AacDecoder::try_new(&p, &DecoderOptions::default()).map_err(err)?;
+            (Dec::One(Box::new(dec), None), cc)
+        };
         Ok(Aac {
-            dec: AacDecoder::try_new(&p, &DecoderOptions::default()).map_err(err)?,
-            out: None,
+            dec,
             rate,
             ch,
+            layout: Layout::of(cc, sa3d),
+            st: vec![],
         })
     }
 
-    /// Decodes one raw AAC frame to interleaved f32 (1024 frames for AAC-LC). An error concerns this packet only.
+    /// Decodes one raw AAC frame to interleaved f32 (1024 frames for AAC-LC), every plane as decoded. An error concerns
+    /// this packet only.
     pub fn decode(&mut self, pkt: &[u8]) -> io::Result<&[f32]> {
-        // symphonia 0.5 takes packets by boxed slice: one small allocation per frame
-        let d = self
-            .dec
-            .decode(&Packet::new_from_slice(0, 0, 0, pkt))
-            .map_err(err)?;
-        let o = self
-            .out
-            .get_or_insert_with(|| SampleBuffer::new(d.capacity() as u64, *d.spec()));
-        o.copy_interleaved_ref(d);
-        Ok(o.samples())
+        self.dec.decode(pkt)
+    }
+
+    /// [`Aac::decode`] on two channels, by the layout: one channel on both sides, stereo as decoded, loudspeakers by
+    /// ITU-R BS.775 ([`foa::bs775`]), first-order ambisonics as W on both sides (`w`·channel 0), for good: the decode
+    /// that follows the view is a path of its own. Into a buffer of its own, `decode`'s planes left as they are. Two
+    /// samples a frame whatever `layout` says: one set by hand that does not fit the channels (stereo of other than
+    /// two, loudspeakers of another count) gives the first two (one on both sides).
+    pub fn stereo(&mut self, pkt: &[u8]) -> io::Result<&[f32]> {
+        let ch = self.ch as usize;
+        let x = self.dec.decode(pkt)?;
+        let o = &mut self.st;
+        o.clear();
+        match self.layout {
+            Layout::Stereo if ch == 2 => return Ok(x),
+            Layout::Mono(c) => {
+                // `Layout::of` gives one of the configuration's channels; a layout set by hand stays in the frame
+                let c = (c as usize).min(ch - 1);
+                o.extend(x.chunks_exact(ch).flat_map(|f| [f[c]; 2]))
+            }
+            Layout::Speakers(cs) if cs.count() == ch => {
+                let w = foa::bs775(cs);
+                o.extend(x.chunks_exact(ch).flat_map(|f| foa::mix(f, &w)));
+            }
+            // set by hand: `Layout::of` fits the channels
+            Layout::Stereo | Layout::Speakers(_) => {
+                o.extend(x.chunks_exact(ch).flat_map(|f| [f[0], f[1.min(ch - 1)]]))
+            }
+            Layout::Foa(a) => o.extend(x.chunks_exact(ch).flat_map(|f| [a.w * f[0]; 2])),
+        }
+        Ok(o)
     }
 
     /// Forgets the overlap state, before decoding from a new position.
     pub fn reset(&mut self) {
-        self.dec.reset()
+        match &mut self.dec {
+            Dec::One(dec, _) => dec.reset(),
+            Dec::Split(s) => s.reset(),
+        }
+    }
+}
+
+impl Dec {
+    fn decode(&mut self, pkt: &[u8]) -> io::Result<&[f32]> {
+        let (dec, out) = match self {
+            Dec::One(dec, out) => (dec, out),
+            Dec::Split(s) => return s.decode(pkt),
+        };
+        // symphonia 0.5 takes packets by boxed slice: one small allocation per frame
+        let d = dec
+            .decode(&Packet::new_from_slice(0, 0, 0, pkt))
+            .map_err(err)?;
+        let o = out.get_or_insert_with(|| SampleBuffer::new(d.capacity() as u64, *d.spec()));
+        o.copy_interleaved_ref(d);
+        Ok(o.samples())
     }
 }
 
@@ -173,6 +259,10 @@ impl Conv {
 
 const RING: usize = 1 << 16; // f32 samples: 0.68 s of 48 kHz stereo
 
+/// The channels `feed` hands over, whatever the track has ([`Aac::stereo`]); `Player::open_on` picks the stream for
+/// them.
+const CH: u16 = 2;
+
 struct Shared {
     ring: Box<[AtomicU32]>,
     /// Samples written / read since start; only the producer moves `w`, only the callback `r`.
@@ -187,8 +277,9 @@ struct Shared {
     /// From there the clock runs on wall time (`z`: f64 bits of `clock` less the seconds from `t0` to that buffer
     /// times `rate`) up to `lim`, the end of the audio handed over that plays on without a gap: read between buffers
     /// (one per 10.7 ms on PipeWire) a stepping clock left 60 fps video a refresh with no frame due, then one with
-    /// two. `lim` never drops within a seek epoch and the callback stores it after `z`, so a reader that loads `lim`
-    /// first never runs an old `z` past a new `lim`.
+    /// two. `lim` never drops within a seek epoch (except once, when a dead stream's stand-in takes again a seek the
+    /// dying callback acknowledged: `tick`) and the callback stores it after `z`, so a reader that loads `lim` first
+    /// never runs an old `z` past a new `lim`.
     z: AtomicU64,
     lim: AtomicU64,
     t0: Instant,
@@ -244,7 +335,8 @@ impl Shared {
 
     /// The stream reported `e`. One that stopped for good leaves the clock to a stand-in on wall time, from a seek
     /// to where it stood (unless one is pending): the decode thread restarts there, and the stand-in's first buffer
-    /// takes the seek as a fresh callback would, so the clock goes on and later seeks still complete.
+    /// (it waits for that restart, unless a callback still running acknowledged the seek: `tick`) takes the seek as a
+    /// fresh callback would, so the clock goes on and later seeks still complete.
     fn lost(self: &Arc<Shared>, e: &cpal::Error) {
         use cpal::ErrorKind::{DeviceNotAvailable, StreamInvalidated};
         if !matches!(e.kind(), DeviceNotAvailable | StreamInvalidated)
@@ -377,7 +469,8 @@ pub fn device(id: Option<&str>) -> Option<cpal::Device> {
     .or_else(|| h.default_output_device())
 }
 
-/// Plays the first AAC track of an MP4 on an output device ([`Player::open`]: the default). Starts paused.
+/// Plays the first AAC track of an MP4 on an output device ([`Player::open`]: the default), on two channels
+/// ([`Aac::stereo`]). Starts paused.
 pub struct Player {
     sh: Arc<Shared>,
     th: Option<thread::JoinHandle<()>>,
@@ -390,9 +483,10 @@ impl Player {
         Player::open_on(path, None)
     }
 
-    /// [`Player::open`] on output device `dev` (from [`device`]; None: the default), in the format [`Conv::on`] picks.
-    /// A stream that fails to build or start comes back as an `io::Error` holding the `cpal::Error` (`get_ref`);
-    /// file, track, decoder and missing device errors do not (the app's `player::lost` tells them apart by it).
+    /// [`Player::open`] on output device `dev` (from [`device`]; None: the default), in the format [`Conv::on`] picks
+    /// for two channels. A stream that fails to build or start comes back as an `io::Error` holding the `cpal::Error`
+    /// (`get_ref`); file, track, decoder and missing device errors do not (the app's `player::lost` tells them apart by
+    /// it).
     pub fn open_on(path: impl AsRef<Path>, dev: Option<cpal::Device>) -> io::Result<Player> {
         let mp4 = Mp4::open(path)?;
         let t = mp4
@@ -400,14 +494,12 @@ impl Player {
             .iter()
             .position(|t| matches!(t.codec, Codec::Aac { .. }))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no AAC track"))?;
-        let Codec::Aac { asc, .. } = &mp4.tracks[t].codec else {
-            unreachable!()
-        };
-        let aac = Aac::new(asc)?;
+        let aac = Aac::of(&mp4.tracks[t])?;
         let duration = mp4.tracks[t].secs();
         let dev = (dev.or_else(|| cpal::default_host().default_output_device()))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no audio output device"))?;
-        let cv = Conv::on(&dev, aac.rate, aac.ch)?;
+        // `feed` hands over `Aac::stereo`: a mono track too
+        let cv = Conv::on(&dev, aac.rate, CH)?;
         let sh = Shared::new(aac.rate, cv.rate, cv.ch);
         let cfg = cpal::StreamConfig {
             channels: cv.ch,
@@ -509,10 +601,15 @@ impl Drop for Player {
     }
 }
 
-/// Decode thread: keeps the ring full, restarts on seek requests. A packet goes through `cv` and waits for room.
+/// Decode thread: keeps the ring full, restarts on seek requests. A packet, on two channels ([`Aac::stereo`]), goes
+/// through `cv` and waits for room.
 fn feed(s: &Shared, mp4: &Mp4, t: usize, mut aac: Aac, mut cv: Conv) {
+    debug_assert_eq!(
+        cv.rs.ch, CH as usize,
+        "a stream picked for other than `Aac::stereo`"
+    );
     let (tr, len) = (&mp4.tracks[t], s.ring.len());
-    let (ts, rate, ch) = (tr.timescale as u64, s.rate as u64, aac.ch as usize);
+    let (ts, rate, ch) = (tr.timescale as u64, s.rate as u64, CH as usize);
     let (mut i, mut skip, mut cur, mut buf) = (0, 0u64, 0u32, vec![]);
     // the packet for the ring; whether the resampler's last frames followed the last one
     let (mut o, mut tail) = (vec![], false);
@@ -558,7 +655,7 @@ fn feed(s: &Shared, mp4: &Mp4, t: usize, mut aac: Aac, mut cv: Conv) {
             // a packet that fails to read or decode becomes silence of its duration: the clock keeps source time
             let n = ((x.dur as u64 * rate / ts) as usize * ch).min(zero.len());
             let pcm = match mp4.read(&x, &mut buf) {
-                Ok(()) => aac.decode(&buf).unwrap_or(&zero[..n]),
+                Ok(()) => aac.stereo(&buf).unwrap_or(&zero[..n]),
                 Err(_) => &zero[..n],
             };
             let d = (skip as usize * ch).min(pcm.len());
@@ -566,7 +663,8 @@ fn feed(s: &Shared, mp4: &Mp4, t: usize, mut aac: Aac, mut cv: Conv) {
             cv.run(&pcm[d..], &mut o);
         }
         let w = s.w.load(Relaxed);
-        if len - (w - s.r.load(Acquire)) < o.len() {
+        // saturating: a dead stream's stand-in may take an acknowledged seek's fence again, `r` a buffer back (`tick`)
+        if len.saturating_sub(w - s.r.load(Acquire)) < o.len() {
             nap(5);
             continue;
         }
@@ -581,8 +679,9 @@ fn feed(s: &Shared, mp4: &Mp4, t: usize, mut aac: Aac, mut cv: Conv) {
 /// The silent player's device: takes seek requests (the decode thread's part, when `seeks`) and fills silence for the
 /// wall time that passed (the callback's part). A dead stream's stand-in has a decode thread for the seeks.
 fn tick(s: &Shared, seeks: bool) {
-    let (mut p, mut out, mut cur) = (Play::default(), [0f32; 960], 0);
-    let (t0, mut done) = (Instant::now(), 0u64);
+    // buffers of up to 960 frames: `due` and `done` count frames, `fill` takes the stream's samples
+    let (mut p, mut out, mut cur) = (Play::default(), vec![0f32; 960 * s.ch], 0);
+    let (t0, mut done, mut wait) = (Instant::now(), 0u64, !seeks);
     while !s.quit.load(Relaxed) {
         let e = s.req.load(Acquire);
         if seeks && e != cur {
@@ -591,9 +690,19 @@ fn tick(s: &Shared, seeks: bool) {
             cur = e;
         }
         let due = (t0.elapsed().as_secs_f64() * s.out as f64) as u64;
+        // the stand-in starts on the seek `Shared::lost` left pending: until the decode thread takes it, the fence and
+        // base are an older seek's (`r` would go back laps behind `w`), so it waits, that time uncounted. Not once the
+        // seek is acknowledged (by a callback still running as the stream died): no restart comes then, and the first
+        // buffer takes that seek's fence and base again: `r` (`feed`'s room allows it) and the clock (`Clock::get`
+        // too: the seek is acknowledged) step back once, by up to that callback's last buffer
+        let a = s.ack.load(Acquire);
+        wait = wait && s.seen.load(Acquire) == a && a != e;
+        if wait {
+            done = due;
+        }
         while done < due {
-            let n = ((due - done) as usize).min(out.len());
-            p.fill(s, &mut out[..n], 0.0);
+            let n = ((due - done) as usize).min(out.len() / s.ch);
+            p.fill(s, &mut out[..n * s.ch], 0.0);
             done += n as u64;
         }
         thread::sleep(Duration::from_millis(2));
@@ -603,18 +712,25 @@ fn tick(s: &Shared, seeks: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{fixtures, samples};
+    use crate::tests::{fixtures, m4a, samples};
     use std::time::Instant;
 
-    fn snr(r: &[f32], x: &[f32]) -> f64 {
-        let (s, n) = r.iter().zip(x).fold((0f64, 0f64), |(s, n), (&a, &b)| {
-            (s + (a as f64).powi(2), n + (a as f64 - b as f64).powi(2))
-        });
-        10.0 * (s / n.max(1e-300)).log10()
+    /// SNR (dB) of `x` against `r` per channel, `ch` interleaved.
+    fn snrs(r: &[f32], x: &[f32], ch: usize) -> Vec<f64> {
+        let one = |c| {
+            let (r, x) = (r.iter().skip(c).step_by(ch), x.iter().skip(c).step_by(ch));
+            let (s, n) = r.zip(x).fold((0f64, 0f64), |(s, n), (&a, &b)| {
+                (s + (a as f64).powi(2), n + (a as f64 - b as f64).powi(2))
+            });
+            10.0 * (s / n.max(1e-300)).log10()
+        };
+        (0..ch).map(one).collect()
     }
 
-    /// Whole AAC track through our demuxer and decoder, and FFmpeg's decode of the same file.
-    fn decode_both(name: &str) -> (Vec<f32>, Vec<f32>) {
+    /// Whole AAC track through our demuxer and decoder (any channel count), and FFmpeg's decode of every packet of the
+    /// same file (its edit list ignored, as ours ignores it: X5 audio has none, some X6 originals' cut 3 frames); the
+    /// channel count.
+    fn decode_both(name: &str) -> (Vec<f32>, Vec<f32>, usize) {
         let p = samples().unwrap().join(name);
         let m = Mp4::open(&p).unwrap();
         let t = m
@@ -635,6 +751,7 @@ mod tests {
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         // through a pipe: tests decode the same file at the same time, a shared output file raced
         let o = std::process::Command::new("ffmpeg")
+            .args(["-ignore_editlist", "1"])
             .args(["-v", "error", "-i", p.to_str().unwrap()])
             .args(["-map", "0:a:0", "-f", "f32le", "-"])
             .output()
@@ -647,16 +764,21 @@ mod tests {
             .iter()
             .map(|c| f32::from_le_bytes(*c))
             .collect();
+        let secs = ours.len() as f64 / a.ch as f64 / a.rate as f64;
         println!(
-            "{name}: {} samples ({} ch, {} Hz) in {ms:.1} ms, ffmpeg {} samples",
+            "{name}: {} samples ({} ch, {} Hz) in {ms:.1} ms ({:.2} ms per s), ffmpeg {} samples",
             ours.len(),
             a.ch,
             a.rate,
+            ms / secs,
             r.len()
         );
-        (ours, r)
+        (ours, r, a.ch as usize)
     }
 
+    /// Our decode against FFmpeg's, per channel (the X5's 360° audio has channels about 20 dB apart: one SNR over all
+    /// would hide a bad quiet one). The X5's 2-channel recordings (v635, v627, v001) and 4-channel ones (360° audio:
+    /// v718, its proxy, v722); a file not in `X5_SAMPLES` is skipped.
     #[test]
     fn ambix_front_stereo_decode() {
         let mut cv = Conv::new(48000, 4, 48000, 2).unwrap();
@@ -675,15 +797,30 @@ mod tests {
 
     #[test]
     fn aac_matches_ffmpeg() {
-        if samples().is_none() {
-            return;
-        }
-        for name in ["v635.insv", "v635.lrv", "v627.insv"] {
-            let (ours, r) = decode_both(name);
+        let Some(d) = samples() else { return };
+        let rows = [
+            ("v635.insv", 2, None),
+            ("v635.lrv", 2, None),
+            ("v627.insv", 2, None),
+            ("v001.insv", 2, None),
+            ("v718.insv", 4, Some(427008)),
+            ("v718.lrv", 4, Some(427008)),
+            ("v722.insv", 4, None),
+        ];
+        for (name, n, frames) in rows {
+            if !d.join(name).exists() {
+                eprintln!("{name}: not in X5_SAMPLES: skipped");
+                continue;
+            }
+            let (ours, r, ch) = decode_both(name);
             assert_eq!(ours.len(), r.len(), "{name}");
-            let s = snr(&r, &ours);
-            println!("{name}: SNR {s:.1} dB");
-            assert!(s > 120.0, "{name}");
+            assert_eq!(ch, n, "{name}");
+            if let Some(f) = frames {
+                assert_eq!(ours.len(), f * ch, "{name}");
+            }
+            let s = snrs(&r, &ours, ch);
+            println!("{name}: SNR {s:.1?} dB");
+            assert!(s.iter().all(|&s| s > 120.0), "{name}");
         }
     }
 
@@ -692,7 +829,7 @@ mod tests {
     #[test]
     fn ring_seek_and_clock() {
         let Some(d) = samples() else { return };
-        let (full, _) = decode_both("v635.insv");
+        let (full, ..) = decode_both("v635.insv");
         let m = Mp4::open(d.join("v635.insv")).unwrap();
         let Codec::Aac { asc, .. } = &m.tracks[2].codec else {
             panic!()
@@ -863,13 +1000,10 @@ mod tests {
         assert_eq!(c.secs(), end / 48000.0, "paused");
     }
 
-    /// The decode thread for a stream at another rate and channel count (48 kHz stereo AAC on a 44.1 kHz mono device):
-    /// from a seek it hands over the track's decode from the target resampled and mixed down, bit-exact to its last
-    /// frames; the clock starts on the target and ends on the track's last frame. The track: two tones made with the
-    /// ffmpeg CLI (skipped without it).
-    #[test]
-    fn feed_resampled() {
-        let f = fixtures().join(format!("tones-{}.m4a", std::process::id()));
+    /// 3 s of two tones, 48 kHz stereo AAC, made with the ffmpeg CLI as `tones-<tag>-<pid>.m4a` in the fixtures (the
+    /// caller removes it); None without ffmpeg.
+    fn tones(tag: &str) -> Option<std::path::PathBuf> {
+        let f = fixtures().join(format!("tones-{tag}-{}.m4a", std::process::id()));
         let made = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
             .arg("aevalsrc=sin(2*PI*1000*t)/2|sin(2*PI*1500*t)/2:s=48000:d=3")
@@ -880,8 +1014,17 @@ mod tests {
             .is_ok_and(|s| s.success());
         if !made {
             eprintln!("ffmpeg could not make the tones: skipped");
-            return;
         }
+        made.then_some(f)
+    }
+
+    /// The decode thread for a stream at another rate and channel count (48 kHz stereo AAC on a 44.1 kHz mono device):
+    /// from a seek it hands over the track's decode from the target resampled and mixed down, bit-exact to its last
+    /// frames; the clock starts on the target and ends on the track's last frame. The track: `tones` (skipped without
+    /// ffmpeg).
+    #[test]
+    fn feed_resampled() {
+        let Some(f) = tones("resampled") else { return };
         let m = Mp4::open(&f).unwrap();
         let Codec::Aac { asc, .. } = &m.tracks[0].codec else {
             panic!()
@@ -935,12 +1078,111 @@ mod tests {
         assert!((last..=last + 1).contains(&end), "ends at {end}");
     }
 
+    /// What the decode thread hands over from a seek to frame `f0` to the end of the first track of `m`, its decoder
+    /// made as `Player::open_on` makes it (`Aac::of`), on a stream of `out` Hz and `och` channels.
+    fn fed(m: Mp4, f0: u64, out: u32, och: u16) -> Vec<f32> {
+        let a = Aac::of(&m.tracks[0]).unwrap();
+        let sh = Shared::new(48000, out, och);
+        sh.paused.store(false, Relaxed);
+        let (s, cv) = (sh.clone(), Conv::new(48000, CH, out, och).unwrap());
+        let th = thread::spawn(move || feed(&s, &m, 0, a, cv));
+        sh.target.store(f0, Relaxed);
+        sh.req.fetch_add(1, Release);
+        let (mut p, mut o, mut got) = (Play::default(), vec![0f32; 480 * och as usize], vec![]);
+        while p.ack != 1 {
+            p.fill(&sh, &mut o, 0.0);
+        }
+        loop {
+            let t0 = Instant::now();
+            while sh.w.load(Acquire) - sh.r.load(Acquire) < o.len() && !sh.eof.load(Acquire) {
+                assert!(t0.elapsed().as_secs() < 5, "decoder stalled");
+                thread::yield_now();
+            }
+            let n = (sh.w.load(Acquire) - sh.r.load(Acquire)).min(o.len());
+            if n == 0 {
+                break; // the end, all of it heard
+            }
+            p.fill(&sh, &mut o[..n], 0.0);
+            got.extend_from_slice(&o[..n]);
+        }
+        sh.quit.store(true, Relaxed);
+        th.join().unwrap();
+        got
+    }
+
+    /// The decode thread hears a track on two channels (`Aac::stereo`): a mono track on both sides, a stereo one as it
+    /// is, 360° audio (four channels) as W, its first, on both sides at the X5's gain, from a seek to the end bit-exact
+    /// with the decoder's planes. A mono track on a 44.1 kHz stream of one or of
+    /// two channels (macOS: a device's own format) plays as it did when the decode thread handed over its one channel
+    /// (`Conv` from one channel), sample for sample. The tracks: the workspace encoder's.
+    #[test]
+    fn feed_on_two() {
+        let f0 = 30000;
+        for ch in [1, 2, 4] {
+            let f = fixtures().join(format!("feed-{ch}-{}.m4a", std::process::id()));
+            let asc = m4a(&f, ch);
+            let m = Mp4::open(&f).unwrap();
+            let (mut a, mut b, mut planes) = (Aac::new(&asc).unwrap(), vec![], vec![]);
+            for s in &m.tracks[0].samples {
+                m.read(s, &mut b).unwrap();
+                planes.extend_from_slice(a.decode(&b).unwrap());
+            }
+            let c = ch as usize;
+            let two: Vec<f32> = planes
+                .chunks_exact(c)
+                .flat_map(|f| match c {
+                    4 => [foa::X5.w * f[0]; 2],
+                    _ => [f[0], f[c - 1]],
+                })
+                .collect();
+            let got = fed(Mp4::open(&f).unwrap(), f0, 48000, 2);
+            let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            println!(
+                "{ch} channel(s): {} frames from {f0}, peak {:.3}",
+                got.len() / 2,
+                got.iter().fold(0f32, |a, x| a.max(x.abs()))
+            );
+            assert_eq!(bits(&got), bits(&two[2 * f0 as usize..]), "{ch} channel(s)");
+            assert!(got.iter().any(|x| x.abs() > 0.1), "{ch} channel(s): silent");
+            if ch == 1 {
+                for och in [1, 2] {
+                    let mut was = vec![];
+                    let mut cv = Conv::new(48000, 1, 44100, och).unwrap();
+                    cv.run(&planes[f0 as usize..], &mut was);
+                    cv.finish(&mut was);
+                    let now = fed(Mp4::open(&f).unwrap(), f0, 44100, och);
+                    println!("mono on a 44.1 kHz stream of {och}: {} samples", now.len());
+                    assert_eq!(
+                        bits(&now),
+                        bits(&was),
+                        "mono on {och} channel(s) at 44.1 kHz"
+                    );
+                }
+            }
+            std::fs::remove_file(&f).unwrap();
+        }
+    }
+
+    /// A track the decoder refuses (a layout in a PCE) fails `Player::open_on` with `Aac::new`'s kind and text, no
+    /// stream error (the app's player plays the silent clock).
+    #[test]
+    fn open_refuses_pce() {
+        let f = fixtures().join(format!("open-pce-{}.m4a", std::process::id()));
+        let asc = m4a(&f, 0);
+        let e = Player::open_on(&f, None).err().unwrap();
+        std::fs::remove_file(&f).unwrap();
+        let n = Aac::new(&asc).err().unwrap();
+        println!("a PCE: {e}");
+        assert_eq!((e.kind(), e.to_string()), (n.kind(), n.to_string()));
+        assert!(e.get_ref().is_none_or(|x| !x.is::<cpal::Error>()));
+    }
+
     /// A packet that fails to decode becomes silence of its length: everything after it plays at its source time.
     #[test]
     fn bad_packet_keeps_time() {
         use std::io::{Seek, Write};
         let Some(d) = samples() else { return };
-        let (full, _) = decode_both("v635.lrv");
+        let (full, ..) = decode_both("v635.lrv");
         let bad = fixtures().join("bad_packet.lrv");
         std::fs::copy(d.join("v635.lrv"), &bad).unwrap();
         let m = Mp4::open(&bad).unwrap();
@@ -990,11 +1232,17 @@ mod tests {
     }
 
     /// A stream that stops for good (its device unplugged) leaves the clock to the stand-in: it goes on from where it
-    /// stood at wall-clock pace, and a later seek still completes. An error that leaves the stream running changes
-    /// nothing.
+    /// stood at wall-clock pace whatever the stream's channel count (stereo is the usual one; mono; four, which no
+    /// stream has today), and a later seek still completes. An error that leaves the stream running changes nothing.
     #[test]
     fn stream_lost() {
-        let sh = Shared::new(48000, 48000, 1);
+        for ch in [2, 1, 4] {
+            stream_lost_on(ch);
+        }
+    }
+
+    fn stream_lost_on(ch: u16) {
+        let sh = Shared::new(48000, 48000, ch);
         sh.eof.store(true, Relaxed); // an empty ring at the end: the clock runs on silence
         sh.paused.store(false, Relaxed);
         // the decode thread's part of a seek
@@ -1045,13 +1293,193 @@ mod tests {
         player.seek(5.0);
         let b = wait(&|v| v >= 5.0);
         println!(
-            "clock 1.0 → {a:.3} s over {wall:.3} s wall after the stream was lost; seek 5 → {b:.3}"
+            "{ch} ch: clock 1.0 → {a:.3} s over {wall:.3} s wall after the stream was lost; seek 5 → {b:.3}"
         );
-        assert!((a - 1.0 - wall).abs() < 0.05, "clock {a} after {wall} s");
-        assert!(b < 5.1, "{b}");
+        assert!(
+            (a - 1.0 - wall).abs() < 0.05,
+            "{ch} ch: clock {a} after {wall} s"
+        );
+        assert!(b < 5.1, "{ch} ch: {b}");
         drop(player);
         quit.store(true, Relaxed);
         feed.join().unwrap();
+    }
+
+    /// A stream lost after an earlier seek, the decode thread slow to take the stand-in's seek (a slow read, a nap):
+    /// the stand-in waits for it, so `r` never goes back to the earlier seek's fence, laps behind `w` (the decode
+    /// thread's room, `len − (w − r)`, would underflow), nor the clock to that seek's target.
+    #[test]
+    fn stream_lost_after_seek() {
+        let sh = Shared::new(48000, 48000, 2);
+        let len = sh.ring.len();
+        // seek 3 to 0 s, taken at w = 0; 10 laps on, the device stood at 10 s with 1000 samples left in the ring
+        let (w, r0, c0) = (10 * len, 10 * len - 1000, 480000);
+        for a in [&sh.req, &sh.seen, &sh.ack] {
+            a.store(3, Relaxed);
+        }
+        sh.w.store(w, Relaxed);
+        sh.r.store(r0, Relaxed);
+        sh.clock.store(c0, Relaxed);
+        sh.paused.store(false, Relaxed);
+        let watch = || {
+            let (r, c) = (sh.r.load(Acquire), sh.clock.load(Relaxed));
+            assert!(
+                r >= r0,
+                "r went back to {r}, {:.2} laps behind w",
+                (w - r) as f64 / len as f64
+            );
+            assert!(c >= c0, "clock went back to {c}");
+        };
+        sh.lost(&cpal::ErrorKind::DeviceNotAvailable.into());
+        // the stand-in passes every 2 ms; the decode thread takes the seek 30 ms late
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(30) {
+            watch();
+            thread::yield_now();
+        }
+        assert_eq!(sh.req.load(Relaxed), 4, "the stand-in's seek");
+        sh.base.store(sh.target.load(Relaxed), Relaxed);
+        sh.fence.store(w, Relaxed);
+        sh.seen.store(4, Release);
+        let c = Clock(sh.clone());
+        let v = loop {
+            watch();
+            if let Some(v) = c.get() {
+                break v;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(2),
+                "the seek never completed"
+            );
+            thread::yield_now();
+        };
+        println!(
+            "lost at 10 s after seek 3: the stand-in took seek 4 at {v} s, r {r0} → {}",
+            sh.r.load(Acquire)
+        );
+        assert!((v - 10.0).abs() < 1e-6, "{v}");
+        assert_eq!(
+            sh.clock.load(Relaxed),
+            c0,
+            "the seek's target (an empty ring holds it)"
+        );
+        assert_eq!(sh.r.load(Acquire), w, "the fresh fence");
+        drop(Player {
+            sh,
+            th: None,
+            _stream: None,
+            duration: 20.0,
+        });
+    }
+
+    /// A stream lost as a callback still ran, which acknowledged the stand-in's seek before the stand-in's next pass:
+    /// no restart comes, and the stand-in goes on (not waiting for one) at wall-clock pace from where the stream
+    /// stood; the time it waited is not caught up.
+    #[test]
+    fn stream_lost_seek_acked() {
+        let sh = Shared::new(48000, 48000, 2);
+        sh.eof.store(true, Relaxed); // an empty ring at the end: the clock runs on silence
+        sh.paused.store(false, Relaxed);
+        sh.clock.store(48000, Relaxed);
+        let c = Clock(sh.clone());
+        sh.lost(&cpal::ErrorKind::DeviceNotAvailable.into());
+        assert_eq!(sh.req.load(Relaxed), 1, "the stand-in's seek");
+        // the decode thread is 100 ms late: the stand-in waits
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(c.get(), None, "the seek is pending");
+        // it takes the seek, and the callback still running acknowledges it, both between two of the stand-in's passes
+        // (a pass between the two stores would see the restart, and the gate's `ack != req` would go untested)
+        let t1 = Instant::now();
+        sh.base.store(sh.target.load(Relaxed), Relaxed);
+        sh.fence.store(sh.w.load(Relaxed), Relaxed);
+        sh.seen.store(1, Release);
+        sh.ack.store(1, Release);
+        thread::sleep(Duration::from_millis(100));
+        let (a, wall) = (c.get().unwrap(), t1.elapsed().as_secs_f64());
+        println!(
+            "seek 1 acknowledged at 1 s by the dying callback: clock {a:.3} s {wall:.3} s later"
+        );
+        assert!(a > 1.05, "the stand-in never went on: clock {a}");
+        assert!((a - 1.0 - wall).abs() < 0.05, "clock {a} after {wall} s");
+        drop(Player {
+            sh,
+            th: None,
+            _stream: None,
+            duration: 10.0,
+        });
+    }
+
+    /// A stand-in that takes the fence of a seek the dying callback acknowledged (`tick`) moves `r` back by up to that
+    /// callback's last buffer, the ring maybe full: the decode thread waits for room again (its `len − (w − r)` would
+    /// underflow: a panic in debug builds; in release ones it wraps, and the decode thread writes the rest of the
+    /// track with no bound). The track: `tones`.
+    #[test]
+    fn feed_room_r_back() {
+        let Some(f) = tones("room") else { return };
+        let m = Mp4::open(&f).unwrap();
+        let Codec::Aac { asc, .. } = &m.tracks[0].codec else {
+            panic!()
+        };
+        let sh = Shared::new(48000, 48000, 2);
+        sh.paused.store(false, Relaxed);
+        let (s, a, len) = (sh.clone(), Aac::new(asc).unwrap(), sh.ring.len());
+        let cv = Conv::new(48000, 2, 48000, 2).unwrap();
+        let th = thread::spawn(move || feed(&s, &m, 0, a, cv));
+        let (w, r) = (|| sh.w.load(Acquire), || sh.r.load(Acquire));
+        let t0 = Instant::now();
+        let late = || {
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "the decode thread stalled"
+            )
+        };
+        // seek 1 to 0.5 s: the device's callback (50 ms buffers) acknowledges it and plays one buffer
+        sh.target.store(24000, Relaxed);
+        sh.req.fetch_add(1, Release);
+        let (mut cb, mut out) = (Play::default(), vec![0f32; 4800]);
+        while cb.ack != 1 {
+            cb.fill(&sh, &mut out, 0.0);
+        }
+        while w() - r() < out.len() {
+            late();
+            thread::yield_now();
+        }
+        cb.fill(&sh, &mut out, 0.0);
+        let f0 = sh.fence.load(Relaxed);
+        assert_eq!(r(), f0 + out.len());
+        // the decode thread fills the ring: no room for one more packet (2048 samples), nothing written for 30 ms
+        loop {
+            let w0 = w();
+            thread::sleep(Duration::from_millis(30));
+            if w() == w0 && len - (w0 - r()) < 4096 {
+                break;
+            }
+            late();
+        }
+        // the stream died; the stand-in's first buffer (2 ms) takes seek 1's fence again
+        let mut st = Play::default();
+        st.fill(&sh, &mut out[..192], 0.0);
+        let w1 = w();
+        println!(
+            "ring {len}: fence {f0}, callback to {}, stand-in back to {}, w {w1}",
+            f0 + 4800,
+            r()
+        );
+        assert!(w1 - r() > len, "r is not back past w − len");
+        thread::sleep(Duration::from_millis(30));
+        assert!(!th.is_finished(), "the decode thread died");
+        assert_eq!(w(), w1, "the decode thread wrote past the ring");
+        // the stand-in reads on; the decode thread writes again once r is past w − len, never more than the ring
+        while w() == w1 {
+            st.fill(&sh, &mut out[..1920], 0.0);
+            assert!(w() == w1 || w() - r() <= len, "w {} r {}", w(), r());
+            late();
+            thread::sleep(Duration::from_millis(1));
+        }
+        println!("the decode thread wrote again at r {}, w {}", r(), w());
+        sh.quit.store(true, Relaxed);
+        th.join().unwrap();
+        std::fs::remove_file(&f).unwrap();
     }
 
     /// The silent player's clock: holds at open and while paused, follows wall time while playing, lands exactly on
@@ -1103,15 +1531,16 @@ mod tests {
     #[test]
     fn plays_on_device() {
         let id = |d: &cpal::Device| d.id().unwrap().to_string();
-        let def = id(&device(None).unwrap());
+        let default = cpal::default_host().default_output_device().map(|d| id(&d));
+        assert_eq!(device(None).as_ref().map(id), default);
         assert_eq!(
-            id(&device(Some("x5desk")).unwrap()),
-            def,
+            device(Some("x5desk")).as_ref().map(id),
+            default,
             "an id that does not parse"
         );
         assert_eq!(
-            id(&device(Some("alsa:x5desk-none")).unwrap()),
-            def,
+            device(Some("alsa:x5desk-none")).as_ref().map(id),
+            default,
             "no such device"
         );
         let outs: Vec<String> = cpal::default_host()
@@ -1119,12 +1548,16 @@ mod tests {
             .unwrap()
             .filter_map(|d| d.id().ok().map(|i| i.to_string()))
             .collect();
-        println!("default {def}; outputs {outs:?}");
+        println!("default {default:?}; outputs {outs:?}");
         for o in &outs {
             assert_eq!(&id(&device(Some(o)).unwrap()), o);
         }
         let Some(d) = samples() else { return };
         let f = d.join("v635.insv");
+        let Some(def) = default else {
+            eprintln!("no default output device: playback not checked");
+            return;
+        };
         let p = Player::open_on(&f, device(Some(&def))).unwrap();
         p.volume(0.0);
         let (c, t0) = (p.clock(), Instant::now());
@@ -1140,6 +1573,68 @@ mod tests {
         // the player is on the device it was given: ALSA's OSS plugin without /dev/dsp does not open
         if outs.iter().any(|o| o == "alsa:oss") && !Path::new("/dev/dsp").exists() {
             assert!(Player::open_on(&f, device(Some("alsa:oss"))).is_err());
+        }
+    }
+
+    /// A mono track and 360° audio (four channels) open on the default device (paused, at volume 0: nothing is heard)
+    /// in the format `Conv::on` picks for `feed`'s two channels: the decode thread takes a seek and fills the ring (a
+    /// stream picked for another count trips `feed`'s check; a release build would play it at another speed).
+    /// Elsewhere than macOS the stream has two channels at the track's rate; macOS takes the device's own. Skipped
+    /// without a device or a stream on it.
+    #[test]
+    fn opens_on_two() {
+        for ch in [1, 4] {
+            opens(ch)
+        }
+    }
+
+    fn opens(tr: u16) {
+        let Some(dev) = device(None) else {
+            eprintln!("no output device: skipped");
+            return;
+        };
+        let f = fixtures().join(format!("open-{tr}-{}.m4a", std::process::id()));
+        m4a(&f, tr);
+        let p = match Player::open_on(&f, Some(dev)) {
+            Ok(p) => p,
+            Err(e) => {
+                std::fs::remove_file(&f).unwrap();
+                // a default device with no stream to open (ALSA's without a card or sound server) is skipped: the
+                // stream's error (`cpal::Error` inside), not the file's, the track's or the decoder's
+                if e.get_ref().is_some_and(|x| x.is::<cpal::Error>()) {
+                    eprintln!("no usable output stream ({e}): skipped");
+                    return;
+                }
+                panic!("{e}")
+            }
+        };
+        p.volume(0.0);
+        let (c, t0) = (p.clock(), Instant::now());
+        p.seek(1.0);
+        // the seek on the clock, and samples decoded after it in the ring (its fence is the seek's then)
+        let ran = loop {
+            if let Some(x) = c.get()
+                && p.sh.w.load(Acquire) >= p.sh.fence.load(Relaxed) + 4096
+            {
+                break Some(x);
+            }
+            if t0.elapsed().as_millis() > 2000 {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        let (ch, out, alive) = (p.sh.ch, p.sh.out, !p.th.as_ref().unwrap().is_finished());
+        drop(p);
+        std::fs::remove_file(&f).unwrap();
+        println!("{tr} channel(s) on a stream of {out} Hz × {ch}");
+        assert_eq!(
+            ran,
+            Some(1.0),
+            "{tr} channel(s): the seek or the samples never came"
+        );
+        assert!(alive, "the decode thread ended");
+        if cfg!(not(target_os = "macos")) {
+            assert_eq!((out, ch), (48000, 2));
         }
     }
 

@@ -5,10 +5,11 @@
 //! first init, or decodes wrongly, takes the child down instead of the host and its camera session; without `--gpu` an
 //! adapter that fails the check is passed over for the next: with an error inside the child (`video::Gpu::first`), one
 //! the child crashed or hung on by the host, which skips it in the next child ([`Agent::kid`]); the host opens the one
-//! the child passed (`passed_over` in its info and log says why). Two lanes, each an
-//! `export::Queue` on the one device: stills, and exports, so a still never waits behind an export. A job is the one
-//! the Export sheet would queue (`set_of` sets what its controls would, `span` and `clip_job` build it), written into
-//! the `.part` mcp reserved and strict: a picture that could not be decoded fails an export unless `allow_frozen`.
+//! the child passed (`passed_over` in its info and log says why). x5desk's window runs the same check at every start,
+//! before its device opens ([`Check`]). Two lanes, each an `export::Queue` on the one device: stills, and exports, so
+//! a still never waits behind an export. A job is the one the Export sheet would queue (`set_of` sets what its
+//! controls would, `span` and `clip_job` build it), written into the `.part` mcp reserved and strict: a picture that
+//! could not be decoded fails an export unless `allow_frozen`.
 //! A blurred job runs the screen's privacy pass first on its lane (`Job::pre`), the models held per searched frame;
 //! an auto framed one its auto framing before that, its flat view then along the path.
 //! `X5DESK_TEST=mcp-noattach` keeps burn off the device, as a failed attach would: RAFT and blur are off.
@@ -25,6 +26,7 @@ use mcp::render::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::{Cell, OnceCell},
     io::{BufRead, BufReader, Read},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
@@ -50,16 +52,20 @@ use std::os::unix::process::ExitStatusExt;
 /// The process's one engine: never dropped, so no lane is ever joined.
 static ENG: OnceLock<Arc<Agent>> = OnceLock::new();
 
-/// How long the self-test child may take, how often it is looked at, its stderr kept for the log at most.
+/// How long the self-test child may take, how often it is looked at (the window waits for it at every start: a look
+/// every 50 ms made its 65 ms on the Radeon 100), its stderr kept for the log at most.
 const CHILD: Duration = Duration::from_secs(20);
-const TICK: Duration = Duration::from_millis(50);
+const TICK: Duration = Duration::from_millis(5);
 const STDERR: usize = 16 << 10;
 /// A start that failed before the process had a device is tried again after the first, then after these.
 const RETRY: [Duration; 2] = [Duration::from_secs(60), Duration::from_secs(600)];
-/// Self-test crashes (a signal, a hang) after which GPU tools are off for the process.
+/// Self-test crashes (a signal, a code with no answer after naming an adapter, a hang) after which GPU tools are off
+/// for the process.
 const CRASHES: u32 = 3;
 /// The probe's readback within this.
 const PROBE: Duration = Duration::from_secs(5);
+/// How long [`Render::held`] waits for a start under way (halted by its host's end) to end.
+const HALTED: Duration = Duration::from_secs(5);
 /// `Agent::drv` once the process ends: no probe or trim starts.
 const ENDED: u32 = u32::MAX;
 /// The X5's lens side (the H.265 check's), the pixel check's side.
@@ -150,6 +156,8 @@ pub struct Agent {
     w: Arc<gpu::Watch>,
     /// starts that failed before the process had a device, and the self-test children that crashed or hung
     fails: AtomicU32,
+    /// a start failed after its device opened: that device stays with burn's runtime
+    leaked: AtomicBool,
     crashes: AtomicU32,
     /// the adapters a self-test child crashed or hung on, and how: later children pass over them ([`Agent::kid`])
     skip: Mutex<Vec<(r::Adapter, String)>>,
@@ -259,6 +267,7 @@ impl Agent {
             dev: OnceLock::new(),
             w: Arc::new(gpu::Watch::default()),
             fails: AtomicU32::new(0),
+            leaked: AtomicBool::new(false),
             crashes: AtomicU32::new(0),
             skip: Mutex::new(vec![]),
             lost: Mutex::new([None, None]),
@@ -318,6 +327,22 @@ impl Agent {
         i
     }
 
+    /// When a start that failed (`opened`: after its device opened; `crash`: its self-test child crashed) is tried
+    /// again: never once a device opened (a second device and attach would leak burn's runtime; that one stays with
+    /// it, [`Agent::held`]) or the children crashed [`CRASHES`] times, else after [`RETRY`]'s next wait.
+    fn failed(&self, opened: bool, crash: bool) -> Reopen {
+        if opened {
+            self.leaked.store(true, Relaxed);
+            return Reopen::Never;
+        }
+        let n = self.fails.fetch_add(1, Relaxed) as usize;
+        let c = self.crashes.fetch_add(crash as u32, Relaxed) + crash as u32;
+        match c >= CRASHES {
+            true => Reopen::Never,
+            false => Reopen::After(RETRY[n.min(1)]),
+        }
+    }
+
     fn ready(&self) -> Option<Arc<Ready>> {
         match &*lock(&self.st) {
             Eng::Ready(rd) => Some(rd.clone()),
@@ -331,7 +356,7 @@ impl Agent {
     fn open(&self, s: &Start, opened: &AtomicBool) -> Result<Arc<Ready>, Fail> {
         let t0 = Instant::now();
         let kid = match &s.child {
-            Some(exe) => Some(self.kid(exe, s, video::PICK.get().is_some())?),
+            Some(exe) => Some(self.kid(exe, s, video::PICK.get().map(String::as_str), &[])?),
             None => None,
         };
         if s.halt.load(Relaxed) {
@@ -339,19 +364,14 @@ impl Agent {
         }
         let p = gpu::Policy::Log(self.w.clone());
         // the adapter the child passed, never one it passed over
-        let take = |a: &wgpu::AdapterInfo| {
-            (kid.as_ref())
-                .is_none_or(|k| (k.vendor, k.device, &k.driver) == (a.vendor, a.device, &drv(a)))
-        };
-        let (g, a) = gpu::open(s.cubecl.as_deref(), p, !self.noattach, take)
+        let take = |a: &wgpu::AdapterInfo| kid.as_ref().is_none_or(|k| named(k) == adapter(a));
+        let (g, a) = gpu::open(s.cubecl.as_deref(), p, !self.noattach, take, None)
             .map_err(|e| Fail::at(Some(1), hint(e)))?;
         opened.store(true, Relaxed);
         let cx = ::export::scoped(&g.device, || Ok(stitch::Ctx::new(&g.device, &g.queue)))
             .map_err(|e| Fail::at(Some(2), e))?;
         let mut info = base(&g);
-        let same = |k: &GpuInfo| {
-            (k.vendor, k.device, &k.driver) == (info.vendor, info.device, &info.driver)
-        };
+        let same = |k: &GpuInfo| named(k) == named(&info);
         (info.decode, info.encode) = match kid.filter(same) {
             Some(k) => {
                 // the child's passing over, which this open (on its adapter alone) didn't see
@@ -384,17 +404,24 @@ impl Agent {
         }))
     }
 
-    /// The self-test child ([`child`]) with the skip list. One that crashed, hung or ended without an answer on an
-    /// adapter it named (unless `strict`: `--gpu`'s one adapter) puts it on the list and runs again at once without it,
-    /// as an adapter that fails with an error is passed over inside the child, until [`CRASHES`] children crashed; the
-    /// skipped ones lead its passing over, and a failure's why. A child that named none found every adapter skipped:
-    /// the list is emptied, so the schedule's next start ([`RETRY`]) tries them all again.
-    fn kid(&self, exe: &Path, s: &Start, strict: bool) -> Result<GpuInfo, Fail> {
+    /// The self-test child ([`child`]) on `pick` (`--gpu`'s adapter, that one alone) with the skip list, `avoid`
+    /// passed over too, unsaid. One that crashed, hung or ended without an answer on an adapter it named (unless on
+    /// `pick`) puts it on the list and runs again at once without it, as an adapter that fails with an error is passed
+    /// over inside the child, until [`CRASHES`] children crashed; the skipped ones lead its passing over, and a
+    /// failure's why. A child that named none found every adapter skipped: the start fails with their crashes, hangs
+    /// and exits (no step), and the list is emptied, so the schedule's next start ([`RETRY`]) tries them all again.
+    fn kid(
+        &self,
+        exe: &Path,
+        s: &Start,
+        pick: Option<&str>,
+        avoid: &[r::Adapter],
+    ) -> Result<GpuInfo, Fail> {
         loop {
             let (ids, over): (Vec<_>, Vec<_>) = (lock(&self.skip).iter())
                 .map(|(a, w)| (a.clone(), format!("{}: {w}", a.name)))
                 .unzip();
-            match child(exe, &ids, &s.halt, &s.log) {
+            match child(exe, pick, &[avoid, &ids].concat(), &s.halt, &s.log) {
                 Ok(mut i) => {
                     let w: Vec<_> = over.into_iter().chain(i.passed_over.map(|b| *b)).collect();
                     i.passed_over = (!w.is_empty()).then(|| Box::new(w.join("; ")));
@@ -405,7 +432,7 @@ impl Agent {
                     on: Some(a),
                     why,
                     ..
-                }) if !strict && self.crashes.load(Relaxed) + 1 < CRASHES => {
+                }) if pick.is_none() && self.crashes.load(Relaxed) + 1 < CRASHES => {
                     self.crashes.fetch_add(1, Relaxed);
                     (s.log)(format!(
                         "{why} on {}: passed over, the check runs again without it",
@@ -419,8 +446,21 @@ impl Agent {
                     crash,
                     on,
                 }) => {
-                    if !crash && on.is_none() {
+                    let every = !crash && on.is_none();
+                    if every {
                         lock(&self.skip).clear()
+                    }
+                    // every adapter skipped (one alone: it crashed, hung or ended without an answer): their crashes,
+                    // not the child's "no GPU to try" at a step that didn't run; counted already
+                    if every && !over.is_empty() {
+                        let n: Vec<_> = ids.iter().map(|a| a.name.as_str()).collect();
+                        (s.log)(format!("the GPU check without {}: {why}", n.join(", ")));
+                        return Err(Fail::At {
+                            step: None,
+                            why: over.join("; "),
+                            crash,
+                            on,
+                        });
                     }
                     let why = match over.is_empty() {
                         true => why,
@@ -503,6 +543,27 @@ impl std::fmt::Display for Step {
 /// An adapter's driver as [`GpuInfo`] has it.
 fn drv(a: &wgpu::AdapterInfo) -> String {
     format!("{} {}", a.driver, a.driver_info).trim().into()
+}
+
+/// An adapter as the child names it and the host tells adapters apart: by name too, as Metal reports vendor 0, device 0
+/// and no driver for every adapter.
+fn adapter(a: &wgpu::AdapterInfo) -> r::Adapter {
+    r::Adapter {
+        name: a.name.clone(),
+        vendor: a.vendor,
+        device: a.device,
+        driver: drv(a),
+    }
+}
+
+/// The adapter `i` ran on, as [`adapter`] has it.
+fn named(i: &GpuInfo) -> r::Adapter {
+    r::Adapter {
+        name: i.adapter.clone(),
+        vendor: i.vendor,
+        device: i.device,
+        driver: i.driver.clone(),
+    }
 }
 
 /// What the device is, before its caps: the adapter, the driver, the texture limit, the variables that choose it,
@@ -610,29 +671,23 @@ fn encode(_g: &Gpu, say: &dyn Fn(String)) -> Vec<r::Cap> {
     Vec::new()
 }
 
-#[cfg(unix)]
-fn was_signaled(status: &std::process::ExitStatus) -> bool {
-    status.signal().is_some()
-}
-
-#[cfg(not(unix))]
-fn was_signaled(_status: &std::process::ExitStatus) -> bool {
-    false
-}
-
-/// The self-test in a child, `<exe> mcp gpu-check` (on `--gpu`'s adapter, `skip` passed over): its stdin a pipe (it
-/// ends at its EOF, so a host that is killed takes it along), its stdout's last line read back (the adapter it named
-/// before that in the failure), its stderr (16 KiB of it) and its pass into `log`; killed after [`CHILD`] or once
-/// `halt` is set.
+/// The self-test in a child, `<exe> mcp gpu-check` (on `pick`, as `--gpu` takes it, `skip` passed over): its stdin a
+/// pipe (it ends at its EOF, so a host that is killed takes it along), its stdout's last line read back (the adapter
+/// it named before that in the failure), its stderr (16 KiB of it) and its pass into `log`; killed after [`CHILD`] or
+/// once `halt` is set. It gets its stdio only and what the host inherited (`child::stdio_only`): no client's
+/// socket or the endpoint's listener, which on macOS another thread may be making just then.
 fn child(
     exe: &Path,
+    pick: Option<&str>,
     skip: &[r::Adapter],
     halt: &AtomicBool,
     log: &Arc<dyn Fn(String) + Send + Sync>,
 ) -> Result<GpuInfo, Fail> {
-    let mut c = Command::new(exe)
+    let mut c = Command::new(exe);
+    ::child::stdio_only(&mut c);
+    let mut c = c
         .args(["mcp", "gpu-check"])
-        .args(video::PICK.get().map(|w| format!("--gpu={w}")))
+        .args(pick.map(|w| format!("--gpu={w}")))
         .args(skip.iter().map(|a| format!("--skip={}", json!(a))))
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
@@ -645,11 +700,13 @@ fn child(
     let _ = thread::Builder::new()
         .name("x5-gpu-out".into())
         .spawn(move || {
-            let mut s = String::new();
-            if let Some(o) = out {
-                let _ = o.take(1 << 20).read_to_string(&mut s);
+            let Some(o) = out else { return };
+            for x in BufReader::new(o.take(1 << 20))
+                .split(b'\n')
+                .map_while(Result::ok)
+            {
+                let _ = tx.send(x);
             }
-            let _ = tx.send(s);
         });
     let l = log.clone();
     let _ = thread::Builder::new()
@@ -690,7 +747,16 @@ fn child(
             }
         }
     };
-    let line = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    // its lines up to its stdout's end, or those read 2 s after its own: another process may hold the pipe open
+    // longer (a child another thread is starting has a copy of every descriptor from its fork to its exec)
+    let end = Instant::now() + Duration::from_secs(2);
+    let line = std::iter::from_fn(|| {
+        rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+            .ok()
+    })
+    .map(|x| String::from_utf8_lossy(&x).into_owned())
+    .collect::<Vec<_>>()
+    .join("\n");
     let on = mcp::cli::gpu_trying(&line);
     let last = line.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
     let crash = |why: String| Fail::At {
@@ -704,7 +770,7 @@ fn child(
             "the GPU check hung (no answer in {} s)",
             CHILD.as_secs()
         ))),
-        Some(s) if was_signaled(&s) => Err(crash(format!("the GPU check crashed ({s})"))),
+        Some(s) if signalled(&s) => Err(crash(format!("the GPU check crashed ({s})"))),
         // a code with no answer after the adapter it named: ended on it (a driver's exit(), an abort made a code), as a
         // crash; its own failure answers first
         Some(s) if !s.success() && mcp::cli::gpu_trying(last).is_some() => Err(crash(format!(
@@ -722,6 +788,198 @@ fn child(
                 t0.elapsed().as_millis()
             ));
             Ok(i)
+        }
+    }
+}
+
+/// What the window's start check found ([`window`]): the adapter that passed (why the ones before it did not in its
+/// `passed_over`), or why none did, and then the adapters a child crashed or hung on (how), which the window passes
+/// over.
+struct Checked {
+    got: Result<GpuInfo, String>,
+    no: Vec<(r::Adapter, String)>,
+}
+
+impl Checked {
+    /// Whether the window may take adapter `a`: the one that passed; none passing, any but [`Checked::no`]'s.
+    fn take(&self, a: &wgpu::AdapterInfo) -> bool {
+        match &self.got {
+            Ok(i) => named(i) == adapter(a),
+            Err(_) => !self.no.iter().any(|x| x.0 == adapter(a)),
+        }
+    }
+
+    /// Why the adapters before the one the window takes were passed over (`<name>: <why>`, `; ` between).
+    fn over(&self) -> Option<String> {
+        let v: Vec<_> = match &self.got {
+            Ok(i) => i.passed_over.iter().map(|w| w.to_string()).collect(),
+            Err(_) => (self.no.iter())
+                .map(|(a, w)| format!("{}: {w}", a.name))
+                .collect(),
+        };
+        (!v.is_empty()).then(|| v.join("; "))
+    }
+
+    /// What the window says of it ([`gpu::CHECK`]): the first adapter passed over and its why: the one this start would
+    /// have taken (the crashes lead the passing over, so after an error on it and a crash on the next in the same
+    /// child, the crashed one); none passing, why, and `--gpu`'s value (`flag`) when it chose the one.
+    fn failed(&self, flag: Option<&str>) -> Option<gpu::Failed> {
+        match &self.got {
+            Ok(i) => {
+                let e = i.passed_over.as_ref()?.split("; ").next()?;
+                let (n, w) = e.split_once(": ")?;
+                Some(gpu::Failed::Over(n.into(), w.into()))
+            }
+            Err(w) => Some(gpu::Failed::Anyway(w.clone(), flag.map(Into::into))),
+        }
+    }
+}
+
+/// The window's start check (the user, 2026-12-16: "Do the test on every start."): the host's child and skip list
+/// ([`Agent::kid`]) on the adapter the window would take: `--gpu`'s (`pick`, not `prefer`) alone; else the Settings
+/// pick (`prefer`) alone and, when it fails, Automatic's order without it; else Automatic's. `avoid` (the GPU lost last
+/// time, which the window comes up without) is never tried, nor the pick naming it. None passing, the window starts
+/// anyway (an error shown in a window beats none) on what it would take without the check, but for the adapters a
+/// child crashed or hung on while the one the last child failed on is left: the host's rule, a crashed adapter is
+/// not tried again while another is, even one failing with errors only.
+fn window(
+    exe: &Path,
+    s: &Start,
+    pick: Option<&str>,
+    prefer: bool,
+    avoid: &[r::Adapter],
+) -> Checked {
+    let a = Agent::new(true);
+    let pick = pick.filter(|_| !prefer || avoid.is_empty());
+    let mut got = a.kid(exe, s, pick, avoid);
+    // the Settings pick failed: Automatic's order without it, which its failure leads in the passing over
+    let mut erred = None;
+    if let (true, Some(_), Err(Fail::At { why, on, crash, .. })) = (prefer, pick, &got) {
+        if let Some(on) = on {
+            lock(&a.skip).push((on.clone(), why.clone()));
+            erred = (!crash).then(|| on.clone());
+        }
+        got = a.kid(exe, s, None, avoid);
+    }
+    let (why, on) = match got {
+        Ok(i) => {
+            return Checked {
+                got: Ok(i),
+                no: vec![],
+            };
+        }
+        Err(Fail::At { why, on, .. }) => (why, on),
+        Err(Fail::Halted) => ("halted".into(), None),
+    };
+    let no: Vec<_> = (lock(&a.skip).iter())
+        .filter(|x| Some(&x.0) != erred.as_ref())
+        .cloned()
+        .collect();
+    let left = on.is_some_and(|o| !no.iter().any(|x| x.0 == o));
+    (s.log)(match pick.filter(|_| !prefer) {
+        Some(w) => format!(
+            "--gpu {w}: the GPU check failed ({why}): the window starts on it anyway, as --gpu asks"
+        ),
+        None => format!("no GPU passed the GPU check ({why}): the window starts anyway"),
+    });
+    Checked {
+        got: Err(why),
+        no: if left { no } else { vec![] },
+    }
+}
+
+/// The window's start check ([`window`]) on a thread of its own from before the window lists its adapters, awaited at
+/// the first one it would take ([`Check::take`]): the child runs while the window's own instance loads the drivers.
+pub struct Check {
+    run: Cell<Option<thread::JoinHandle<(Checked, Duration)>>>,
+    got: OnceCell<Checked>,
+}
+
+impl Check {
+    /// The check on the adapter the window takes (`video::PICK`, `video::PREFER`), `lost` (the GPU lost last time,
+    /// which this start comes up without) never tried.
+    pub fn start(lost: Option<&gpu::Lost>) -> Check {
+        let none = |why: String| {
+            eprintln!("x5desk: {why}: the window starts without it");
+            let got = Checked {
+                got: Err(why),
+                no: vec![],
+            };
+            Check {
+                run: Cell::new(None),
+                got: OnceCell::from(got),
+            }
+        };
+        let Some(exe) = mcp::cli::exe() else {
+            return none("the GPU check: this executable's path is unknown".into());
+        };
+        let (pick, prefer) = (video::PICK.get().cloned(), video::PREFER.load(Relaxed));
+        let (lost, t0) = (lost.cloned(), Instant::now());
+        let h = thread::Builder::new()
+            .name("x5-gpu-check".into())
+            .spawn(move || {
+                // the lost GPU as the child names it, when it is here (the adapters listed only then)
+                let avoid: Vec<_> = match &lost {
+                    Some(l) => (video::infos().iter())
+                        .filter(|x| l.is(&x.0))
+                        .map(|x| adapter(&x.0))
+                        .collect(),
+                    None => vec![],
+                };
+                let s = Start {
+                    cubecl: None,
+                    child: Some(exe.clone()),
+                    log: Arc::new(|l| eprintln!("x5desk: {l}")),
+                    halt: Arc::new(AtomicBool::new(false)),
+                };
+                let c = window(&exe, &s, pick.as_deref(), prefer, &avoid);
+                (c, t0.elapsed())
+            });
+        match h {
+            Ok(h) => Check {
+                run: Cell::new(Some(h)),
+                got: OnceCell::new(),
+            },
+            Err(e) => none(format!("the GPU check's thread: {e}")),
+        }
+    }
+
+    /// Its answer, awaited once.
+    fn get(&self) -> &Checked {
+        self.got.get_or_init(|| {
+            let h = (self.run.take()).expect("a check without an answer runs");
+            let w = Instant::now();
+            match h.join() {
+                Ok((c, d)) => {
+                    eprintln!(
+                        "x5desk: the GPU check took {} ms, the start waited {} ms for it",
+                        d.as_millis(),
+                        w.elapsed().as_millis()
+                    );
+                    c
+                }
+                Err(p) => Checked {
+                    got: Err(format!("the GPU check panicked: {}", r::panicked(&*p))),
+                    no: vec![],
+                },
+            }
+        })
+    }
+
+    /// Whether the window may take adapter `a` ([`Checked::take`]), the check's answer awaited first.
+    pub fn take(&self, a: &wgpu::AdapterInfo) -> bool {
+        self.get().take(a)
+    }
+
+    /// The window's device `g` opened: the check's passing over leads its own; what it failed on, for Settings'
+    /// Graphics and alert (`gpu::CHECK`).
+    pub fn seal(&self, g: &mut Gpu) {
+        let c = self.get();
+        let w: Vec<_> = c.over().into_iter().chain(g.passed_over.take()).collect();
+        g.passed_over = (!w.is_empty()).then(|| w.join("; "));
+        let flag = video::PICK.get().filter(|_| !video::PREFER.load(Relaxed));
+        if let Some(f) = c.failed(flag.map(String::as_str)) {
+            _ = gpu::CHECK.set(f)
         }
     }
 }
@@ -923,18 +1181,7 @@ impl Render for Agent {
             Err(Fail::At {
                 step, why, crash, ..
             }) => {
-                let reopen = match opened.load(Relaxed) {
-                    // a second device and attach would leak burn's runtime: final for the process
-                    true => Reopen::Never,
-                    false => {
-                        let n = self.fails.fetch_add(1, Relaxed) as usize;
-                        let c = self.crashes.fetch_add(crash as u32, Relaxed) + crash as u32;
-                        match c >= CRASHES {
-                            true => Reopen::Never,
-                            false => Reopen::After(RETRY[n.min(1)]),
-                        }
-                    }
-                };
+                let reopen = self.failed(opened.load(Relaxed), crash);
                 let n = step.map_or(String::new(), |n| format!(" at self-test step {n}"));
                 (s.log)(format!("the GPU did not start{n}: {why}{}", set(&env())));
                 let why = match (crash, &reopen) {
@@ -1000,15 +1247,8 @@ impl Render for Agent {
         // steps 2-5 on each adapter whose device opens (step 1) until one passes
         let (g, (dec, enc)) = Gpu::first(
             |k, a| {
-                let a = r::Adapter {
-                    name: a.name.clone(),
-                    vendor: a.vendor,
-                    device: a.device,
-                    driver: drv(a),
-                };
-                if (skip.iter())
-                    .any(|s| (s.vendor, s.device, &s.driver) == (a.vendor, a.device, &a.driver))
-                {
+                let a = adapter(a);
+                if skip.contains(&a) {
                     return false;
                 }
                 on(&a);
@@ -1230,6 +1470,56 @@ impl Render for Agent {
                 crate::ai::MODELS.trim();
             });
         }
+    }
+
+    /// Its device once it opened one (kept for good, a `Dead` engine's too), also one a failed start left with burn's
+    /// runtime; not after self-test crashes alone (no device: an exec would only reset the crash count and the skip
+    /// list). A start under way, halted by the host's end, is waited for up to [`HALTED`] (its self-test child reaped;
+    /// it may still open the device): still starting then, held (not known to be stuck; it may open the device after).
+    /// Not held while a thread may stay in the driver for good ([`Agent::stays`]).
+    fn held(&self) -> bool {
+        self.held_in(HALTED)
+    }
+}
+
+impl Agent {
+    /// [`Render::held`] with its waits bounded by `bound`.
+    fn held_in(&self, bound: Duration) -> bool {
+        let end = Instant::now() + bound;
+        let mut st = lock(&self.st);
+        while matches!(*st, Eng::Starting) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            st = (self.cv.wait_timeout(st, left))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(st);
+        !self.stays(end) && (self.dev.get().is_some() || self.leaked.load(Relaxed))
+    }
+
+    /// Whether a thread may stay in the driver for good: a lane wedged (its job past its bound), or driver work outside
+    /// the lanes (a probe, a trim) still counted at `end`. An exec waits for every other thread to end (Linux's execve:
+    /// one in an uninterruptible driver wait too), so the front answers on through the window instead, as before
+    /// stage 6. Only reads (not [`Agent::busy`], which ends driver work for the process).
+    fn stays(&self, end: Instant) -> bool {
+        let wedged = |rd: &Ready| {
+            [&rd.still, &rd.export]
+                .iter()
+                .any(|l| lock(&l.wedged).is_some())
+        };
+        if self.dev.get().is_some_and(|rd| wedged(rd)) {
+            return true;
+        }
+        while !matches!(self.drv.load(Acquire), 0 | ENDED) {
+            if Instant::now() >= end {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
     }
 }
 
@@ -1538,11 +1828,12 @@ impl Run for AgentRun {
     }
 }
 
-/// The catalog from this screen's tables (built once): its presets, sizes (360 videos without the photos' 11904),
-/// codecs, rates and ranges; the looks, the editor's adjustments, the stabilisation modes, the player's flat
-/// projections; the still's preset-free defaults; the blur targets and the pass's stride; the denoise and wind filter
-/// strengths; what agents can't do yet.
-fn catalog() -> Catalog {
+/// The catalog from this screen's tables (the engine builds it once): its presets, sizes (360 videos without the
+/// photos' 11904), codecs, rates and ranges; the looks, the editor's adjustments, the stabilisation modes, the player's
+/// flat projections; the still's preset-free defaults; the blur targets and the pass's stride; the denoise and wind
+/// filter strengths; what agents can't do yet. Tables only, no engine: the window's agents' host lists the GPU tools
+/// from it while its renders run in a worker process (`mcp::remote::Remote`).
+pub fn catalog() -> Catalog {
     let range = |min: f64, max: f64, d: Option<f64>| r::Range {
         min,
         max,
@@ -1906,6 +2197,17 @@ fn settings(
         }
     }
     s
+}
+
+/// Whether the child was ended by a signal (never on Windows).
+#[cfg(unix)]
+fn signalled(s: &std::process::ExitStatus) -> bool {
+    std::os::unix::process::ExitStatusExt::signal(s).is_some()
+}
+
+#[cfg(not(unix))]
+fn signalled(_: &std::process::ExitStatus) -> bool {
+    false
 }
 
 #[cfg(test)]

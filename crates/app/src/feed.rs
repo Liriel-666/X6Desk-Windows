@@ -36,7 +36,7 @@ use video::{Decoder, Gpu, Ring, decode::OUT};
 pub use crate::live::mono;
 
 /// A decoded picture: decoder frame, camera ms (0 for the first ones after the camera booted), when its packet
-/// arrived and when its decode finished (CLOCK_MONOTONIC ns).
+/// arrived and when its decode finished (mono ns).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pic {
     pub f: u64,
@@ -155,7 +155,7 @@ struct Hold {
     late: [i64; 32],
     nl: usize,
     /// when a consumer that can draw last took, when the outputs did, when the last video packet came
-    /// (CLOCK_MONOTONIC ns)
+    /// (mono ns)
     took: u64,
     out: u64,
     last: u64,
@@ -163,7 +163,7 @@ struct Hold {
 }
 
 impl Hold {
-    /// Camera ns → CLOCK_MONOTONIC: the fastest of the last 32 deliveries (packet arrival and decode), and the slowest
+    /// Camera ns → mono: the fastest of the last 32 deliveries (packet arrival and decode), and the slowest
     /// at most two frame periods behind it (what the ring holds beside the held picture and the one being decoded),
     /// which pictures are due at. A window, not the fastest ever: the two clocks drift apart.
     fn lag(&self) -> Option<[i64; 2]> {
@@ -504,7 +504,7 @@ struct Stamp {
 }
 
 /// What the viewer measures: when the first picture was taken (by it or a live output), pictures it drew, stitch
-/// time (GPU), latency from the packet's arrival and from the capture (camera clock mapped onto CLOCK_MONOTONIC), all
+/// time (GPU), latency from the packet's arrival and from the capture (camera clock mapped onto mono), all
 /// ms.
 #[derive(Clone, Default)]
 pub struct Stats {
@@ -540,7 +540,7 @@ pub struct Feed {
     tgt: Option<Tgt>,
     stamp: Option<Stamp>,
     pub stats: Stats,
-    /// CLOCK_MONOTONIC ns − camera ns: from READ_SETTINGS `media_clock` round trips
+    /// mono ns − camera ns: from READ_SETTINGS `media_clock` round trips
     pub off: Option<i64>,
     /// packets the link dropped because the decode thread fell behind
     pub lost: Arc<AtomicU64>,
@@ -978,7 +978,7 @@ impl crate::live::Source for Feed {
         None
     }
 
-    fn audio(&mut self, _: &mut dyn FnMut(u64, &[u8])) {}
+    fn audio(&mut self, _: &mut dyn FnMut(Option<u64>, &[u8])) {}
 
     fn aim(&mut self) -> Option<(&mut View, u64, [u32; 2])> {
         let n = self.h.lock().unwrap().held.map_or(0, |p| p.f + 1);

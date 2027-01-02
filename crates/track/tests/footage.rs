@@ -385,7 +385,7 @@ impl Rig {
     fn view(&self, g: &Gpu, p: &Pose, v: &View) -> Vec<u8> {
         self.pv.pose(p);
         let mut enc = g.dev.create_command_encoder(&Default::default());
-        self.pv.colour(&mut enc, [&self.src[0], &self.src[1]]);
+        self.pv.colour(&mut enc, [&self.src[0], &self.src[1]], false);
         let tv = self.view.create_view(&Default::default());
         self.pv
             .render(&mut enc, &tv, [VW, VH], v, [&self.src[0], &self.src[1]]);

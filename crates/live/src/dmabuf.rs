@@ -19,6 +19,7 @@ use std::{
     iter,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 use video::{
     Error::{self, Bad},
@@ -209,6 +210,8 @@ pub struct Image {
     wait: vk::Semaphore,
     /// the submit that carries (or follows) `wait`'s last import: it must have run before the next import
     imported: Mutex<Option<wgpu::SubmissionIndex>>,
+    /// `release`'s last sync_file, and when
+    sent: Mutex<Option<(OwnedFd, Instant)>>,
     /// the queue family a consumer reads from: foreign, or external without VK_EXT_queue_family_foreign
     pub(crate) fam: u32,
     gfx: u32,
@@ -418,6 +421,7 @@ impl Image {
                 done,
                 wait,
                 imported: Mutex::new(None),
+                sent: Mutex::new(None),
                 fam: match g.ext.contains(&ext::queue_family_foreign::NAME) {
                     true => vk::QUEUE_FAMILY_FOREIGN_EXT,
                     false => vk::QUEUE_FAMILY_EXTERNAL,
@@ -549,7 +553,15 @@ impl Image {
             .handle_type(SYNC_FD);
         let sf = unsafe { OwnedFd::from_raw_fd(self.sem.get_semaphore_fd(&info)?) };
         attach(self.fd.as_raw_fd(), sf.as_raw_fd())?;
+        *self.sent.lock().unwrap() = sf.try_clone().ok().map(|f| (f, Instant::now()));
         Ok(sf)
+    }
+
+    /// Whether the GPU still hasn't finished the frame last released, at least `by` ago. Asks that frame's own
+    /// sync_file, not the DMA-BUF: a reader's submits can put write fences there too (amdgpu's implicit sync).
+    pub fn late(&self, by: Duration) -> bool {
+        (self.sent.lock().unwrap().as_ref())
+            .is_some_and(|(f, t)| t.elapsed() >= by && !ready(f.as_raw_fd(), libc::POLLIN))
     }
 }
 

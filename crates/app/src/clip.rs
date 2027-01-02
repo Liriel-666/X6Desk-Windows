@@ -591,6 +591,7 @@ fn run(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use child::Only;
 
     /// The preview reduction stops where the picture would get smaller than 270 lines.
     #[test]
@@ -795,6 +796,7 @@ pub(crate) mod tests {
     /// FFmpeg's NV12 (P010 when `deep`) of frame `k` (presentation order) of video stream `t` (test tool).
     fn ffmpeg(p: &Path, t: usize, k: usize, deep: bool) -> Vec<u8> {
         let o = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-i"])
             .arg(p)
             .args([
@@ -901,17 +903,32 @@ pub(crate) mod tests {
         }
     }
 
-    /// Makes `p` with the ffmpeg CLI (test tool): 200 frames of 640 × 360 at 25 fps, frame n's number burned in as
-    /// digits and in binary along the top (`number`), encoded with `enc`. False, with a note, when ffmpeg is missing
-    /// or cannot make it (an encoder or filter it lacks, drawtext without fontconfig).
+    /// Makes `p` with the ffmpeg CLI (test tool): 200 frames of 640 × 360 at 25 fps, frame n's number burned in
+    /// binary along the top (`number`) and as digits where ffmpeg has drawtext, encoded with `enc`. False, with a
+    /// note, when ffmpeg is missing or cannot make it (an encoder or filter it lacks, drawtext without fontconfig).
     pub(crate) fn numbered(p: &Path, enc: &[&str]) -> bool {
         let bits = "if(lt(Y\\,40)\\,16+219*bitand(floor(N/pow(2\\,floor(X/40)))\\,1)";
-        let vf = format!(
+        let mut vf = format!(
             "geq=lum='{bits}\\,lum(X\\,Y))':cb='if(lt(Y\\,40)\\,128\\,cb(X\\,Y))':\
-             cr='if(lt(Y\\,40)\\,128\\,cr(X\\,Y))',drawtext=text='%{{frame_num}}':fontsize=160:\
-             fontcolor=white:box=1:boxcolor=black:x=(w-tw)/2:y=(h-th)/2+20"
+             cr='if(lt(Y\\,40)\\,128\\,cr(X\\,Y))'"
         );
+        // the digits are for people (`number` reads the bits): Homebrew's ffmpeg has no drawtext
+        let text = std::process::Command::new("ffmpeg")
+            .stdio_only()
+            .args(["-hide_banner", "-filters"])
+            .output()
+            .is_ok_and(|o| {
+                (String::from_utf8_lossy(&o.stdout).lines())
+                    .any(|l| l.split_whitespace().nth(1) == Some("drawtext"))
+            });
+        if text {
+            vf += ",drawtext=text='%{frame_num}':fontsize=160:fontcolor=white:box=1:boxcolor=black:\
+                   x=(w-tw)/2:y=(h-th)/2+20";
+        } else {
+            eprintln!("ffmpeg has no drawtext: the clip's numbers are in binary only");
+        }
         let why = match std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args([
                 "-v",
                 "error",
@@ -1054,6 +1071,7 @@ pub(crate) mod tests {
     /// FFmpeg's frames of `p`, all of them, as NV12 (test tool).
     fn ffmpeg_all(p: &Path) -> Vec<u8> {
         let o = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-i"])
             .arg(p)
             .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
@@ -1177,6 +1195,7 @@ pub(crate) mod tests {
             // the cut: its first sample is frame a, its leading frames samples after it shown before it
             let c = dir.0.join(format!("{name}-cut.mp4"));
             let o = std::process::Command::new("ffmpeg")
+                .stdio_only()
                 .args(["-v", "error", "-y", "-ss"])
                 .arg(format!("{}", a as f64 / 25.0))
                 .arg("-i")

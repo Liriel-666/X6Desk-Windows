@@ -399,6 +399,13 @@ impl<L: Link> Io<L> {
         else {
             return Ok(());
         };
+        // cancelled since the last look (each step's, after its message): these bytes are written no more, nor any
+        // after them; else one message that came after a cancel still landed in the `.part`, up to a heartbeat late,
+        // after a host's end had handed the download on
+        if xs[xi].prog.cancel.load(Relaxed) {
+            self.fail(xi, Error::Cancelled);
+            return Ok(());
+        }
         let x = &mut xs[xi];
         let mut gone = false;
         x.cs[i].got += d.len() as u64;

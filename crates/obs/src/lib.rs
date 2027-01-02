@@ -2,27 +2,43 @@
 //! later version (`LICENSE` beside `Cargo.toml`), unlike the rest of x5desk: it runs inside OBS and links libobs.
 //!
 //! OBS source plugin (PLAN.md §3.1): "X5 Camera (x5desk)" shows one source of the running app (360, reframed,
-//! lens, …), imported without a copy from the DMA-BUFs the app exports, plus its audio. The protocol is crate
-//! live's `obs.rs`, compiled into this library.
+//! lens, …), imported without a copy from the buffers the app exports, plus its audio. The protocol is crate live's
+//! `obs.rs` with its transport (`obs_unix.rs` on Linux, `obs_mach.rs` on macOS), compiled into this library.
 //!
-//! Per OBS source a receive thread runs the protocol client. It waits for each frame's sync_file on the CPU (so
-//! OBS's render thread never stalls on the app's GPU work and keeps drawing the previous frame meanwhile), queues
-//! the frame (at most [`QUEUE`]; a full queue drops its oldest), and passes audio with its timestamps to
-//! `obs_source_output_audio`. Each OBS tick (`video_tick`) lets `video_render` (graphics thread) take one queued
-//! frame: with the app's frame clock in phase with OBS's, frames often arrive two per tick and one per tick
-//! later, and showing only the newest dropped about 15 %. `video_render` imports each buffer once (cached per buffer
-//! index and DMA-BUF inode). When it moves on to a newer frame it fences its draws of the old one: `gs_sync_create`
-//! exported into a point of a DRM timeline syncobj. The receive thread sends `done` once that point signalled, so
-//! the app only rewrites a buffer after OBS's GPU finished reading it. Without OBS sync support it flushes GL
-//! instead and answers right away; the app's `acquire` then waits for OBS's read fences on the DMA-BUF.
-//! A hidden source (`hide`) selects no source, so the app stops rendering it; `show` selects it again. Socket sends
-//! never block (a stalled app must not hang OBS's source destroy, which joins the thread): what doesn't go through
-//! is retried.
-#![cfg(target_os = "linux")]
+//! Per OBS source a receive thread runs the protocol client. It queues each frame (at most [`QUEUE`]; a full queue
+//! drops its oldest) and passes audio with its timestamps to `obs_source_output_audio`. Each OBS tick (`video_tick`)
+//! lets `video_render` (graphics thread) take one queued frame: with the app's frame clock in phase with OBS's, frames
+//! often arrive two per tick and one per tick later, and showing only the newest dropped about 15 %. `video_render`
+//! imports each buffer once (cached per buffer index and buffer identity). A hidden source (`hide`) selects no source,
+//! so the app stops rendering it; `show` selects it again. Sends never block (a stalled app must not hang OBS's source
+//! destroy, which joins the thread): what doesn't go through is retried.
+//!
+//! Linux: frames are DMA-BUFs over a Unix socket, identified by inode. The receive thread waits for each frame's
+//! sync_file on the CPU (so OBS's render thread never stalls on the app's GPU work and keeps drawing the previous frame
+//! meanwhile). When `video_render` moves on to a newer frame it fences its draws of the old one: `gs_sync_create`
+//! exported into a point of a DRM timeline syncobj. The receive thread sends `done` once that point signalled, so the
+//! app only rewrites a buffer after OBS's GPU finished reading it. Without OBS sync support it flushes GL instead and
+//! answers right away; the app's `acquire` then waits for OBS's read fences on the DMA-BUF.
+//!
+//! macOS: frames are BGRA IOSurfaces whose Mach ports come with them, identified by surface ID, and already written:
+//! the app sends a frame only once its GPU work is done, so nothing waits. When `video_render` moves on to a newer
+//! frame on OpenGL, it fences its draws of the old one (glFenceSync, looked up in OpenGL.framework: [`mac::Gl`]), and
+//! `video_tick` reads that fence without waiting: the old frame's `done` goes once it signalled (under load OBS's GPU
+//! runs more than a tick behind). On Metal no fence reaches OBS's command buffers: `done` goes [`LAG`] OBS ticks after
+//! the replacement (the app's HOLD, 5 on macOS, covers the queue, the frame shown and those two). It draws with OBS's
+//! default effect (the RECT one on OpenGL, whose IOSurface textures are rectangle textures).
+//!
+//! Once OBS shuts down no audio goes to it ([`DOWN`]).
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[cfg(target_os = "linux")]
 mod drm;
 mod ffi;
-#[allow(dead_code)]
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod probe;
+#[allow(dead_code, unused_imports)]
 #[path = "../../live/src/obs.rs"]
 mod proto;
 #[cfg(test)]
@@ -30,34 +46,54 @@ mod tests;
 
 use ffi::*;
 use proto::{Client, Format, Frame, Msg};
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, OwnedFd};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::Ordering::{Acquire, Release};
 use std::{
     collections::VecDeque,
     ffi::{CStr, CString, c_char, c_int, c_void},
     mem,
-    os::fd::{AsRawFd, OwnedFd},
     path::PathBuf,
     ptr,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
 const AB24: u32 = proto::fourcc(*b"AB24");
 const AR24: u32 = proto::fourcc(*b"AR24");
+#[cfg(target_os = "linux")]
 const NV12: u32 = proto::fourcc(*b"NV12");
+#[cfg(target_os = "linux")]
 const R8: u32 = proto::fourcc(*b"R8  ");
+#[cfg(target_os = "linux")]
 const GR88: u32 = proto::fourcc(*b"GR88");
+#[cfg(target_os = "linux")]
 const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 /// Buffer indices the import cache takes.
 const BUFS: u32 = 64;
 /// Frames received and not yet shown.
 const QUEUE: usize = 2;
+/// macOS: a `rel` point FENCED | n waits for OBS's GL fence n ([`Gfx::hold`]); `video_tick` sets it to 0 once that
+/// signalled. Above any tick.
+#[cfg(target_os = "macos")]
+const FENCED: u64 = 1 << 63;
+/// macOS without a fence (Metal): the OBS ticks from a frame's replacement to its `done`. The tick after (its last
+/// draws were committed at the end of the tick before) proved too soon under load on OpenGL, where a fence could tell.
+#[cfg(target_os = "macos")]
+const LAG: u64 = 2;
+// the queue, the frame shown and those awaiting their release must fit in what the app lets a client hold
+#[cfg(target_os = "macos")]
+const _: () = assert!(QUEUE + 1 + LAG as usize <= proto::HOLD);
 
 /// NV12 from two textures: luma `image` (R8), chroma `chroma` (GR88, half size); rows of the YUV → RGB matrix as
 /// `dot(row.xyz, yuv) + row.w`.
+#[cfg(target_os = "linux")]
 const EFFECT: &CStr = c"
 uniform float4x4 ViewProj;
 uniform texture2d image;
@@ -102,7 +138,47 @@ technique Draw
 }
 ";
 
+/// What [`log`] logged, in tests: the receive thread then calls no libobs function.
+#[cfg(test)]
+static LOG: Mutex<Vec<(c_int, String)>> = Mutex::new(vec![]);
+/// The audio the receive thread passed on, in tests: (timestamp, frames, rate, channels).
+#[cfg(test)]
+static AUDIO: Mutex<Vec<(u64, u32, u32, u32)>> = Mutex::new(vec![]);
+
+/// Set once OBS shuts down. `obs_shutdown` (libobs's obs.c, every OS) frees the source types first
+/// (`free_type_data`: [`down`]), then closes its audio output, and destroys the sources still alive only after its
+/// modules (on SIGTERM on macOS it removed none): audio passed on after that close faults in libobs
+/// (`copy_audio_data`). Receive threads pass audio under its read lock ([`gate`]).
+static DOWN: RwLock<bool> = RwLock::new(false);
+
+/// `free_type_data`, OBS shutting down: no audio goes to it once this returns ([`DOWN`]).
+unsafe extern "C" fn down(_: *mut c_void) {
+    *DOWN.write().unwrap_or_else(PoisonError::into_inner) = true;
+}
+
+/// Some while audio may go to OBS, held through the call: until it shuts down ([`DOWN`]).
+fn gate() -> Option<RwLockReadGuard<'static, bool>> {
+    DOWN.read().ok().filter(|d| !**d)
+}
+
+/// `obs_source_output_audio`, or in tests a push to [`AUDIO`].
+unsafe fn output_audio(src: *mut obs_source_t, a: &Audio) {
+    #[cfg(not(test))]
+    unsafe {
+        obs_source_output_audio(src, a)
+    };
+    #[cfg(test)]
+    {
+        let _ = src;
+        let a = (a.timestamp, a.frames, a.samples_per_sec, a.speakers as u32);
+        AUDIO.lock().unwrap().push(a);
+    }
+}
+
 fn log(level: c_int, m: &str) {
+    #[cfg(test)]
+    LOG.lock().unwrap().push((level, m.into()));
+    #[cfg(not(test))]
     if let Ok(m) = CString::new(format!("[x5desk] {m}")) {
         unsafe { blog(level, c"%s".as_ptr(), m.as_ptr()) };
     }
@@ -110,6 +186,7 @@ fn log(level: c_int, m: &str) {
 
 /// Rows of the YUV → RGB matrix for a `Format::color` ([`proto::BT601`] or else BT.709, | [`proto::FULL`]) on
 /// normalised texels.
+#[cfg(target_os = "linux")]
 fn yuv(color: u32) -> [Vec4; 3] {
     let (kr, kb) = match color & 0xff {
         proto::BT601 => (0.299, 0.114),
@@ -132,7 +209,11 @@ fn yuv(color: u32) -> [Vec4; 3] {
 /// A frame from the receive thread, not yet drawn.
 struct New {
     f: Frame,
+    #[cfg(target_os = "linux")]
     fds: [Option<OwnedFd>; 4],
+    #[cfg(target_os = "macos")]
+    surf: mac::Surf,
+    /// the buffer's identity: Linux the DMA-BUF's inode, macOS the IOSurface ID
     ino: u64,
     epoch: u64,
 }
@@ -154,13 +235,17 @@ struct St {
     /// bumps when the selection or the connection changes: frames of an older epoch are gone, without `done`
     epoch: u64,
     q: VecDeque<New>,
-    /// (buf, epoch, point): `done` once the point signalled; point 0 right away
+    /// (buf, epoch, point): `done` once the point signalled (Linux: the syncobj's; macOS: FENCED | n until OBS's fence
+    /// n signalled, else the first tick at which `done` may go); point 0 right away
     rel: VecDeque<(u32, u64, u64)>,
-    /// stats: frames dropped from a full queue, frames whose sync_file was pending on arrival, `done`s held back
-    /// by a pending fence point
+    /// stats: frames dropped from a full queue, frames whose sync_file was pending on arrival (Linux), `done`s held
+    /// back by a pending point
     superseded: u32,
     waited: u32,
     deferred: u32,
+    /// debug builds with the release probe on (macOS): (buf, epoch, OBS tick) of each `done` sent ([`probe`])
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    sent: Option<Vec<(u32, u64, u64)>>,
 }
 
 impl St {
@@ -168,6 +253,36 @@ impl St {
         self.epoch += 1;
         self.q.clear();
         self.rel.clear();
+    }
+
+    /// `buf` of epoch `ep` was replaced on screen: its `done` goes at point `due` ([`Gfx::hold`]).
+    #[cfg(target_os = "macos")]
+    fn supersede(&mut self, buf: u32, ep: u64, due: u64) {
+        self.rel.push_back((buf, ep, due));
+    }
+
+    /// OBS's fence `n` signalled: its frame's `done` goes at point `due` (0: now).
+    #[cfg(target_os = "macos")]
+    fn signalled(&mut self, n: u64, due: u64) {
+        if let Some(r) = self.rel.iter_mut().find(|r| r.2 == FENCED | n) {
+            r.2 = due;
+        }
+    }
+}
+
+/// macOS: the `rel` point of a frame replaced at OBS tick `tick` when no fence tells: [`LAG`] ticks on.
+#[cfg(target_os = "macos")]
+fn lagged(tick: u64) -> u64 {
+    tick + LAG
+}
+
+/// The base effect that draws a surface's texture on device type `dev`: OpenGL imports an IOSurface as a rectangle
+/// texture (gs_draw_sprite then takes pixel UVs), and OBS loads the RECT effect on OpenGL only.
+#[cfg(target_os = "macos")]
+fn base_effect(dev: c_int) -> c_int {
+    match dev {
+        GS_DEVICE_OPENGL => OBS_EFFECT_DEFAULT_RECT,
+        _ => OBS_EFFECT_DEFAULT,
     }
 }
 
@@ -180,9 +295,14 @@ struct Sh {
     /// OBS ticks so far
     tick: AtomicU64,
     src: *mut obs_source_t,
-    /// what OBS imports: (fourcc, modifiers)
+    /// what OBS imports besides LINEAR: (fourcc, modifiers); none on macOS
     fmts: Vec<(u32, Vec<u64>)>,
+    #[cfg(target_os = "linux")]
     obj: Option<drm::Obj>,
+    /// macOS: [`Gfx::pending`], set under `Gfx` in the graphics context: `video_tick` reads it before it enters that
+    /// context, so it never locks `Gfx` outside it (a screenshot's render holds the context and waits for `Gfx`)
+    #[cfg(target_os = "macos")]
+    pend: AtomicBool,
 }
 
 // `src` outlives the thread (destroy joins it first) and obs_source_output_audio is thread-safe
@@ -190,10 +310,14 @@ unsafe impl Send for Sh {}
 unsafe impl Sync for Sh {}
 
 struct Tex {
-    /// DMA-BUF inode and the frame's layout (ts, buf and sync zeroed)
+    /// the buffer's identity (`New::ino`) and the frame's layout (ts, buf and sync zeroed)
     key: (u64, Frame),
     /// NV12: luma, chroma; else the RGBA texture and null
     t: [*mut gs_texture_t; 2],
+    /// the texture's surface: OBS's OpenGL import does not retain it; released after the texture (field drop order)
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    surf: mac::Surf,
 }
 
 // dropped in the graphics context only
@@ -218,9 +342,30 @@ struct Gfx {
     cache: Vec<Option<Tex>>,
     ep: u64,
     cur: Option<Cur>,
+    #[cfg(target_os = "linux")]
     eff: *mut gs_effect_t,
+    #[cfg(target_os = "linux")]
     sync: bool,
+    #[cfg(target_os = "linux")]
     point: u64,
+    /// `gs_get_device_type`, and whether the missing base effect was logged
+    #[cfg(target_os = "macos")]
+    dev: c_int,
+    #[cfg(target_os = "macos")]
+    warned: bool,
+    /// OpenGL: its fences, and the fences of replaced frames, oldest first: (number, fence); the last number; whether
+    /// a failed glFenceSync, and a failed wait, was logged
+    #[cfg(target_os = "macos")]
+    gl: Option<mac::Gl>,
+    #[cfg(target_os = "macos")]
+    fences: VecDeque<(u64, mac::GLsync)>,
+    #[cfg(target_os = "macos")]
+    seq: u64,
+    #[cfg(target_os = "macos")]
+    fwarn: [bool; 2],
+    /// debug builds: the release probe (OpenGL, `X5_OBS_PROBE=1`)
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    probe: Option<probe::Probe>,
     failed: bool,
     /// the tick whose frame it took
     tick: u64,
@@ -243,6 +388,7 @@ fn pick(list: &[(u32, String)], want: &str) -> u32 {
         .map_or(0, |s| s.0)
 }
 
+#[cfg(target_os = "linux")]
 fn readable(fd: &OwnedFd, ms: i32) -> bool {
     let mut p = libc::pollfd {
         fd: fd.as_raw_fd(),
@@ -252,6 +398,7 @@ fn readable(fd: &OwnedFd, ms: i32) -> bool {
     unsafe { libc::poll(&mut p, 1, ms) == 1 }
 }
 
+#[cfg(target_os = "linux")]
 fn ino(fd: &OwnedFd) -> Option<u64> {
     let mut s: libc::stat = unsafe { mem::zeroed() };
     (unsafe { libc::fstat(fd.as_raw_fd(), &mut s) } == 0).then_some(s.st_ino)
@@ -265,6 +412,9 @@ fn run(sh: &Sh) {
     // (src, buf) to hand back, in order; what a full socket refused stays for the next round
     let mut done: Vec<(u32, u32)> = Vec::with_capacity(8);
     let mut held = 0;
+    // whether this connection logged a dropped frame
+    #[cfg(target_os = "macos")]
+    let mut dropped = false;
     while !sh.quit.load(Relaxed) {
         let (busy, sel) = {
             let mut st = sh.st.lock().unwrap();
@@ -299,6 +449,10 @@ fn run(sh: &Sh) {
                 Ok(c) => {
                     log(LOG_INFO, &format!("connected to {}", path.display()));
                     (cl, id, st.up, st.err) = (Some(c), 0, true, String::new());
+                    #[cfg(target_os = "macos")]
+                    {
+                        dropped = false;
+                    }
                 }
                 Err(e) => {
                     let e = format!("{}: {e}", path.display());
@@ -319,6 +473,7 @@ fn run(sh: &Sh) {
                 sh.size.store((f.w as u64) << 32 | f.h as u64, Relaxed);
                 sh.st.lock().unwrap().fmt = Some(f);
             }
+            #[cfg(target_os = "linux")]
             Ok(Msg::Frame {
                 src,
                 f,
@@ -355,6 +510,46 @@ fn run(sh: &Sh) {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            Ok(Msg::Frame { src, f, planes, .. }) if src == id => {
+                // the port rights in `planes` are deallocated when it drops, at the end of this arm; the surface
+                // holds its own reference
+                let s = planes[0].as_ref().and_then(|p| mac::Surf::lookup(p.raw()));
+                let ok = |s: &mac::Surf| {
+                    f.fourcc == AR24
+                        && f.planes == 1
+                        && s.format() == mac::BGRA
+                        && s.size() == (f.w, f.h)
+                };
+                match s.filter(ok) {
+                    Some(surf) => {
+                        sh.size.store((f.w as u64) << 32 | f.h as u64, Relaxed);
+                        let mut st = sh.st.lock().unwrap();
+                        let epoch = st.epoch;
+                        let ino = surf.id() as u64;
+                        st.q.push_back(New {
+                            f,
+                            surf,
+                            ino,
+                            epoch,
+                        });
+                        if st.q.len() > QUEUE {
+                            let o = st.q.pop_front().unwrap();
+                            done.push((id, o.f.buf));
+                            st.superseded += 1;
+                        }
+                    }
+                    None => {
+                        if !mem::replace(&mut dropped, true) {
+                            log(
+                                LOG_WARNING,
+                                "dropped a frame: not a BGRA IOSurface of the announced size",
+                            );
+                        }
+                        done.push((id, f.buf));
+                    }
+                }
+            }
             Ok(Msg::Audio {
                 src,
                 ts,
@@ -372,7 +567,9 @@ fn run(sh: &Sh) {
                     samples_per_sec: rate,
                     timestamp: ts,
                 };
-                unsafe { obs_source_output_audio(sh.src, &a) };
+                if let Some(_g) = gate() {
+                    unsafe { output_audio(sh.src, &a) };
+                }
             }
             Ok(Msg::Bye(0)) => lost = true,
             Ok(Msg::Bye(s)) if s == id => {
@@ -387,11 +584,23 @@ fn run(sh: &Sh) {
             Ok(_) => {}
             Err(e) => lost = e.kind() != std::io::ErrorKind::TimedOut,
         }
+        // for the release probe: the tick when the points were read (under `st`, so after the `video_tick` that set any
+        // of them to 0), no later than the sends
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        let at;
         {
             let mut st = sh.st.lock().unwrap();
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            {
+                at = sh.tick.load(Relaxed);
+            }
             let ep = st.epoch;
             while let Some(&(b, e, p)) = st.rel.front() {
-                if e == ep && p != 0 && sh.obj.as_ref().is_some_and(|o| !o.signaled(p)) {
+                #[cfg(target_os = "linux")]
+                let wait = e == ep && p != 0 && sh.obj.as_ref().is_some_and(|o| !o.signaled(p));
+                #[cfg(target_os = "macos")]
+                let wait = e == ep && p != 0 && sh.tick.load(Relaxed) < p;
+                if wait {
                     st.deferred += (p != held) as u32;
                     held = p;
                     break;
@@ -410,6 +619,14 @@ fn run(sh: &Sh) {
                     lost |= e.kind() != std::io::ErrorKind::WouldBlock;
                     break;
                 }
+            }
+        }
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        if k > 0 {
+            let mut st = sh.st.lock().unwrap();
+            let ep = st.epoch;
+            if let Some(v) = st.sent.as_mut() {
+                v.extend(done[..k].iter().map(|&(_, b)| (b, ep, at)));
             }
         }
         done.drain(..k);
@@ -438,6 +655,7 @@ fn run(sh: &Sh) {
 
 impl Gfx {
     /// Fences every draw so far; returns its syncobj point, or 0 after a flush (implicit sync).
+    #[cfg(target_os = "linux")]
     unsafe fn fence(&mut self, sh: &Sh) -> u64 {
         if let Some(o) = sh.obj.as_ref().filter(|_| self.sync) {
             self.point += 1;
@@ -462,6 +680,63 @@ impl Gfx {
         0
     }
 
+    /// macOS: whether `video_tick` has fences to read (the release probe's too).
+    #[cfg(target_os = "macos")]
+    fn pending(&self) -> bool {
+        #[cfg(debug_assertions)]
+        let probe = self.probe.as_ref().is_some_and(|p| p.pending());
+        #[cfg(not(debug_assertions))]
+        let probe = false;
+        !self.fences.is_empty() || probe
+    }
+
+    /// macOS, at a supersede in OBS's graphics context: the `rel` point of the replaced frame. OpenGL: a fence behind
+    /// every command so far (its last draws among them), FENCED | its number ([`Gfx::poll`]). Metal, or a failed
+    /// fence: [`LAG`] ticks on.
+    #[cfg(target_os = "macos")]
+    unsafe fn hold(&mut self, tick: u64) -> u64 {
+        if let Some(gl) = self.gl {
+            let f = unsafe { (gl.fence)(mac::GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
+            if !f.is_null() {
+                self.seq += 1;
+                self.fences.push_back((self.seq, f));
+                return FENCED | self.seq;
+            }
+            if !mem::replace(&mut self.fwarn[0], true) {
+                log(
+                    LOG_WARNING,
+                    "glFenceSync failed: replaced frames go back by ticks",
+                );
+            }
+        }
+        lagged(tick)
+    }
+
+    /// macOS, at OBS tick `tick` in its graphics context: the fences that signalled (in order: none before an
+    /// unsignalled one) let their frames' `done`s go; one that failed, [`LAG`] ticks on.
+    #[cfg(target_os = "macos")]
+    unsafe fn poll(&mut self, st: &mut St, tick: u64) {
+        let Some(gl) = self.gl else {
+            return;
+        };
+        while let Some(&(n, f)) = self.fences.front() {
+            let r = unsafe { (gl.wait)(f, 0, 0) };
+            if r == mac::GL_TIMEOUT_EXPIRED {
+                break;
+            }
+            let failed = r == mac::GL_WAIT_FAILED;
+            if failed && !mem::replace(&mut self.fwarn[1], true) {
+                log(
+                    LOG_WARNING,
+                    "a GL fence failed: its frame goes back by ticks",
+                );
+            }
+            unsafe { (gl.delete)(f) };
+            self.fences.pop_front();
+            st.signalled(n, if failed { lagged(tick) } else { 0 });
+        }
+    }
+
     /// Imports `n` into the cache unless its buffer is there already.
     unsafe fn import(&mut self, n: &New) -> bool {
         let (f, i) = (&n.f, n.f.buf as usize);
@@ -484,11 +759,14 @@ impl Gfx {
             return true;
         }
         self.cache[i] = None;
+        #[cfg(target_os = "linux")]
         let fds = n
             .fds
             .each_ref()
             .map(|f| f.as_ref().map_or(-1, |f| f.as_raw_fd()));
+        #[cfg(target_os = "linux")]
         let m = [f.modifier; 4];
+        #[cfg(target_os = "linux")]
         let t = unsafe {
             match (f.fourcc, f.planes) {
                 (NV12, 2) => [
@@ -532,8 +810,23 @@ impl Gfx {
                 _ => [ptr::null_mut(); 2],
             }
         };
-        if t[0].is_null() || f.fourcc == NV12 && t[1].is_null() {
-            drop(Tex { key, t });
+        #[cfg(target_os = "macos")]
+        let t = [
+            unsafe { gs_texture_create_from_iosurface(n.surf.raw()) },
+            ptr::null_mut(),
+        ];
+        let tex = Tex {
+            key,
+            t,
+            #[cfg(target_os = "macos")]
+            surf: n.surf.clone(),
+        };
+        #[cfg(target_os = "linux")]
+        let bad = t[0].is_null() || f.fourcc == NV12 && t[1].is_null();
+        #[cfg(target_os = "macos")]
+        let bad = t[0].is_null();
+        if bad {
+            drop(tex);
             if !mem::replace(&mut self.failed, true) {
                 let c = f.fourcc.to_le_bytes();
                 log(
@@ -551,7 +844,7 @@ impl Gfx {
             return false;
         }
         self.failed = false;
-        self.cache[i] = Some(Tex { key, t });
+        self.cache[i] = Some(tex);
         true
     }
 }
@@ -621,14 +914,19 @@ unsafe extern "C" fn get_properties(d: *mut c_void) -> *mut obs_properties_t {
                     (false, ..) => format!("Not connected: {}", st.err),
                     (true, 0, _) => format!("Connected, {} sources, none selected", st.list.len()),
                     (true, _, None) => format!("Showing {name}, waiting for its format"),
+                    // macOS: always modifier 0
                     (true, _, Some(f)) => format!(
-                        "Showing {name}: {}x{} {} at {}/{} fps, modifier {:#x}; audio {} Hz × {}",
+                        "Showing {name}: {}x{} {} at {}/{} fps{}; audio {} Hz × {}",
                         f.w,
                         f.h,
                         String::from_utf8_lossy(&f.fourcc.to_le_bytes()),
                         f.fps[0],
                         f.fps[1].max(1),
-                        f.modifier,
+                        if cfg!(target_os = "linux") {
+                            format!(", modifier {:#x}", f.modifier)
+                        } else {
+                            String::new()
+                        },
                         f.rate,
                         f.ch
                     ),
@@ -644,17 +942,18 @@ unsafe extern "C" fn get_properties(d: *mut c_void) -> *mut obs_properties_t {
             refresh,
             ptr::null_mut(),
         );
-        obs_properties_add_text(
-            p,
-            c"socket".as_ptr(),
-            c"Socket (empty: $XDG_RUNTIME_DIR/x5desk/obs.sock)".as_ptr(),
-            OBS_TEXT_DEFAULT,
-        );
+        // the settings key stays "socket" on macOS, where it names a Mach service
+        #[cfg(target_os = "linux")]
+        let label = c"Socket (empty: $XDG_RUNTIME_DIR/x5desk/obs.sock)";
+        #[cfg(target_os = "macos")]
+        let label = c"Service (empty: io.github.anlumo.x5desk.obs)";
+        obs_properties_add_text(p, c"socket".as_ptr(), label.as_ptr(), OBS_TEXT_DEFAULT);
         p
     }
 }
 
 /// The modifiers OBS imports `fourcc` with, without INVALID.
+#[cfg(target_os = "linux")]
 unsafe fn mods(fourcc: u32) -> Vec<u64> {
     let (mut p, mut n) = (ptr::null_mut(), 0);
     unsafe {
@@ -672,6 +971,7 @@ unsafe fn mods(fourcc: u32) -> Vec<u64> {
 }
 
 unsafe extern "C" fn create(set: *mut obs_data_t, src: *mut obs_source_t) -> *mut c_void {
+    #[cfg(target_os = "linux")]
     let (fmts, sync, eff) = unsafe {
         obs_enter_graphics();
         let (r8, gr88) = (mods(R8), mods(GR88));
@@ -691,7 +991,9 @@ unsafe extern "C" fn create(set: *mut obs_data_t, src: *mut obs_source_t) -> *mu
         }
         (fmts, sync, eff)
     };
+    #[cfg(target_os = "linux")]
     let obj = sync.then(drm::Obj::new).flatten();
+    #[cfg(target_os = "linux")]
     log(
         LOG_INFO,
         &format!(
@@ -707,6 +1009,33 @@ unsafe extern "C" fn create(set: *mut obs_data_t, src: *mut obs_source_t) -> *mu
             }
         ),
     );
+    // OpenGL or Metal: which base effect draws the surface's texture, and whether a fence holds back the release
+    #[cfg(target_os = "macos")]
+    let (fmts, dev) = unsafe {
+        obs_enter_graphics();
+        let dev = gs_get_device_type();
+        obs_leave_graphics();
+        (vec![], dev)
+    };
+    #[cfg(target_os = "macos")]
+    let gl = (dev == GS_DEVICE_OPENGL).then(mac::Gl::load).flatten();
+    #[cfg(target_os = "macos")]
+    log(
+        LOG_INFO,
+        &format!(
+            "imports AR24 IOSurfaces on {} (device type {dev}); a replaced frame goes back {}",
+            match dev {
+                GS_DEVICE_OPENGL => "OpenGL",
+                GS_DEVICE_METAL => "Metal",
+                _ => "an unknown renderer",
+            },
+            match (dev, gl.is_some()) {
+                (_, true) => "once OBS's GL fence behind its draws signalled".into(),
+                (GS_DEVICE_OPENGL, false) => format!("{LAG} OBS ticks later (no GL fence found)"),
+                _ => format!("{LAG} OBS ticks later (no fence reaches OBS's work)"),
+            }
+        ),
+    );
     let sh = Arc::new(Sh {
         st: Default::default(),
         quit: AtomicBool::new(false),
@@ -714,8 +1043,17 @@ unsafe extern "C" fn create(set: *mut obs_data_t, src: *mut obs_source_t) -> *mu
         tick: AtomicU64::new(0),
         src,
         fmts,
+        #[cfg(target_os = "linux")]
         obj,
+        #[cfg(target_os = "macos")]
+        pend: AtomicBool::new(false),
     });
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    let probe = probe::Probe::new(dev, gl, unsafe { os_gettime_ns() });
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if probe.is_some() {
+        sh.st.lock().unwrap().sent = Some(vec![]);
+    }
     let mut s = Box::new(Src {
         sh: sh.clone(),
         th: None,
@@ -723,9 +1061,26 @@ unsafe extern "C" fn create(set: *mut obs_data_t, src: *mut obs_source_t) -> *mu
             cache: vec![],
             ep: 0,
             cur: None,
+            #[cfg(target_os = "linux")]
             eff,
+            #[cfg(target_os = "linux")]
             sync: sync && sh.obj.is_some(),
+            #[cfg(target_os = "linux")]
             point: 0,
+            #[cfg(target_os = "macos")]
+            dev,
+            #[cfg(target_os = "macos")]
+            warned: false,
+            #[cfg(target_os = "macos")]
+            gl,
+            #[cfg(target_os = "macos")]
+            fences: VecDeque::new(),
+            #[cfg(target_os = "macos")]
+            seq: 0,
+            #[cfg(target_os = "macos")]
+            fwarn: [false; 2],
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            probe,
             failed: false,
             tick: 0,
             t0: unsafe { os_gettime_ns() },
@@ -755,8 +1110,17 @@ unsafe extern "C" fn destroy(d: *mut c_void) {
     unsafe {
         obs_enter_graphics();
         g.cache.clear();
+        #[cfg(target_os = "linux")]
         if !g.eff.is_null() {
             gs_effect_destroy(g.eff);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(gl) = g.gl {
+            g.fences.drain(..).for_each(|(_, f)| (gl.delete)(f));
+        }
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        if let Some(p) = g.probe.as_mut() {
+            p.clear();
         }
         obs_leave_graphics();
     }
@@ -781,7 +1145,27 @@ unsafe extern "C" fn hide(d: *mut c_void) {
 }
 
 unsafe extern "C" fn video_tick(d: *mut c_void, _: f32) {
-    unsafe { &*(d as *const Src) }.sh.tick.fetch_add(1, Relaxed);
+    let s = unsafe { &*(d as *const Src) };
+    let _tick = s.sh.tick.fetch_add(1, Relaxed) + 1;
+    // macOS: the fences read in OBS's graphics context, entered before `gfx` is locked (a screenshot's render holds the
+    // context and waits for `gfx`): whether there are any comes from `pend`, never from `gfx`
+    #[cfg(target_os = "macos")]
+    if s.sh.pend.load(Acquire) {
+        unsafe { obs_enter_graphics() };
+        {
+            let mut g = s.gfx.lock().unwrap();
+            let g = &mut *g;
+            let mut st = s.sh.st.lock().unwrap();
+            unsafe { g.poll(&mut st, _tick) };
+            // after the release fences: its own, made before them, then read as signalled too
+            #[cfg(debug_assertions)]
+            if let Some(p) = g.probe.as_mut() {
+                unsafe { p.read(_tick, &mut st, os_gettime_ns()) };
+            }
+            s.sh.pend.store(g.pending(), Release);
+        }
+        unsafe { obs_leave_graphics() };
+    }
 }
 
 unsafe extern "C" fn video_render(d: *mut c_void, _: *mut gs_effect_t) {
@@ -803,10 +1187,25 @@ unsafe extern "C" fn video_render(d: *mut c_void, _: *mut gs_effect_t) {
         g.cache.clear();
     }
     if let Some(n) = new.filter(|n| n.epoch == ep) {
-        // every draw of the old frame is behind this fence
+        // every draw of the old frame is behind this fence (macOS: OpenGL's; Metal by ticks, Gfx::hold); no gs_flush on
+        // macOS: on Metal it would commit OBS's command buffer mid-frame
         if let Some(c) = g.cur.take() {
-            let p = unsafe { g.fence(&s.sh) };
-            s.sh.st.lock().unwrap().rel.push_back((c.buf, ep, p));
+            #[cfg(target_os = "linux")]
+            {
+                let p = unsafe { g.fence(&s.sh) };
+                s.sh.st.lock().unwrap().rel.push_back((c.buf, ep, p));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                // the probe's fence first: it signals no later than the release fence after it
+                #[cfg(debug_assertions)]
+                if let Some(p) = g.probe.as_mut() {
+                    unsafe { p.fence(c.buf, ep, tick) };
+                }
+                let due = unsafe { g.hold(tick) };
+                s.sh.st.lock().unwrap().supersede(c.buf, ep, due);
+                s.sh.pend.store(g.pending(), Release);
+            }
         }
         if unsafe { g.import(&n) } {
             g.cur = Some(Cur {
@@ -826,6 +1225,24 @@ unsafe extern "C" fn video_render(d: *mut c_void, _: *mut gs_effect_t) {
     };
     let t = t.t;
     unsafe {
+        #[cfg(target_os = "macos")]
+        let e = {
+            // the YUV matrix is NV12's
+            let _ = color;
+            let e = obs_get_base_effect(base_effect(g.dev));
+            if e.is_null() {
+                if !mem::replace(&mut g.warned, true) {
+                    log(
+                        LOG_WARNING,
+                        &format!("no base effect for device type {}", g.dev),
+                    );
+                }
+                return;
+            }
+            gs_effect_set_texture(gs_effect_get_param_by_name(e, c"image".as_ptr()), t[0]);
+            e
+        };
+        #[cfg(target_os = "linux")]
         let e = if t[1].is_null() {
             let e = obs_get_base_effect(OBS_EFFECT_DEFAULT);
             gs_effect_set_texture(gs_effect_get_param_by_name(e, c"image".as_ptr()), t[0]);
@@ -864,12 +1281,25 @@ unsafe extern "C" fn video_render(d: *mut c_void, _: *mut gs_effect_t) {
             )
         };
         let n = g.shown.max(1) as f64;
+        #[cfg(target_os = "linux")]
+        let tail =
+            format!("{wait} sync_files pending on arrival, {def} releases held for OBS's fence");
+        #[cfg(target_os = "macos")]
+        let tail = {
+            // no sync_file on macOS: `wait` stays 0
+            let _ = wait;
+            let by = if g.gl.is_some() {
+                "OBS's GL fence"
+            } else {
+                "OBS's ticks"
+            };
+            format!("{def} releases held for {by}")
+        };
         log(
             LOG_INFO,
             &format!(
                 "{:.1} fps shown, {sup} dropped from a full queue, {} ticks without a new frame, latency to \
-                 first draw avg {:.1} max {:.1} ms; {wait} sync_files pending on arrival, {def} releases held for \
-                 OBS's fence",
+                 first draw avg {:.1} max {:.1} ms; {tail}",
                 g.shown as f64 * 1e9 / (now - g.t0) as f64,
                 g.starved,
                 g.lat.0 as f64 / n / 1e6,
@@ -904,7 +1334,11 @@ pub extern "C" fn obs_module_name() -> *const c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn obs_module_description() -> *const c_char {
-    c"Insta360 X5 sources from the x5desk app, zero-copy over DMA-BUF".as_ptr()
+    #[cfg(target_os = "linux")]
+    let d = c"Insta360 X5 sources from the x5desk app, zero-copy over DMA-BUF";
+    #[cfg(target_os = "macos")]
+    let d = c"Insta360 X5 sources from the x5desk app, zero-copy over IOSurface";
+    d.as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -927,7 +1361,11 @@ pub extern "C" fn obs_module_load() -> bool {
         hide: Some(hide),
         video_tick: Some(video_tick),
         video_render: Some(video_render),
-        _b: [None; 20],
+        _b: [None; 11],
+        // only for `free_type_data`, which OBS calls only with a non-null `type_data` (`get_name` ignores it)
+        type_data: (&raw const DOWN).cast_mut().cast(),
+        free_type_data: Some(down),
+        _c: [None; 7],
         icon_type: OBS_ICON_TYPE_CAMERA,
     };
     unsafe { obs_register_source_s(&i, mem::size_of::<SourceInfo>()) };

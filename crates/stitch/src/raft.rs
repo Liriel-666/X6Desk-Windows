@@ -92,10 +92,11 @@ fn storage(t: &Tensor<4>) -> Result<(Res, [u32; 4]), String> {
 
 /// Keeps what burn learns about the device (its measured throughput, the autotune results) under `base`, so RAFT's
 /// first job on a later start only compiles its kernels (≈ 2 s instead of ≈ 10 s). Kept apart per GPU model (`ad`'s
-/// PCI vendor and device, `<base>/<vendor>-<device>`): cubecl 0.11 files its autotune picks under the device's index
-/// in the process, the same on every GPU, so it would run another GPU's picks here, and one that doesn't fit this GPU
-/// panics instead of being tuned away (the Radeon 8060S's pick for RAFT's f16 convolutions, `simple_sync_cmma`, asks
-/// the RTX 4090 for 90112 bytes of workgroup memory, which has 49152). One process at a time per dir:
+/// PCI vendor and device, `<base>/<vendor>-<device>`, its name too where both are 0, as on Metal: [`model`]): cubecl
+/// 0.11 files its autotune picks under the device's index in the process, the same on every GPU, so it would run
+/// another GPU's picks here, and one that doesn't fit this GPU panics instead of being tuned away (the Radeon 8060S's
+/// pick for RAFT's f16 convolutions, `simple_sync_cmma`, asks the RTX 4090 for 90112 bytes of workgroup memory, which
+/// has 49152). One process at a time per dir:
 /// cubecl's database (cubecl-environment 0.11 on turso 0.8's experimental multi-process WAL) loses acknowledged
 /// writes, reads corrupt pages and panics when processes share it, so this takes the first slot `<n>` there it can
 /// lock (the kernel unlocks it when the process ends, however it ends). With no `base`, or no slot locked there (no
@@ -108,9 +109,7 @@ pub fn cache(base: Option<&Path>, ad: &wgpu::Adapter) {
     if CubeClRuntimeConfig::storage().lock().is_some() {
         return;
     }
-    let i = ad.get_info();
-    let gpu = format!("{:04x}-{:04x}", i.vendor, i.device);
-    let d = match base.and_then(|b| slot(&b.join(gpu), File::try_lock)) {
+    let d = match base.and_then(|b| slot(&b.join(model(&ad.get_info())), File::try_lock)) {
         Some((d, l)) => {
             // held until the process ends
             std::mem::forget(l);
@@ -132,6 +131,21 @@ fn no_cache_path() -> PathBuf {
     { PathBuf::from("/dev/null") }
     #[cfg(windows)]
     { PathBuf::from(r"\\.\NUL") }
+}
+
+/// [`cache`]'s dir for `i`'s GPU model: `<vendor>-<device>` in hex, the name after it (anything but ASCII letters and
+/// digits a `-`) where both are 0, as Metal reports them for every adapter.
+fn model(i: &wgpu::AdapterInfo) -> String {
+    let m = format!("{:04x}-{:04x}", i.vendor, i.device);
+    match (i.vendor, i.device) {
+        (0, 0) => {
+            let n: String = (i.name.chars())
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            format!("{m}-{n}")
+        }
+        _ => m,
+    }
 }
 
 /// The first dir `<base>/<n>` (made owner-only) whose `lock` this process locks with `lock`, and the lock (held while
@@ -360,7 +374,10 @@ impl Raft {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::fs::{self, File, TryLockError};
+    #[cfg(unix)]
+    use std::fs::TryLockError;
+    use std::fs::{self, File};
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
 
@@ -386,6 +403,7 @@ mod tests {
         let (d0, l0) = super::slot(&b.0, File::try_lock).unwrap();
         let (d1, _l1) = super::slot(&b.0, File::try_lock).unwrap();
         assert_eq!((&d0, d1), (&b.0.join("0"), b.0.join("1")));
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&d0).unwrap().permissions().mode() & 0o777,
             0o700
@@ -394,8 +412,32 @@ mod tests {
         assert_eq!(super::slot(&b.0, File::try_lock).unwrap().0, d0);
     }
 
+    /// A GPU model's dir: its PCI ids, the name after them where the backend reports none (Metal, for every adapter),
+    /// so two Metal GPUs keep their picks apart.
+    #[test]
+    fn models() {
+        let i = |name: &str, vendor, device| wgpu::AdapterInfo {
+            name: name.into(),
+            vendor,
+            device,
+            ..wgpu::AdapterInfo::new(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Vulkan)
+        };
+        assert_eq!(
+            super::model(&i("NVIDIA GeForce RTX 4090", 0x10de, 0x2684)),
+            "10de-2684"
+        );
+        let (amd, intel) = (
+            i("AMD Radeon Pro 5500M", 0, 0),
+            i("Intel(R) UHD Graphics 630", 0, 0),
+        );
+        assert_eq!(super::model(&amd), "0000-0000-AMD-Radeon-Pro-5500M");
+        assert_eq!(super::model(&intel), "0000-0000-Intel-R--UHD-Graphics-630");
+        assert_eq!(super::model(&i("../x/y", 0, 0)), "0000-0000----x-y");
+    }
+
     /// No slot where locking fails but on a lock held elsewhere (`ENOLCK`: NFS without lockd, some FUSE file
     /// systems), and none through a symlink as a lock: what it points to stays as it was, or missing.
+    #[cfg(unix)]
     #[test]
     fn no_slot() {
         let b = base("noslot");

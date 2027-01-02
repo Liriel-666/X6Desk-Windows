@@ -4,6 +4,7 @@
 // wgpu's types nest deeper than 128 when checked for Send / Sync (rust-lang/rust#159228)
 #![recursion_limit = "256"]
 
+use child::Only;
 use export::{Cut, Dest, Edit, Enc, Fx, Hook, Job, Out, Pre, Progress, Queue, Seg, State};
 use media::part;
 use std::{
@@ -62,6 +63,7 @@ fn out(name: &str) -> PathBuf {
 /// A tool's stdout; panics with its stderr when it fails.
 fn tool(cmd: &str, args: &[&str]) -> Vec<u8> {
     let o = Command::new(cmd)
+        .stdio_only()
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -519,6 +521,7 @@ fn flat_h264() {
     let fr = ff_frame(&path, 150, "rgb24");
     let png = out("v606_flat_1080p_pan_150.png");
     let mut c = Command::new("ffmpeg")
+        .stdio_only()
         .args([
             "-v",
             "error",
@@ -1500,6 +1503,7 @@ fn timeline() {
         f(st[1], "start_time") + f(st[1], "duration"),
     );
     let o = Command::new("ffmpeg")
+        .stdio_only()
         .args([
             "-v",
             "error",
@@ -2244,6 +2248,7 @@ fn no_replace() {
 
 /// A link at `<path>.part`, dangling or to a file, fails the job at its start without writing through it, in
 /// `run_into` and on a queue's thread; the link and its target stay as they were.
+#[cfg(unix)]
 #[test]
 fn link_part() {
     let src = synth();
@@ -2304,11 +2309,113 @@ fn stop_at_end() {
     }
 }
 
+/// A 256² still of `src` at 1 s (GOP 1's IDR) through the stitch, a view 60° wide aimed `yaw` degrees round: each
+/// pixel's level (the mean of its RGB), row by row.
+fn aimed(g: &Gpu, cx: &Ctx, src: &Path, yaw: f32, name: &str) -> Vec<f64> {
+    let path = out(name);
+    let view = View {
+        yaw,
+        fov: 60.0,
+        ..View::default()
+    };
+    let job = Job {
+        out: Out::Flat {
+            w: 256,
+            h: 256,
+            view: Some(Box::new(move |_| view)),
+        },
+        enc: Enc::Jpeg(95, 0.0),
+        // the player's colour matching: the one frame's fit in full
+        colour: Some(1.0),
+        ..flat_job(src, [1.0, 1.0], &path)
+    };
+    let stop = AtomicBool::new(false);
+    run(g, cx, job, Dest::default(), &stop, &mut |_| {}).unwrap();
+    let mut px = vec![];
+    let size =
+        (media::mjpeg::Mjpeg::default().rgba(&std::fs::read(&path).unwrap(), &mut px)).unwrap();
+    assert_eq!(size, (256, 256));
+    (px.chunks(4))
+        .map(|p| p[..3].iter().map(|&c| c as f64).sum::<f64>() / 3.0)
+        .collect()
+}
+
+/// A 256² picture's (`aimed`) mean step between neighbours: along its rows, along its columns.
+fn steps(a: &[f64]) -> [f64; 2] {
+    let (n, mut s) = (256, [0.0; 2]);
+    for r in 0..n - 1 {
+        for c in 0..n - 1 {
+            let v = a[r * n + c];
+            s[0] += (a[r * n + c + 1] - v).abs();
+            s[1] += (a[(r + 1) * n + c] - v).abs();
+        }
+    }
+    s.map(|x| x / ((n - 1) * (n - 1)) as f64)
+}
+
+/// `synth::Look::Pattern` through the stitch: a view aimed ahead (lens 0, at the panorama's centre) shows its bands
+/// (steps one way only), one aimed behind (lens 1) its squares (steps both ways alike), and the two views differ.
+/// synth's own grey look (`synth::insv`) shows neither: both views flat and alike, its two lens greys evened out
+/// by the colour fit.
+#[test]
+fn synth_pattern() {
+    let (_l, g, cx) = gpu();
+    let apart = |a: &[f64], b: &[f64]| {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f64>() / a.len() as f64
+    };
+    let src = out("synth_pattern.insv");
+    export::synth::insv_as(&src, 60, 256, export::synth::Look::Pattern).unwrap();
+    let (ahead, behind) = (
+        aimed(&g, &cx, &src, 0.0, "synth_ahead.jpg"),
+        aimed(&g, &cx, &src, 180.0, "synth_behind.jpg"),
+    );
+    let (s0, s1, d) = (steps(&ahead), steps(&behind), apart(&ahead, &behind));
+    eprintln!("pattern: ahead steps {s0:.2?}, behind {s1:.2?}, {d:.1} apart");
+    let lo_hi = |s: [f64; 2]| (s[0].min(s[1]), s[0].max(s[1]));
+    // a 100-level edge every 8 lens pixels, about 24 view pixels at this width: 3.6 a pixel each way it crosses
+    let (lo, hi) = lo_hi(s0);
+    assert!(hi > 2.0 && lo < hi / 4.0, "lens 0's bands ahead: {s0:?}");
+    let (lo, hi) = lo_hi(s1);
+    assert!(lo > 2.0 && hi < lo * 2.0, "lens 1's squares behind: {s1:?}");
+    assert!(d > 10.0, "another aim, another picture: {d}");
+    let src = out("synth_grey.insv");
+    export::synth::insv(&src, 60, 256).unwrap();
+    let (ahead, behind) = (
+        aimed(&g, &cx, &src, 0.0, "synth_grey_ahead.jpg"),
+        aimed(&g, &cx, &src, 180.0, "synth_grey_behind.jpg"),
+    );
+    let (s0, s1, d) = (steps(&ahead), steps(&behind), apart(&ahead, &behind));
+    eprintln!("grey: ahead steps {s0:.2?}, behind {s1:.2?}, {d:.1} apart");
+    assert!(
+        lo_hi(s0).1 < 1.0 && lo_hi(s1).1 < 1.0,
+        "flat: {s0:?} {s1:?}"
+    );
+    assert!(d < 3.0, "grey all round: {d}");
+}
+
+/// `read_exact_at` of a file, on either platform.
+fn read_at(f: &std::fs::File, mut b: &mut [u8], mut at: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::FileExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileExt;
+    while !b.is_empty() {
+        #[cfg(unix)]
+        let n = f.read_at(b, at)?;
+        #[cfg(windows)]
+        let n = f.seek_read(b, at)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        (b, at) = (&mut b[n..], at + n as u64);
+    }
+    Ok(())
+}
+
 /// A stop while the muxer moves the `moov` in front of 60 MB of noise frames ends the job cancelled, at the next
 /// 4 MiB chunk, with nothing left.
 #[test]
 fn cancel_in_finish() {
-    use std::os::unix::fs::FileExt;
     let src = synth();
     let (_l, g, cx) = gpu();
     let (w, h) = (1920u32, 960u32);
@@ -2382,7 +2489,7 @@ fn cancel_in_finish() {
             while !done.load(Relaxed) {
                 f = f.or_else(|| std::fs::File::open(&pp).ok());
                 if let Some(f) = &f
-                    && f.read_exact_at(&mut b, 36).is_ok()
+                    && read_at(f, &mut b, 36).is_ok()
                     && b != [0; 4]
                 {
                     stop.store(true, Relaxed);
@@ -2865,6 +2972,112 @@ fn two_lanes() {
     eprintln!("{}: {s:?}", pv.display());
     let State::Done(x) = s else { panic!("{s:?}") };
     assert_eq!(samples(&pv), x.total as usize);
+}
+
+/// The first AAC track of `p` with our demuxer and decoder: its channel configuration, its packets, and its planes,
+/// interleaved, from presentation time 0 on (the edit list's; what comes before is dropped).
+fn sound(p: &Path) -> (u16, Vec<Vec<u8>>, Vec<f32>) {
+    let m = media::mp4::Mp4::open(p).unwrap();
+    let t = (m.tracks.iter())
+        .find(|t| matches!(t.codec, media::mp4::Codec::Aac { .. }))
+        .unwrap_or_else(|| panic!("{}: no AAC track", p.display()));
+    let media::mp4::Codec::Aac { asc, rate, ch } = &t.codec else {
+        unreachable!()
+    };
+    // AAC-LC, 48 kHz
+    assert_eq!((asc[0] >> 3, *rate, t.timescale), (2, 48000, 48000));
+    let mut a = media::audio::Aac::new(asc).unwrap();
+    let (mut aus, mut x, mut b) = (vec![], vec![], vec![]);
+    for s in &t.samples {
+        m.read(s, &mut b).unwrap();
+        aus.push(b.clone());
+        x.extend_from_slice(a.decode(&b).unwrap());
+    }
+    let from = t.samples[0].pts + t.shift(m.timescale);
+    let n = from.unsigned_abs() as usize * a.ch as usize;
+    match from {
+        ..0 => drop(x.drain(..n)),
+        _ => drop(x.splice(..0, vec![0.0; n])),
+    }
+    (*ch, aus, x)
+}
+
+/// Exports the 360° audio of `src` over `t` (s) as an editor timeline at 1×, flat and as a small 360: each has one
+/// stereo AAC-LC track at 48 kHz, as long as the video, both sides the same (mixed bit for bit so, but the encoder
+/// codes what it takes as masked per side: their difference 45 dB down), and the source's omni channel (the first of
+/// its four) at the X5's gain: the mean over 1024-frame segments of the SNR against it, dB.
+fn omni(g: &Arc<Gpu>, cx: &Ctx, src: &Path, t: [f64; 2]) -> [f64; 2] {
+    let tl = one(src, vec![edit::Clip::new(0, t[0], t[1])]);
+    let (sc, _, x) = sound(src);
+    assert_eq!(sc, 4, "{}", src.display());
+    let (n, from) = (
+        (tl.out.fps.t(tl.frames(0).end) * 48000.0).round() as usize,
+        (tl.content(0, 0.0) * 48000.0).round() as usize,
+    );
+    [("flat", small()), ("360", Out::Pano(1024))].map(|(what, o)| {
+        let name = src.file_stem().unwrap().to_string_lossy();
+        let path = out(&format!("omni_{name}_{what}.mp4"));
+        export(g, cx, edit_job(tl.clone(), path.clone(), o, SMALL, None));
+        let (ch, _, y) = sound(&path);
+        assert_eq!(ch, 2, "{what}");
+        let y = y.as_chunks::<2>().0;
+        assert!(y.len() >= n, "{what}: {} of {n} frames", y.len());
+        let e = |f: fn(&[f32; 2]) -> f32| y.iter().map(|x| (f(x) as f64).powi(2)).sum::<f64>();
+        let apart = 10.0 * (e(|x| x[0]) / e(|x| x[0] - x[1]).max(1e-12)).log10();
+        // without the clip's 5 ms fades
+        let snr: Vec<f64> = (1024..n - 2048)
+            .step_by(1024)
+            .map(|i| {
+                let (mut s, mut e) = (0f64, 0f64);
+                for i in i..i + 1024 {
+                    let w = (media::foa::X5.w * x[4 * (from + i)]) as f64;
+                    (s, e) = (s + w * w, e + (y[i][0] as f64 - w).powi(2));
+                }
+                10.0 * (s.max(1e-12) / e.max(1e-12)).log10()
+            })
+            .collect();
+        let (mean, least) = (
+            snr.iter().sum::<f64>() / snr.len() as f64,
+            snr.iter().copied().fold(f64::INFINITY, f64::min),
+        );
+        eprintln!(
+            "{name}, {what}: {n} frames, SNR against W {mean:.1} dB, at least {least:.1}; the sides {apart:.1} dB apart"
+        );
+        assert!(apart > 45.0, "{what}: {apart} dB");
+        mean
+    })
+}
+
+/// 360° audio (four channels) is mixed to stereo by every export of a timeline, a plain cut's too: its omni channel on
+/// both sides (`omni`, the synthetic recording); a stereo recording's plain cut still copies: its packets are a run of
+/// the source's. With `X5_SAMPLES`, the same of v718, where it is there.
+#[test]
+fn quad_mixed() {
+    let quad = out("synth_quad.insv");
+    let two = out("synth_two.insv");
+    let hz = [500.0, 700.0, 900.0, 1100.0];
+    for (p, hz) in [(&quad, &hz[..]), (&two, &hz[..2])] {
+        export::synth::insv_aac(p, 90, 256, &media::synth::aac(hz, 3)).unwrap();
+    }
+    let (_l, g, cx) = gpu();
+    let snr = omni(&g, &cx, &quad, [0.5, 2.5]);
+    assert!(snr.iter().all(|&x| x > 20.0), "{snr:?}");
+
+    let (tl, path) = (
+        one(&two, vec![edit::Clip::new(0, 0.5, 2.5)]),
+        out("two_copied.mp4"),
+    );
+    export(&g, &cx, edit_job(tl, path.clone(), small(), SMALL, None));
+    let ((sc, theirs, _), (ch, ours, _)) = (sound(&two), sound(&path));
+    let at = theirs.iter().position(|a| *a == ours[0]).expect("copied");
+    eprintln!("stereo: {} packets copied from {at} on", ours.len());
+    assert!((sc, ch) == (2, 2) && ours.len() > 90);
+    assert_eq!(ours, theirs[at..at + ours.len()]);
+
+    if let Some(src) = sample("v718.insv").filter(|p| p.exists()) {
+        let snr = omni(&g, &cx, &src, [2.0, 5.0]);
+        assert!(snr.iter().all(|&x| x > 20.0), "{snr:?}");
+    }
 }
 
 /// `detach` returns at once while a job runs: the queued job is cancelled (its `.part` gone at once), the running one

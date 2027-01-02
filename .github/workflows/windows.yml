@@ -47,7 +47,7 @@ jobs:
           "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append
           # Use the runner's checked-out vcpkg ports in classic manifest resolution.
           # A pinned historical baseline can be incompatible with newer transitive port manifests.
-          vcpkg install --triplet x64-windows
+          vcpkg install --triplet x64-windows --overlay-ports="$PWD/vcpkg-overlays"
           "FFMPEG_DIR=$installedRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
           if (-not (Test-Path $installedRoot)) { throw "vcpkg manifest install directory was not created: $installedRoot" }
           $ffmpeg = Get-ChildItem -Path (Join-Path $installedRoot "tools") -Filter ffmpeg.exe -Recurse -File |
@@ -61,8 +61,10 @@ jobs:
           if ($encoders -notmatch "h264_qsv") { throw "FFmpeg build does not expose h264_qsv" }
           if ($encoders -notmatch "hevc_qsv") { throw "FFmpeg build does not expose hevc_qsv" }
           if ($encoders -notmatch "h264_mf") { throw "FFmpeg build does not expose h264_mf (Media Foundation CPU encoder)" }
-          if ($encoders -notmatch "hevc_mf") { throw "FFmpeg build does not expose hevc_mf (Media Foundation CPU encoder)" }
-          Write-Host "FFmpeg D3D11VA, AMF, Quick Sync and Media Foundation software encoders are available in the SDK build."
+          if ($encoders -notmatch "libx265") { throw "FFmpeg build does not expose libx265" }
+          $x265 = (& $ffmpeg -hide_banner -h encoder=libx265 2>&1 | Out-String)
+          if ($x265 -notmatch "yuv420p10le") { throw "libx265 was built without 10-bit support" }
+          Write-Host "FFmpeg D3D11VA, AMF, Quick Sync, x265 and Media Foundation encoders are available in the SDK build."
           if (-not (Test-Path (Join-Path $installedRoot "include/libavcodec/avcodec.h"))) { throw "FFmpeg development headers were not installed" }
           if (-not (Test-Path (Join-Path $installedRoot "lib/avcodec.lib"))) { throw "FFmpeg MSVC import library was not installed" }
           if (-not (Test-Path (Join-Path $installedRoot "lib/avformat.lib"))) { throw "FFmpeg avformat import library was not installed" }

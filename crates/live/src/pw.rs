@@ -19,8 +19,9 @@ use std::{
     mem::size_of,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     ptr, slice,
-    sync::{Arc, Mutex, Once, mpsc},
+    sync::{Arc, Mutex, Once, Weak, mpsc},
     thread,
+    time::{Duration, Instant},
 };
 use video::{Error, Gpu};
 
@@ -88,6 +89,18 @@ pub(crate) struct Buffer {
     pub time: u64,
 }
 
+/// `struct pw_time` up to `queued`, all we ask for
+#[repr(C)]
+#[derive(Default)]
+struct Time {
+    now: i64,
+    rate: [u32; 2],
+    ticks: u64,
+    delay: i64,
+    /// the sum of `Buffer::size` over the buffers queued that no cycle has taken yet
+    queued: u64,
+}
+
 type Cb = Option<unsafe extern "C" fn(*mut c_void)>;
 
 /// `struct pw_stream_events`, version 2
@@ -144,6 +157,7 @@ unsafe extern "C" {
     pub(crate) fn pw_stream_queue_buffer(s: *mut Stream, b: *mut Buffer) -> c_int;
     fn pw_stream_return_buffer(s: *mut Stream, b: *mut Buffer) -> c_int;
     fn pw_stream_trigger_process(s: *mut Stream) -> c_int;
+    fn pw_stream_get_time_n(s: *mut Stream, t: *mut Time, size: usize) -> c_int;
     pub(crate) fn pw_stream_get_node_id(s: *mut Stream) -> u32;
     fn pw_stream_get_state(s: *mut Stream, err: *mut *const c_char) -> c_int;
     fn pw_stream_set_error(s: *mut Stream, res: c_int, err: *const c_char, ...) -> c_int;
@@ -436,6 +450,8 @@ struct Buf {
     img: Arc<Image>,
     /// MemFd path: the memfd and its mapping
     shm: Option<(OwnedFd, *mut u8, usize)>,
+    /// `St::seq` when it was last queued; 0: never
+    sent: u64,
 }
 
 impl Drop for Buf {
@@ -460,9 +476,46 @@ struct St {
     bufs: Vec<Option<Buf>>,
     /// the image made while settling the format; the first buffer takes it
     spare: Option<Image>,
+    /// buffers queued so far
     seq: u64,
     /// the copy thread's last failure
     err: Option<String>,
+}
+
+impl St {
+    /// A buffer no consumer reads or can still pick up, or null.
+    ///
+    /// PipeWire hands a buffer back as soon as its cycle is over, but a consumer is an async node: it wakes later,
+    /// takes whatever the newest cycle put out, and only then marks it busy (`SPA_META_Busy`, which
+    /// `pw_stream_dequeue_buffer` respects). So the newest one that went out stays out of use until the next one did.
+    unsafe fn free(&mut self) -> *mut Buffer {
+        let mut t = Time::default();
+        unsafe { pw_stream_get_time_n(self.s, &mut t, size_of::<Time>()) };
+        // each buffer counts as 1 (`on_add`)
+        let newest = self.seq.saturating_sub(t.queued);
+        let (mut got, mut held) = (ptr::null_mut(), ptr::null_mut());
+        // at most every buffer once: PipeWire moves a busy one to the end of its queue
+        for _ in 0..self.bufs.len().max(1) {
+            let b = unsafe { pw_stream_dequeue_buffer(self.s) };
+            if b.is_null() {
+                if io::Error::last_os_error().raw_os_error() == Some(libc::EBUSY) {
+                    continue;
+                }
+                break;
+            }
+            let x = self.bufs.get(unsafe { (*b).user_data } as usize);
+            if (x.and_then(Option::as_ref)).is_some_and(|x| x.sent > 0 && x.sent == newest) {
+                held = b;
+                continue;
+            }
+            got = b;
+            break;
+        }
+        if !held.is_null() {
+            unsafe { pw_stream_return_buffer(self.s, held) };
+        }
+        got
+    }
 }
 
 unsafe fn fail(s: *mut Stream, e: &str) {
@@ -617,10 +670,11 @@ unsafe extern "C" fn on_add(d: *mut c_void, b: *mut Buffer) {
             Some((fd, p.cast(), n as usize))
         }
     };
-    unsafe { (*b).user_data = st.bufs.len() as *mut c_void };
+    unsafe { ((*b).user_data, (*b).size) = (st.bufs.len() as *mut c_void, 1) };
     st.bufs.push(Some(Buf {
         img: Arc::new(img),
         shm,
+        sent: 0,
     }));
 }
 
@@ -659,16 +713,18 @@ pub struct Cam {
     /// MemFd path: readback buffers not in use, the copy thread
     rb: Arc<Mutex<Vec<wgpu::Buffer>>>,
     cp: Option<(mpsc::Sender<Job>, thread::JoinHandle<()>)>,
+    /// MemFd path: when each readback copy was submitted, and its mapping's callback (gone once it ran)
+    copies: Mutex<Vec<(Instant, Weak<()>)>>,
 }
 
 // every access to `st` and the stream holds the thread loop's lock
 unsafe impl Send for Cam {}
 unsafe impl Sync for Cam {}
 
-struct Lock(*mut ThreadLoop);
+pub(crate) struct Lock(*mut ThreadLoop);
 
 impl Lock {
-    fn new(tl: *mut ThreadLoop) -> Lock {
+    pub(crate) fn new(tl: *mut ThreadLoop) -> Lock {
         unsafe { pw_thread_loop_lock(tl) };
         Lock(tl)
     }
@@ -744,6 +800,7 @@ impl Cam {
                 g,
                 rb: Default::default(),
                 cp: None,
+                copies: Default::default(),
             };
             let (tx, rx) = mpsc::channel();
             let (p, g, rb) = (Ptr(tl, st), cam.g.clone(), cam.rb.clone());
@@ -807,6 +864,18 @@ impl Cam {
             .or_else(|| unsafe { (*self.st).err.clone() })
     }
 
+    /// Whether the GPU still hasn't finished a frame queued at least `by` ago (MemFd: its copy for the CPU).
+    pub fn late(&self, by: Duration) -> bool {
+        let c = self.copies.lock().unwrap();
+        if (c.iter()).any(|(t, w)| t.elapsed() >= by && w.strong_count() > 0) {
+            return true;
+        }
+        drop(c);
+        let _l = self.lock();
+        let bufs = unsafe { &(*self.st).bufs };
+        bufs.iter().flatten().any(|b| b.img.late(by))
+    }
+
     /// The next buffer's image, acquired for rendering (`dmabuf::Image::acquire`), while a consumer streams and a
     /// buffer is free. Dropping the frame without `queue` hands the buffer back unused.
     pub fn dequeue(&self) -> video::Result<Option<Frame<'_>>> {
@@ -816,7 +885,7 @@ impl Cam {
             let Some(mode) = st.mode.filter(|_| st.on) else {
                 return Ok(None);
             };
-            let b = unsafe { pw_stream_dequeue_buffer(st.s) };
+            let b = unsafe { st.free() };
             if b.is_null() {
                 return Ok(None);
             }
@@ -846,13 +915,16 @@ impl Drop for Cam {
             drop(tx);
             let _ = th.join();
         }
+        // The loop stops before the stream goes: `pw_stream_trigger_process` only queues the cycle on the loop, with a
+        // plain pointer to the stream, and `pw_stream_destroy` on another thread doesn't wait for it. The stop is
+        // queued behind it and joins the loop's thread, so whatever was queued has run by then, and nobody is left to
+        // queue more. It must not be called with the lock held (the loop needs it to finish); afterwards there is no
+        // thread to lock out.
         unsafe {
-            pw_thread_loop_lock(self.tl);
+            pw_thread_loop_stop(self.tl);
             if !(*self.st).s.is_null() {
                 pw_stream_destroy((*self.st).s);
             }
-            pw_thread_loop_unlock(self.tl);
-            pw_thread_loop_stop(self.tl);
             pw_thread_loop_destroy(self.tl);
             drop(Box::from_raw(self.st));
         }
@@ -905,7 +977,7 @@ fn copier(p: Ptr, g: Arc<Gpu>, rx: mpsc::Receiver<Job>, pool: Arc<Mutex<Vec<wgpu
     let Ptr(tl, st) = p;
     for j in rx {
         let m = loop {
-            match j.map.recv_timeout(std::time::Duration::from_millis(1)) {
+            match j.map.recv_timeout(Duration::from_millis(1)) {
                 Ok(r) => break r.map_err(|e| e.to_string()),
                 Err(Timeout) => {
                     if let Err(e) = g.device.poll(wgpu::PollType::Poll) {
@@ -978,6 +1050,9 @@ unsafe fn put(
             }
         }
         st.seq += 1;
+        if let Some(Some(x)) = st.bufs.get_mut(o.i) {
+            x.sent = st.seq;
+        }
         pw_stream_queue_buffer(st.s, o.b);
         pw_stream_trigger_process(st.s);
     }
@@ -1069,7 +1144,17 @@ impl Frame<'_> {
         }
         g.queue.submit([e.finish()]);
         let (mt, map) = mpsc::sync_channel(1);
-        rb.map_async(wgpu::MapMode::Read, .., move |r| drop(mt.send(r)));
+        // dropped with the callback, whether wgpu calls it or not (see `copier`)
+        let wait = Arc::new(());
+        {
+            let mut c = cam.copies.lock().unwrap();
+            c.retain(|x| x.1.strong_count() > 0);
+            c.push((Instant::now(), Arc::downgrade(&wait)));
+        }
+        rb.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = mt.send(r);
+            drop(wait);
+        });
         let n = planes.len();
         let tx = &cam.cp.as_ref().unwrap().0;
         tx.send(Job { rb, map, o, lay, n }).map_err(|x| {

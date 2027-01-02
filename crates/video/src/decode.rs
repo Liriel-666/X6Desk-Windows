@@ -54,7 +54,7 @@ type Shape = (Codec, u32, bool, u32, u32, usize, usize);
 
 /// A decoder's session (with its memory), DPB, bitstream buffer, command buffers and result status queries.
 struct Body {
-    dpb: Vec<(vk::Image, vk::ImageView)>,
+    dpb: Vec<(vk::Image, vk::ImageView, u32)>,
     mem: Vec<vk::DeviceMemory>,
     session: vk::VideoSessionKHR,
     bs: vk::Buffer,
@@ -96,7 +96,7 @@ struct Kit {
     map: *mut u8,
     rbs: (vk::Buffer, *mut u8, bool),
     slot: usize,
-    dpb: Vec<(vk::Image, vk::ImageView)>,
+    dpb: Vec<(vk::Image, vk::ImageView, u32)>,
     imgs: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
     co: bool,
@@ -175,7 +175,7 @@ unsafe fn record(x: &Kit, cb: vk::CommandBuffer, e: &Rec, once: bool, redo: bool
             true => vk::ImageLayout::UNDEFINED,
             false => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         };
-        let (out, s) = (x.imgs[k], x.dpb[e.slot[n] as usize].0);
+        let (out, (s, _, ly)) = (x.imgs[k], x.dpb[e.slot[n] as usize]);
         let (dpb, src) = (
             vk::ImageLayout::VIDEO_DECODE_DPB_KHR,
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
@@ -185,8 +185,8 @@ unsafe fn record(x: &Kit, cb: vk::CommandBuffer, e: &Rec, once: bool, redo: bool
             false => vk::ImageLayout::VIDEO_DECODE_DST_KHR,
         };
         let bars = [
-            barrier(out, home, to),
-            barrier(s, vk::ImageLayout::UNDEFINED, dpb),
+            barrier(out, home, to, 0),
+            barrier(s, vk::ImageLayout::UNDEFINED, dpb, ly),
         ];
         let mem = [vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
@@ -218,7 +218,7 @@ unsafe fn record(x: &Kit, cb: vk::CommandBuffer, e: &Rec, once: bool, redo: bool
         (vq.cmd_end_video_coding_khr)(cb, &vk::VideoEndCodingInfoKHR::default());
         if x.co {
             // the slot goes back to the DPB layout after: layout transitions keep its picture
-            d.cmd_pipeline_barrier(cb, all, all, none, &[], &[], &[barrier(s, dpb, src)]);
+            d.cmd_pipeline_barrier(cb, all, all, none, &[], &[], &[barrier(s, dpb, src, ly)]);
             let cp = [
                 (vk::ImageAspectFlags::PLANE_0, 1),
                 (vk::ImageAspectFlags::PLANE_1, 2),
@@ -231,7 +231,10 @@ unsafe fn record(x: &Kit, cb: vk::CommandBuffer, e: &Rec, once: bool, redo: bool
                     layer_count: 1,
                 };
                 vk::ImageCopy::default()
-                    .src_subresource(l)
+                    .src_subresource(vk::ImageSubresourceLayers {
+                        base_array_layer: ly,
+                        ..l
+                    })
                     .dst_subresource(l)
                     .extent(vk::Extent3D {
                         width: ext.width / q,
@@ -242,8 +245,8 @@ unsafe fn record(x: &Kit, cb: vk::CommandBuffer, e: &Rec, once: bool, redo: bool
             d.cmd_copy_image(cb, s, src, out, to, &cp);
         }
         let back = [
-            barrier(out, to, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
-            barrier(s, src, dpb),
+            barrier(out, to, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, 0),
+            barrier(s, src, dpb, ly),
         ];
         let nb = 1 + x.co as usize;
         d.cmd_pipeline_barrier(cb, all, all, none, &[], &[], &back[..nb]);
@@ -410,9 +413,12 @@ impl Body {
     unsafe fn free(self, d: &ash::Device, vq: &ash::khr::video_queue::Device) {
         unsafe {
             (vq.fp().destroy_video_session_khr)(d.handle(), self.session, ptr::null());
-            for &(img, v) in &self.dpb {
+            for &(img, v, ly) in &self.dpb {
                 d.destroy_image_view(v, None);
-                d.destroy_image(img, None);
+                // the layers of one image share it: it goes with its first
+                if ly == 0 {
+                    d.destroy_image(img, None);
+                }
             }
             d.destroy_buffer(self.bs, None);
             d.destroy_buffer(self.rbs.0, None);
@@ -653,7 +659,9 @@ pub struct Decoder {
     // DPB image of each of the parsers' slots (`refs`): the same index unless checked, where the spares in `dpb` stand
     // in for a slot whose image an unchecked decode still reads
     phys: Vec<u8>,
-    dpb: Vec<(vk::Image, vk::ImageView)>,
+    // each slot's image, view and layer: 0, unless the driver has no separate reference images and the slots are the
+    // layers of one image
+    dpb: Vec<(vk::Image, vk::ImageView, u32)>,
     mem: Vec<vk::DeviceMemory>, // session, DPB and bitstream memory
     session: vk::VideoSessionKHR,
     params: vk::VideoSessionParametersKHR,
@@ -715,14 +723,11 @@ pub(crate) unsafe fn caps(
     Ok((caps, dc.flags))
 }
 
-/// The DPB mode a decoder here takes from them, reference images apart either way: Some(false) DPB and output images
-/// distinct, preferred; Some(true) only coinciding (NVIDIA, Intel), which needs transfer on the decode queue for the
-/// copy into the ring; None neither.
-pub(crate) fn coincide(
-    g: &Gpu,
-    caps: &vk::VideoCapabilitiesKHR,
-    dc: vk::VideoDecodeCapabilityFlagsKHR,
-) -> Option<bool> {
+/// The DPB mode a decoder here takes from them (the references in images of their own, or in the layers of one image
+/// where the driver has no separate reference images: `Decoder::new`): Some(false) DPB and output images distinct,
+/// preferred; Some(true) only coinciding (NVIDIA, Intel), which needs transfer on the decode queue for the copy into the
+/// ring; None neither.
+pub(crate) fn coincide(g: &Gpu, dc: vk::VideoDecodeCapabilityFlagsKHR) -> Option<bool> {
     use vk::VideoDecodeCapabilityFlagsKHR as D;
     let copy = || {
         let q = unsafe { g.inst.get_physical_device_queue_family_properties(g.pd) };
@@ -731,7 +736,6 @@ pub(crate) fn coincide(
             .contains(vk::QueueFlags::TRANSFER)
     };
     match () {
-        _ if !(caps.flags).contains(vk::VideoCapabilityFlagsKHR::SEPARATE_REFERENCE_IMAGES) => None,
         _ if dc.contains(D::DPB_AND_OUTPUT_DISTINCT) => Some(false),
         _ if dc.contains(D::DPB_AND_OUTPUT_COINCIDE) && copy() => Some(true),
         _ => None,
@@ -772,6 +776,7 @@ fn barrier(
     img: vk::Image,
     from: vk::ImageLayout,
     to: vk::ImageLayout,
+    layer: u32,
 ) -> vk::ImageMemoryBarrier<'static> {
     let rw = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
     vk::ImageMemoryBarrier::default()
@@ -782,7 +787,10 @@ fn barrier(
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .image(img)
-        .subresource_range(RANGE)
+        .subresource_range(vk::ImageSubresourceRange {
+            base_array_layer: layer,
+            ..RANGE
+        })
 }
 
 impl Decoder {
@@ -884,8 +892,7 @@ impl Decoder {
             let list = &list as *const _ as *const c_void;
 
             let (caps, dc) = caps(g, &pr[0], h265)?;
-            let co =
-                coincide(g, &caps, dc).ok_or(Bad("the driver lacks a DPB mode we decode in"))?;
+            let co = coincide(g, dc).ok_or(Bad("the driver lacks a DPB mode we decode in"))?;
             if w > caps.max_coded_extent.width || h > caps.max_coded_extent.height {
                 return Err(Bad("picture larger than the driver decodes"));
             }
@@ -901,7 +908,11 @@ impl Decoder {
             let bin = || g.bin.lock().unwrap_or_else(|e| e.into_inner());
 
             // from here every object belongs to `ring`, `d` or wgpu as soon as it exists: an error drops it
-            let image = |usage, flags, fams: &[u32]| -> Result<(vk::Image, vk::DeviceMemory)> {
+            let image = |usage,
+                         flags,
+                         fams: &[u32],
+                         layers: u32|
+             -> Result<(vk::Image, vk::DeviceMemory)> {
                 let mut info = vk::ImageCreateInfo::default()
                     .flags(flags)
                     .image_type(vk::ImageType::TYPE_2D)
@@ -912,7 +923,7 @@ impl Decoder {
                         depth: 1,
                     })
                     .mip_levels(1)
-                    .array_layers(1)
+                    .array_layers(layers)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
                     .usage(usage)
@@ -941,13 +952,16 @@ impl Decoder {
                 }
                 Ok((img, m?))
             };
-            let iv = |img, usage| {
+            let iv = |img, usage, layer| {
                 let mut u = vk::ImageViewUsageCreateInfo::default().usage(usage);
                 let info = vk::ImageViewCreateInfo::default()
                     .image(img)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .format(fmt)
-                    .subresource_range(RANGE)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        base_array_layer: layer,
+                        ..RANGE
+                    })
                     .push_next(&mut u);
                 g.dev.create_image_view(&info, None)
             };
@@ -991,6 +1005,7 @@ impl Decoder {
                     dst | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC,
                     vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE,
                     &[g.gfx, g.dec.family],
+                    1,
                 )?;
                 let desc = wgpu_hal::TextureDescriptor {
                     label: Some("decoded"),
@@ -1027,7 +1042,7 @@ impl Decoder {
                 ));
                 ring.imgs.push(img);
                 if !co {
-                    ring.views.push(iv(img, dst)?);
+                    ring.views.push(iv(img, dst, 0)?);
                 }
             }
             ring.shape = Some(shape);
@@ -1128,11 +1143,27 @@ impl Decoder {
                     vk::ImageUsageFlags::empty(),
                 ),
             };
-            for i in 0..np {
-                let (img, m) = image(u | x, vk::ImageCreateFlags::empty(), &[])?;
-                d.mem.push(m);
-                d.dpb.push((img, vk::ImageView::null()));
-                d.dpb[i].1 = iv(img, u)?;
+            let sep = caps
+                .flags
+                .contains(vk::VideoCapabilityFlagsKHR::SEPARATE_REFERENCE_IMAGES);
+            match sep {
+                true => {
+                    for i in 0..np {
+                        let (img, m) = image(u | x, vk::ImageCreateFlags::empty(), &[], 1)?;
+                        d.mem.push(m);
+                        d.dpb.push((img, vk::ImageView::null(), 0));
+                        d.dpb[i].1 = iv(img, u, 0)?;
+                    }
+                }
+                // one image, a layer a slot (NVIDIA on Windows)
+                false => {
+                    let (img, m) = image(u | x, vk::ImageCreateFlags::empty(), &[], np as u32)?;
+                    d.mem.push(m);
+                    for i in 0..np {
+                        d.dpb.push((img, vk::ImageView::null(), i as u32));
+                        d.dpb[i].1 = iv(img, u, i as u32)?;
+                    }
+                }
             }
 
             let mut info = vk::BufferCreateInfo::default()

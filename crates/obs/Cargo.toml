@@ -3,20 +3,32 @@ name = "obs"
 version.workspace = true
 edition.workspace = true
 # GPL-2.0-or-later (LICENSE), unlike the rest of the workspace: it runs inside OBS and links libobs, which is
-# GPL-2.0-or-later. Only libc and crate live's `obs.rs` (dual-licensed for this) go into it.
+# GPL-2.0-or-later. Only libc, (macOS) mach2 and crate live's `obs.rs`, `obs_unix.rs`, `obs_mach.rs` (dual-licensed
+# for this) go into it.
 license = "GPL-2.0-or-later"
 
-# libx5desk_obs.so, installed as x5desk-obs.so (OBS names a module after its file). The rlib only makes `cargo test`
-# rebuild the library before tests/e2e.rs loads it into OBS.
+# Linux: libx5desk_obs.so, installed as x5desk-obs.so (OBS names a module after its file). macOS: libx5desk_obs.dylib,
+# which packaging/macos/obs-plugin.sh puts into x5desk-obs.plugin as Contents/MacOS/x5desk-obs. The rlib only makes
+# `cargo test` rebuild the library before tests/e2e.rs loads it into OBS.
 [lib]
 name = "x5desk_obs"
 crate-type = ["cdylib", "rlib"]
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc.workspace = true
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# the Mach transport (`obs_mach.rs`)
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.6"
+
+# test binaries only, never in the plugin: the sender of tests/e2e.rs and of `tests::mac_rx`
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 live.workspace = true
 video.workspace = true
 wgpu.workspace = true
 serde_json = "1"
+
+# `tests::mac_rx`'s IOSurface of the wrong format (already in the tree through live)
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }

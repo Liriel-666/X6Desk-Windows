@@ -23,6 +23,7 @@ async fn host_with(tiers: &str, idle: Duration, rate: u64) -> Arc<Host> {
             rate,
             size: 200_000,
             dir: None,
+            share: false,
         }),
         tiers: Some(Source::Fixed(Tiers::parse(tiers).unwrap())),
         idle,
@@ -394,9 +395,11 @@ async fn capture() {
         json!({ "action": "start", "seconds": 120 }),
     )
     .await;
-    assert_eq!(
-        (&r["capturing"], &r["stops_in_s"]),
-        (&json!(true), &json!(120.0))
+    // its seconds count from when the camera began, a moment ago
+    let left = r["stops_in_s"].as_f64().unwrap_or(0.0);
+    assert!(
+        r["capturing"] == true && (119.0..=120.0).contains(&left),
+        "{r}"
     );
     assert!(ok(&c, "capture_record", json!({ "action": "stop" })).await["file"].is_string());
     let w = ok(
@@ -492,6 +495,49 @@ async fn untested() {
         assert_eq!(r["items"][0]["favourite"], on, "{r}");
     }
     clockless(&h);
+    h.shutdown().await;
+}
+
+/// The outcomes of an agent's favourite flags and delete (asked by number, no note of the worker's) are in
+/// camera_status's notes and in the log, in the words the worker's notes have, once each.
+#[tokio::test(flavor = "multi_thread")]
+async fn outcome_notes() {
+    let h = host("read,local,camera,delete,untested").await;
+    let c = on(&h).await;
+    let k = key(&c, "IMG_20260116_175112_00_621.jpg").await;
+    ok(&c, "camera_favourite", json!({ "keys": [k], "on": true })).await;
+    let r = ok(&c, "camera_delete", json!({ "keys": [k] })).await;
+    assert_eq!(r["note"], "deleted 2 of 2 files", "{r}");
+    let cs = ok(&c, "camera_status", json!({})).await;
+    let notes: Vec<(&str, bool)> = (cs["notes"].as_array().unwrap().iter())
+        .map(|n| (n["text"].as_str().unwrap(), n["error"].as_bool().unwrap()))
+        .collect();
+    for t in ["favorite flag set on 1 files", "deleted 2 of 2 files"] {
+        assert!(notes.contains(&(t, false)), "{t}: {notes:?}");
+    }
+    let log = std::fs::read_to_string(&h.sim().unwrap().log).unwrap();
+    for t in [
+        "camera: favorite flag set on 1 files",
+        "camera: deleted 2 of 2 files",
+    ] {
+        assert_eq!(log.matches(t).count(), 1, "{t}: {log}");
+    }
+    // a refusal too, as an error
+    fake(&h).lock().unwrap().cap = pb::CaptureState::Recording as i32;
+    let k = key(&c, "IMG_20260116_174103_00_620.jpg").await;
+    let e = err(&c, "camera_delete", json!({ "keys": [k] })).await;
+    assert!(e.contains("the camera is recording"), "{e}");
+    fake(&h).lock().unwrap().cap = 0;
+    let cs = ok(&c, "camera_status", json!({})).await;
+    let last = cs["notes"].as_array().unwrap().last().cloned().unwrap();
+    assert_eq!(last["error"], true, "{cs}");
+    assert!(
+        last["text"]
+            .as_str()
+            .unwrap()
+            .contains("the camera is recording"),
+        "{cs}"
+    );
     h.shutdown().await;
 }
 
@@ -812,8 +858,9 @@ async fn refused_start() {
     h.shutdown().await;
 }
 
-/// A start the camera answers at once but begins capturing only 7 s later: a second start and the release are
-/// refused meanwhile, and the host's end, coming before the camera captures, waits for it and stops it.
+/// A start the camera answers at once but begins capturing only 7 s later: its answer says so (no seconds to count),
+/// a second start and the release are refused meanwhile, and the host's end, coming before the camera captures, waits
+/// for it and stops it.
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_start() {
     let h = host("read,local,camera").await;
@@ -822,6 +869,11 @@ async fn slow_start() {
     fake(&h).lock().unwrap().capture.as_mut().unwrap().lag = Some(Duration::from_secs(7));
     let r = ok(&c, "capture_record", json!({ "action": "start" })).await;
     assert_eq!(r["capturing"], false, "{r}");
+    // untimed: no seconds to count
+    assert_eq!(
+        r["note"],
+        "the start went out, but the camera has not said it records yet: capture_status shows it"
+    );
     let e = err(&c, "capture_record", json!({ "action": "start" })).await;
     assert!(e.contains("this host started"), "{e}");
     let e = err(&c, "camera_release", json!({})).await;
@@ -912,6 +964,7 @@ async fn verified_later() {
                 rate: 50_000_000,
                 size: 200_000,
                 dir: Some(d.clone()),
+                share: false,
             }),
             tiers: Some(Source::Fixed(
                 Tiers::parse("read,local,camera,delete").unwrap(),
@@ -991,15 +1044,18 @@ async fn proxied_narrowing() {
     h.shutdown().await;
 }
 
-/// A timed recording whose camera begins capturing only 7 s after the start: the timer's stop finds nothing at first,
-/// keeps the recording this host's, and stops it once the camera captures; a mode change waits meanwhile.
+/// A timed recording whose camera begins capturing only 8.5 s after the start (past the call's 5 s wait for it, short
+/// of `host::LATE`): its seconds count from then, so the timer sends no stop before and the clip holds them (a count
+/// from the call stops it at the timer's next try, 5 s after the first, under 2 s in); the recording stays this
+/// host's and a mode change waits meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_timed() {
     let h = host("read,local,camera").await;
     let c = on(&h).await;
     ok(&c, "capture_mode", json!({ "mode": "VIDEO_NORMAL" })).await;
-    fake(&h).lock().unwrap().capture.as_mut().unwrap().lag = Some(Duration::from_secs(7));
+    fake(&h).lock().unwrap().capture.as_mut().unwrap().lag = Some(Duration::from_millis(8500));
     let n = count(&h, code::STOP_RECORDING);
+    let k = fake(&h).lock().unwrap().clips.len();
     let c2 = connect(&h).await;
     let (r, e) = tokio::join!(
         ok(
@@ -1012,10 +1068,80 @@ async fn slow_timed() {
             err(&c2, "capture_mode", json!({ "mode": "PHOTO_SINGLE" })).await
         }
     );
-    println!("{r}\n{e}");
+    let held = fake(&h).lock().unwrap().clips.clone();
+    println!("{r}\n{e}\nheld {:?}", held.get(k));
     assert!(e.contains("this host started"), "{e}");
     assert!(r["file"].as_str().unwrap().ends_with(".insv"), "{r}");
     assert_eq!(count(&h, code::STOP_RECORDING), n + 1);
+    assert!(
+        held.len() == k + 1 && (3.0..6.0).contains(&held[k].as_secs_f64()),
+        "the clip holds {held:?}"
+    );
+    h.shutdown().await;
+}
+
+/// A timed recording holds its seconds of the camera's capture, counted from when the camera begins: also when the
+/// camera answers the start late (the X5 took 3-5 s: a clip of 3 s held 0.868 s when they counted from the call) or
+/// begins capturing after its answer; meanwhile capture_status says all its seconds are still to come.
+#[tokio::test(flavor = "multi_thread")]
+async fn timed_length() {
+    let h = host("read,local,camera").await;
+    let c = on(&h).await;
+    ok(&c, "capture_mode", json!({ "mode": "VIDEO_NORMAL" })).await;
+    // under the call's 5 s wait for the capture, with a wide margin over the status read at 1 s
+    let lag = Duration::from_millis(3500);
+    for slow in [true, false] {
+        {
+            let mut f = fake(&h).lock().unwrap();
+            f.slow.clear();
+            match slow {
+                true => _ = f.slow.insert(code::START_RECORDING, lag),
+                false => f.capture.as_mut().unwrap().lag = Some(lag),
+            }
+        }
+        let n = fake(&h).lock().unwrap().clips.len();
+        let h2 = h.clone();
+        // while the camera has not begun: every second still to come
+        let look = async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let c2 = connect(&h2).await;
+            ok(&c2, "capture_status", json!({})).await
+        };
+        let t0 = Instant::now();
+        let (r, st) = tokio::join!(
+            ok(
+                &c,
+                "capture_record",
+                json!({ "action": "start", "seconds": 3 })
+            ),
+            look
+        );
+        let held = fake(&h).lock().unwrap().clips.clone();
+        println!(
+            "slow {slow}: {r} after {:?}, held {:?}",
+            t0.elapsed(),
+            held.get(n)
+        );
+        assert!(r["file"].as_str().unwrap().ends_with(".insv"), "{r}");
+        assert_eq!(held.len(), n + 1, "{held:?}");
+        assert!(
+            held[n] >= Duration::from_secs(3),
+            "slow {slow}: the clip holds {:?}",
+            held[n]
+        );
+        assert!(
+            held[n] < Duration::from_secs(6),
+            "slow {slow}: the clip holds {:?}",
+            held[n]
+        );
+        assert_eq!(
+            (&st["capturing"], &st["stops_in_s"]),
+            (&json!(false), &json!(3)),
+            "slow {slow}: {st}"
+        );
+        fake(&h).lock().unwrap().capture.as_mut().unwrap().lag = None;
+    }
+    fake(&h).lock().unwrap().slow.clear();
     h.shutdown().await;
 }
 
@@ -1039,6 +1165,56 @@ async fn never_begun() {
     assert_eq!(
         ok(&c, "camera_release", json!({})).await["connection"],
         "off"
+    );
+    h.shutdown().await;
+}
+
+/// A timed recording whose link is lost after the camera answered its start, before it showed the capture: no stop is
+/// due or tried (its seconds count from the camera's begin), so the call's wait for the clip runs out (after its 5 s
+/// wait for the capture: its seconds, `host::LATE` and the stop's 45 s) and says the camera has not said it records,
+/// with all its seconds to come, not that the host tries a stop again; still this host's.
+#[tokio::test(flavor = "multi_thread")]
+async fn timed_unseen() {
+    let h = host("read,local,camera").await;
+    let c = on(&h).await;
+    ok(&c, "capture_mode", json!({ "mode": "VIDEO_NORMAL" })).await;
+    fake(&h).lock().unwrap().capture.as_mut().unwrap().lag = Some(Duration::from_secs(3600));
+    let h2 = h.clone();
+    // once the camera answered the start
+    let cut = async move {
+        let sent = || h2.with(|s| s.rec.as_ref().is_some_and(|r| r.sent));
+        assert!(until(5.0, sent).await, "answered");
+        fake(&h2).lock().unwrap().link.clone().unwrap().unplug();
+    };
+    let t0 = Instant::now();
+    let (r, ()) = tokio::join!(
+        ok(
+            &c,
+            "capture_record",
+            json!({ "action": "start", "seconds": 1 })
+        ),
+        cut
+    );
+    println!("{r} after {:?}", t0.elapsed());
+    // the lost link lets no request reach the card: a stop tried shows in the host's log (the timer's every attempt
+    // ends in one of its two lines) or as the recording's stop
+    let log = std::fs::read_to_string(&h.sim().unwrap().log).unwrap();
+    assert!(!log.contains("timed stop of capture"), "{log}");
+    assert!(
+        h.with(
+            |s| (s.rec.as_ref()).is_some_and(|r| r.until.is_none() && !r.due && r.stop.is_none())
+        ),
+        "still this host's, no stop due or asked"
+    );
+    assert_eq!(
+        (&r["capturing"], r["stops_in_s"].as_f64()),
+        (&json!(false), Some(1.0)),
+        "{r}"
+    );
+    assert_eq!(
+        r["note"],
+        "the start went out, but the camera has not said it records yet (its seconds count from then): \
+         capture_status shows it"
     );
     h.shutdown().await;
 }

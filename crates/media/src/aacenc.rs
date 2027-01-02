@@ -7,17 +7,18 @@
 use crate::fft::{C, Fft};
 use std::io;
 
-mod huff;
+pub(crate) mod huff;
 
 const N: usize = 1024;
 /// Coded bands per channel and frame: 49 long, or up to 8 groups × 14 short.
 const NB: usize = 120;
-const LONG: [usize; 50] = [
+/// Scalefactor band offsets at 44.1 and 48 kHz, long and short windows (`aacsplit`'s tests check its own against them).
+pub(crate) const LONG: [usize; 50] = [
     0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 88, 96, 108, 120, 132, 144, 160,
     176, 196, 216, 240, 264, 292, 320, 352, 384, 416, 448, 480, 512, 544, 576, 608, 640, 672, 704,
     736, 768, 800, 832, 864, 896, 928, 1024,
 ];
-const SHORT: [usize; 15] = [0, 4, 8, 12, 16, 20, 28, 36, 44, 56, 68, 80, 96, 112, 128];
+pub(crate) const SHORT: [usize; 15] = [0, 4, 8, 12, 16, 20, 28, 36, 44, 56, 68, 80, 96, 112, 128];
 /// Required signal-to-mask distance of tonal and noise-like maskers (dB), and of short blocks.
 const TMN: f32 = 24.0;
 const NMT: f32 = 6.0;
@@ -177,7 +178,10 @@ pub struct Enc {
     #[cfg(test)]
     shorts: usize,
     #[cfg(test)]
-    long_only: bool,
+    pub(crate) long_only: bool,
+    /// Each AU's channel element in bits (`aacsplit`'s tests join them into AUs of more channels).
+    #[cfg(test)]
+    pub(crate) elems: Vec<usize>,
 }
 
 fn mdct(fft: &Fft, tw: &[C], z: &[f32], out: &mut [f32], a: &mut [C], b: &mut [C]) {
@@ -493,6 +497,8 @@ impl Enc {
             shorts: 0,
             #[cfg(test)]
             long_only: false,
+            #[cfg(test)]
+            elems: vec![],
         };
         // calibration: MDCT energy of a full-scale sine at a bin centre, long and short
         let mut s = vec![0f32; N];
@@ -1005,6 +1011,8 @@ impl Enc {
                 }
             }
         }
+        #[cfg(test)]
+        self.elems.push(w.b.len() * 8 + w.n as usize);
         // fill elements of EXT_FILL bytes: n bytes take 7 + 8n bits below 15, 15 + 8n from there; room for the END
         // and the byte alignment stays
         let mut f = (to & !7).saturating_sub(w.b.len() * 8 + w.n as usize + 3);

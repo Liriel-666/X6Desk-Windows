@@ -264,6 +264,7 @@ fn serves(s: &str, tags: &[&str]) -> Option<usize> {
 
 /// The preferred languages of a Unix environment (`var` reads one), as gettext takes them: the first of `LC_ALL`,
 /// `LC_MESSAGES` and `LANG` set, after `LANGUAGE`'s list unless that first one is the C locale.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
 pub fn env(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let Some(l) = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()

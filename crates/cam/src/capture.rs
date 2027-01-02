@@ -5,9 +5,11 @@
 //! no start at 5 % battery or less unless charging, a start or stop only when the camera's capture state is the other
 //! one, no mode or setting change while the camera captures (each read from the camera first). Its reports carry the
 //! session they belong to; a command sent as [`Cmd::Ask`] gets its outcome in the report after it ([`St::out`]).
+//! Another host on the same session (an agents' host beside the app's screens) gets copies of the reports
+//! ([`Cmd::Tee`]) and follows the session without reloading it ([`Cmd::Follow`]).
 
 use crate::{
-    camera,
+    camera::{self, Tees},
     conf::{self, Conf, Shot, Write},
     mono,
 };
@@ -24,8 +26,13 @@ use std::{
 const T: Duration = Duration::from_secs(10);
 
 pub enum Cmd {
-    /// the session (`camera::Tap::sid`) and its handle
+    /// the session (`camera::Tap::sid`) and its handle: its state read anew, also when it is the one the worker has
     Cam(u32, Option<Camera>),
+    /// [`Cmd::Cam`] unless the worker has that session or a later one already (another host following the session;
+    /// session numbers only grow)
+    Follow(u32, Option<Camera>),
+    /// every report to this sender too (another host), the next one first; dropped once its receiver is gone
+    Tee(Sender<(u32, St)>),
     Live(bool),
     Mode(String),
     /// a setting of the current mode (`/CONF` key and value): only a value its list allows now
@@ -98,7 +105,7 @@ pub struct St {
     /// calibration string and the option it came from
     pub cal: Option<(String, &'static str)>,
     pub params: Option<pb::LiveNote>,
-    /// CLOCK_MONOTONIC ns − camera ns, and the round trip it was measured with, ms
+    /// mono ns − camera ns, and the round trip it was measured with, ms
     pub off: Option<(i64, f64)>,
     pub live: bool,
     pub note: Option<(String, bool)>,
@@ -183,6 +190,7 @@ impl Worker {
             wake: Box::new(wake),
             bad: false,
             retry: None,
+            tees: Tees::default(),
         };
         let th = thread::Builder::new()
             .name("x5-capture".into())
@@ -216,11 +224,16 @@ struct W {
     bad: bool,
     /// a load failed: the poll's next try not before then
     retry: Option<Instant>,
+    /// copies of every report ([`Cmd::Tee`])
+    tees: Tees<(u32, St)>,
 }
 
 impl W {
-    fn send(&self) {
-        let _ = self.up.send((self.sid, self.st.clone()));
+    /// The report, to the tees too.
+    fn send(&mut self) {
+        let r = (self.sid, self.st.clone());
+        self.tees.send(&r);
+        let _ = self.up.send(r);
         (self.wake)()
     }
 
@@ -253,7 +266,9 @@ impl W {
 
     fn cmd(&mut self, c: Cmd) {
         match c {
-            Cmd::Cam(s, c) => {
+            // the session it has, or an older one (sent before a later session's `Cam` came)
+            Cmd::Follow(s, _) if s <= self.sid => {}
+            Cmd::Cam(s, c) | Cmd::Follow(s, c) => {
                 (self.bad, self.retry) = (false, None);
                 let (on, out) = (c.is_some(), self.st.out.take());
                 (self.sid, self.cam, self.st) = (
@@ -271,6 +286,8 @@ impl W {
                 let o = self.ask(*c, seen);
                 self.st.out = Some((n, o))
             }
+            // the report after every command reaches it first
+            Cmd::Tee(t) => self.tees.add(t),
             c => drop(self.act(c)),
         }
     }
@@ -291,9 +308,12 @@ impl W {
             });
         }
         match c {
-            Cmd::Cam(..) | Cmd::Ask { .. } | Cmd::Note(_) | Cmd::Quit => {
-                Out::No("not a command to ask for".into())
-            }
+            Cmd::Cam(..)
+            | Cmd::Follow(..)
+            | Cmd::Tee(_)
+            | Cmd::Ask { .. }
+            | Cmd::Note(_)
+            | Cmd::Quit => Out::No("not a command to ask for".into()),
             c => self.act(c),
         }
     }
@@ -332,7 +352,7 @@ impl W {
                 self.on(n);
                 Ok(sent)
             }
-            Cmd::Cam(..) | Cmd::Ask { .. } | Cmd::Quit => Ok(sent),
+            Cmd::Cam(..) | Cmd::Follow(..) | Cmd::Tee(_) | Cmd::Ask { .. } | Cmd::Quit => Ok(sent),
         };
         r.unwrap_or_else(|e| {
             self.note(format!("{e}"), true);

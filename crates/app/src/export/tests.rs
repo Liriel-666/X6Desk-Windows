@@ -1,6 +1,7 @@
 use super::*;
 pub(super) use crate::ai::tests::no_cf_home;
 use crate::gpu::Engine;
+use child::Only;
 
 /// A host program the app starts under the AppImage's AppRun gets the host's environment back: the values AppRun saved,
 /// none of AppRun's where the host had none, no markers; without AppRun its environment is the app's, untouched.
@@ -100,10 +101,12 @@ fn free_names() {
     let p = |n: &str| d.0.join(n);
     std::fs::write(p("a.mp4"), b"").unwrap();
     std::fs::write(p("b.mp4.part"), b"").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(p("nowhere"), p("d.mp4.part")).unwrap();
     assert!(!free(&p("a.mp4")));
     assert!(!free(&p("b.mp4")));
     assert!(free(&p("c.mp4")));
+    #[cfg(unix)]
     assert!(!free(&p("d.mp4")));
 }
 
@@ -532,6 +535,36 @@ fn sheet_click(e: &mut Exp, ctx: &egui::Context, t: &mut f64, n: &str) {
     }
 }
 
+/// Not shown in full until it faded in, over the style's animation time from its first frame: the test hook's
+/// screenshot waits for it (it used to show the sheet see-through, its backdrop not dimmed yet); closed, none fades.
+#[test]
+fn sheet_fades() {
+    let (_l, g, cx) = gpu();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut e = Exp::new(&g, &cx, &ctx, Some(fixture("fades")), false);
+    assert!(!e.fading(&ctx));
+    e.open(Spec {
+        files: vec!["v.insv".into()],
+        photo: false,
+        dur: 5.0,
+        t: 1.0,
+        view: View::default(),
+        eye: Eye::default(),
+        stab: None,
+        smooth: 0.5,
+        follow: None,
+        faces: false,
+        plates: false,
+    });
+    assert!(e.fading(&ctx), "not drawn yet");
+    let fade = ctx.global_style().animation_time as f64;
+    for (t, f) in [(1.0, true), (1.0 + fade / 2.0, true), (1.0 + fade, false)] {
+        sheet_frame(&mut e, &ctx, t, vec![]);
+        assert_eq!(e.fading(&ctx), f, "{t}");
+    }
+}
+
 /// What the user sets in the sheet and exports is kept (`Exp::kept`, which persists), through egui's input: a click
 /// on Wind filter keeps the settings as shown but for the face blur the source brought (the player previewing it),
 /// which stays that clip's; the next sheet has the wind filter, and the blur the user switches on is on for the one
@@ -935,8 +968,8 @@ fn estimate_audio() {
         return;
     };
     let v = d.join("v606.insv");
-    let a = sheet::aac(std::slice::from_ref(&v)).unwrap();
-    assert!((a - 189_375.0).abs() < 1000.0, "{a}");
+    let (a, copied) = sheet::aac(std::slice::from_ref(&v)).unwrap();
+    assert!(copied && (a - 189_375.0).abs() < 1000.0, "{a}");
     assert_eq!(sheet::aac(&["v.insv".into()]), None);
     let mut e = trip();
     e.tl.files[0].path = v.to_string_lossy().into();
@@ -1018,6 +1051,54 @@ fn estimate_audio() {
     };
     e.open(p);
     assert_eq!(e.sheet.as_ref().unwrap().abr(&e.set), None);
+}
+
+/// The estimate's audio for 360° audio (four channels, the synthetic recording): `ABR`, as the export mixes it to
+/// stereo, in a file's sheet and in a timeline's of plain cuts, also beside a stereo recording, whose own rate stands
+/// without it.
+#[test]
+fn estimate_quad() {
+    let (quad, two) = (fixture("quad.insv"), fixture("two.insv"));
+    let hz = [500.0, 700.0, 900.0, 1100.0];
+    for (p, hz) in [(&quad, &hz[..]), (&two, &hz[..2])] {
+        let _ = std::fs::remove_file(p);
+        ::export::synth::insv_aac(p, 60, 64, &media::synth::aac(hz, 2)).unwrap();
+    }
+    let abr = Some(ABR as f64);
+    let (q, copied) = sheet::aac(std::slice::from_ref(&quad)).unwrap();
+    let (t, whole) = sheet::aac(std::slice::from_ref(&two)).unwrap();
+    println!("360° audio {q:.0} bit/s, stereo {t:.0} bit/s");
+    assert!(!copied && whole);
+    let on = |fs: &[&PathBuf]| {
+        let mut e = trip();
+        let c = edit::Clip::new(0, 0.0, 1.0);
+        (e.tl.files, e.tl.clips) = (vec![], vec![]);
+        for (i, f) in fs.iter().enumerate() {
+            e.tl.files.push(edit::File {
+                path: f.to_string_lossy().into(),
+                dur: 2.0,
+            });
+            e.tl.clips.push(edit::Clip {
+                file: i as u32,
+                ..c.clone()
+            });
+        }
+        e.tl.fix();
+        sheet::soundtrack(&e)
+    };
+    assert_eq!(on(&[&quad]), abr);
+    assert_eq!(on(&[&two, &quad]), abr);
+    let own = on(&[&two]).unwrap();
+    assert!((own - t).abs() < 1.0 && Some(own) != abr, "{own} {t}");
+    let (_l, g, cx) = gpu();
+    let mut e = Exp::new(&g, &cx, &egui::Context::default(), None, false);
+    for (p, want) in [(&quad, abr), (&two, Some(t))] {
+        e.open(Spec::of(p).unwrap());
+        assert_eq!(e.sheet.as_ref().unwrap().abr(&Set::default()), want);
+    }
+    for p in [&quad, &two] {
+        std::fs::remove_file(p).unwrap();
+    }
 }
 
 /// The player's blur previews go into its export spec, faces and plates each on its own (the player on v606,
@@ -1897,6 +1978,7 @@ fn photo() {
 /// Frame `k` of a video as RGB24, decoded by FFmpeg (a test tool).
 pub(super) fn ff_frame(p: &Path, k: usize) -> Vec<u8> {
     let o = std::process::Command::new("ffmpeg")
+        .stdio_only()
         .args(["-v", "error", "-i"])
         .arg(p)
         .args([
@@ -2361,7 +2443,11 @@ fn denoise() {
     let (off, on) = (run(None, None), run(Some(1.0), None));
     let (wo, bo) = (run(None, Some(1.0)), run(Some(1.0), Some(1.0)));
     let tool = |cmd: &str, a: &[&str]| {
-        let o = std::process::Command::new(cmd).args(a).output().expect(cmd);
+        let o = std::process::Command::new(cmd)
+            .stdio_only()
+            .args(a)
+            .output()
+            .expect(cmd);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         o.stdout
     };

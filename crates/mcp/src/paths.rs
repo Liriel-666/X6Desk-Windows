@@ -76,6 +76,20 @@ pub fn x5(p: &Path) -> bool {
     EXT.iter().any(|x| x.eq_ignore_ascii_case(e))
 }
 
+/// `p` canonicalised, and on Windows in the plain form of [`shown`] where it has one (UTF-8 paths): what an agent is
+/// shown and may give back.
+pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(p).map(unverbatim)
+}
+
+/// The canonical path `c` in the plain form of [`shown`] on Windows where it has one (UTF-8 paths).
+fn unverbatim(c: PathBuf) -> PathBuf {
+    match c.to_str() {
+        Some(u) if cfg!(windows) => PathBuf::from(plain(u)),
+        _ => c,
+    }
+}
+
 /// The roots that exist, canonicalised, without repeats.
 pub fn canon(v: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut o: Vec<PathBuf> = vec![];
@@ -89,7 +103,7 @@ pub fn canon(v: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 
 /// The file an agent names in `s` if it may read it: an absolute path to an existing file with an X5 extension that,
 /// canonicalised, lies under one of `roots` (canonical, [`canon`]). A path outside them gets the one answer whether
-/// anything is there or not.
+/// anything is there or not. The path returned is the canonical one, on Windows in its plain form ([`shown`]).
 pub fn readable(s: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     if foreign(s) {
         return Err(format!("{s}: network and device paths are refused"));
@@ -101,8 +115,8 @@ pub fn readable(s: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     let under = |c: &Path| roots.iter().any(|r| c.starts_with(r));
     let out = || {
         format!(
-            "{s}: not under a read root (the agent folder, the download folders, a mounted card, an --allow-dir; \
-             see status)"
+            "{s}: not under a read root (the agent folder, the download folders, a mounted card, an --allow-dir of \
+             the x5desk that hosts: a client's own --allow-dir counts only while its process hosts; see status)"
         )
     };
     let c = match std::fs::canonicalize(p) {
@@ -128,7 +142,9 @@ pub fn readable(s: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     if !c.is_file() {
         return Err(format!("{s}: not a file"));
     }
-    Ok(c)
+    // plain on Windows, so what is returned is input `readable` takes again (the siblings of a recording are checked
+    // from it) and shows as an agent wrote it
+    Ok(unverbatim(c))
 }
 
 /// The subfolder `s` of the agent folder: relative, without `..`, a root, a drive or a share; `:` is refused too
@@ -224,6 +240,10 @@ mod tests {
         assert_eq!(roots.len(), 1, "missing and repeated roots dropped");
         let s = |p: &Path| p.to_str().unwrap().to_string();
         assert!(readable(&s(&root.join("a.insv")), &roots).is_ok());
+        // what it returns it takes again, on Windows too (a recording's siblings are checked from the one returned)
+        let r = readable(&s(&root.join("a.insv")), &roots).unwrap();
+        assert!(!s(&r).starts_with(r"\\?\"), "{r:?}");
+        assert_eq!(readable(&s(&r), &roots).unwrap(), r);
         assert!(
             readable(&s(&root.join("B.LRV")), &roots).is_ok(),
             "extensions without case"
@@ -232,6 +252,11 @@ mod tests {
         let e = |p: &str| readable(p, &roots).unwrap_err();
         assert!(e(&s(&root.join("c.txt"))).contains("not an X5 file"));
         assert!(e(&s(&out.join("e.insv"))).contains("not under a read root"));
+        assert!(
+            e(&s(&out.join("e.insv")))
+                .contains("a client's own --allow-dir counts only while its process hosts"),
+            "the refusal says whose --allow-dir counts"
+        );
         assert!(e(&s(&root.join("sub/../../out/e.insv"))).contains("not under a read root"));
         // inside a root the system says what is wrong; outside, a missing file reads as one that is there
         let missing = e(&s(&root.join("nope.insv")));

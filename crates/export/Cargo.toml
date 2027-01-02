@@ -19,8 +19,10 @@ pollster.workspace = true
 
 [features]
 # `synth`: a synthetic X5 recording (`synth::insv`), CPU only, for the tests of this crate and those above it
-synth = []
+synth = ["media/synth"]
 
 [dev-dependencies]
 # the tests' synthetic recording
 export = { path = ".", features = ["synth"] }
+# the tests' ffmpeg starts with its stdio only, as the app's children do
+child.workspace = true

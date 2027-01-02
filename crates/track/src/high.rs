@@ -18,6 +18,9 @@ use crate::{Ai, Cam, Crops, Det, In, Job, Pano, RGB, Region, Shot, read, yaw_pit
 use glam::{Vec2, Vec3};
 use std::{io, path::Path};
 
+#[cfg(test)]
+mod tests;
+
 /// Bin width, s.
 pub const BIN: f64 = 0.5;
 
@@ -122,8 +125,10 @@ impl Scorer {
         self.push(Sig::People, t, v);
     }
 
-    /// Loudness of the file's first AAC track in 0.1 s windows (RMS over channels, dB). The edit list's priming
-    /// (~20 ms) is ignored.
+    /// Loudness of the file's first AAC track in 0.1 s windows (RMS of the two channels it is heard on,
+    /// `media::audio::Aac::stereo`, dB: a mono track's as its one channel's). The edit list's priming (~20 ms) is
+    /// ignored. A track the decoder refuses (a layout in a PCE) scores no loudness, with a line on stderr:
+    /// the clip's other signals still count.
     pub fn audio(&mut self, path: &Path) -> io::Result<()> {
         use media::mp4::{Codec, Mp4};
         let m = Mp4::open(path)?;
@@ -134,19 +139,23 @@ impl Scorer {
         else {
             return Ok(());
         };
-        let Codec::Aac { asc, .. } = &k.codec else {
-            unreachable!()
+        let mut dec = match media::audio::Aac::of(k) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("{}: loudness left out: {e}", path.display());
+                return Ok(());
+            }
         };
-        let mut dec = media::audio::Aac::new(asc)?;
-        let (r, c) = (dec.rate as f64, dec.ch.max(1) as usize);
+        let r = dec.rate as f64;
         let (mut buf, mut e, mut n, mut w) = (vec![], 0.0f64, 0usize, 0usize);
         let win = (r / 10.0) as usize;
         for s in &k.samples {
             m.read(s, &mut buf)?;
             // a bad packet costs its 21 ms, not the clip's loudness
-            let Ok(x) = dec.decode(&buf) else { continue };
-            for f in x.chunks_exact(c) {
-                e += f.iter().map(|v| (v * v) as f64).sum::<f64>() / c as f64;
+            let Ok(x) = dec.stereo(&buf) else { continue };
+            for f in x.as_chunks::<2>().0 {
+                // a mono track's both sides are its channel: 2·x² / 2 is x² exactly
+                e += f.iter().map(|v| (v * v) as f64).sum::<f64>() / 2.0;
                 n += 1;
                 if n == win {
                     let db = 10.0 * (e / n as f64).max(1e-10).log10();

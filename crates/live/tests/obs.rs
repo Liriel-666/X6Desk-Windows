@@ -1,47 +1,186 @@
-//! Loopback: one server, two sources, four clients; memfds stand in for the DMA-BUFs and the
-//! sync_file.
-#![cfg(target_os = "linux")]
+//! Loopback: one server, two sources, four clients. The DMA-BUFs and the sync_file are memfds on Linux; on macOS an
+//! IOSurface's port and a plain port, with leak checks per name and over the names holding receive rights or dead
+//! names (this binary runs this one test, so nothing else opens ports beside it).
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
+#[cfg(target_os = "macos")]
+mod mach;
 
 use live::obs::*;
 use std::{
-    fs::File,
-    io::{ErrorKind, Write},
-    os::{
-        fd::{AsFd, FromRawFd, OwnedFd},
-        unix::fs::{FileExt, MetadataExt},
-    },
+    io::ErrorKind,
     time::{Duration, Instant},
 };
 
-fn memfd(data: &[u8]) -> File {
-    let fd = unsafe { libc::memfd_create(c"plane".as_ptr(), libc::MFD_CLOEXEC) };
-    assert!(fd >= 0);
-    let mut f = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    f.write_all(data).unwrap();
-    f
-}
-
-fn open_fds() -> usize {
-    std::fs::read_dir("/proc/self/fd").unwrap().count()
-}
-
 const W: Duration = Duration::from_millis(500);
 
-/// Removes the test's socket directory when dropped, also when the test fails.
-struct Rm(std::path::PathBuf);
+#[cfg(target_os = "linux")]
+mod os {
+    use live::obs::Handle;
+    use std::{
+        fs::File,
+        io::Write,
+        os::{
+            fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd},
+            unix::fs::{FileExt, MetadataExt},
+        },
+        path::{Path, PathBuf},
+    };
 
-impl Drop for Rm {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+    fn memfd(data: &[u8]) -> File {
+        let fd = unsafe { libc::memfd_create(c"plane".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(fd >= 0);
+        let mut f = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        f.write_all(data).unwrap();
+        f
+    }
+
+    fn open_fds() -> usize {
+        std::fs::read_dir("/proc/self/fd").unwrap().count()
+    }
+
+    /// Removes the test's socket directory when dropped, also when the test fails.
+    struct Rm(PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The fds open before; the socket's directory.
+    pub struct Os(usize, #[allow(dead_code)] Rm);
+
+    pub fn start() -> (Os, PathBuf) {
+        let base = open_fds();
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or("/tmp".into());
+        let d = Rm(Path::new(&dir).join(format!("x5desk-test-{}", std::process::id())));
+        let p = d.0.join("obs.sock");
+        (Os(base, d), p)
+    }
+
+    /// The frame's buffer and the sync_file stand-in.
+    pub struct Buf(File, File);
+
+    pub fn bufs(data: &[u8]) -> Buf {
+        Buf(memfd(data), memfd(b"sync"))
+    }
+
+    impl Buf {
+        pub fn plane(&self) -> BorrowedFd<'_> {
+            self.0.as_fd()
+        }
+
+        pub fn sync(&self) -> BorrowedFd<'_> {
+            self.1.as_fd()
+        }
+    }
+
+    /// Each plane fd has the buffer's inode and reads `want` at `off`.
+    pub fn plane(pl: &Handle, b: &Buf, off: u32, want: &[u8]) {
+        let pl = File::from(pl.try_clone().unwrap());
+        assert_eq!(pl.metadata().unwrap().ino(), b.0.metadata().unwrap().ino());
+        let mut r = vec![0; want.len()];
+        pl.read_exact_at(&mut r, off as u64).unwrap();
+        assert_eq!(r, want);
+    }
+
+    pub fn sync(sy: Handle, b: &Buf) {
+        assert_eq!(
+            File::from(sy).metadata().unwrap().ino(),
+            b.1.metadata().unwrap().ino()
+        );
+    }
+
+    /// fds are counted at the end only.
+    pub fn rounds(_: &Buf) {}
+
+    /// The socket file is gone.
+    pub fn shut(p: &Path) {
+        assert!(!p.exists());
+    }
+
+    pub fn end(o: Os, p: &Path) {
+        std::fs::remove_dir(p.parent().unwrap()).unwrap();
+        assert_eq!(open_fds(), o.0, "fd leak");
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use super::mach::{self, Plain};
+    use live::obs::{Handle, PortRef};
+    use mach2::port::MACH_PORT_DEAD;
+    use objc2_core_foundation::CFRetained;
+    use objc2_io_surface::IOSurfaceRef;
+    use std::path::{Path, PathBuf};
+
+    /// The names holding receive rights or dead names before.
+    pub struct Os(usize);
+
+    pub fn start() -> (Os, PathBuf) {
+        // warm-up: IOSurface's and the bootstrap's own ports come once per process
+        let (s, p) = mach::surface(16, 16, mach::BGRA);
+        drop((IOSurfaceRef::lookup_from_mach_port(p.raw()), s, p));
+        mach::look_up(&mach::svc("unknown"));
+        (Os(mach::held()), mach::svc("loopback"))
+    }
+
+    /// An IOSurface holding the frame's bytes, its port, and a plain port as the sync stand-in.
+    pub struct Buf(CFRetained<IOSurfaceRef>, live::obs::Port, Plain);
+
+    pub fn bufs(data: &[u8]) -> Buf {
+        let (s, p) = mach::surface(64, 32, mach::BGRA);
+        mach::write(&s, data);
+        Buf(s, p, mach::plain())
+    }
+
+    impl Buf {
+        pub fn plane(&self) -> PortRef<'_> {
+            self.1.as_ref()
+        }
+
+        pub fn sync(&self) -> PortRef<'_> {
+            self.2.port.as_ref()
+        }
+    }
+
+    /// Each plane is the surface's port (in one task the copied right merges into the sender's name), looks up the
+    /// same surface and reads `want` at `off`.
+    pub fn plane(pl: &Handle, b: &Buf, off: u32, want: &[u8]) {
+        assert_eq!(pl.raw(), b.1.raw());
+        let s = IOSurfaceRef::lookup_from_mach_port(pl.raw()).expect("lookup");
+        assert_eq!(s.id(), b.0.id());
+        let o = off as usize;
+        mach::read(&s, |m| assert_eq!(&m[o..o + want.len()], want));
+    }
+
+    pub fn sync(sy: Handle, b: &Buf) {
+        assert_eq!(sy.raw(), b.2.port.raw());
+    }
+
+    /// Once the clients dropped what they got, each handle's name holds its one send uref.
+    pub fn rounds(b: &Buf) {
+        assert_eq!((mach::refs(b.1.raw()), mach::refs(b.2.port.raw())), (1, 1));
+    }
+
+    /// The name is free: unknown, or for a moment still listed with a dead port.
+    pub fn shut(p: &Path) {
+        let (kr, s) = mach::look_up(p);
+        assert!(
+            kr == mach::BOOTSTRAP_UNKNOWN_SERVICE || kr == 0 && s == MACH_PORT_DEAD,
+            "{kr}"
+        );
+    }
+
+    pub fn end(o: Os, _: &Path) {
+        assert_eq!(mach::held(), o.0, "receive rights or dead names leaked");
     }
 }
 
 #[test]
 fn loopback() {
-    let base = open_fds();
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or("/tmp".into());
-    let d = Rm(std::path::Path::new(&dir).join(format!("x5desk-test-{}", std::process::id())));
-    let p = d.0.join("obs.sock");
+    let (o, p) = os::start();
     let mut s = Server::bind(&p).unwrap();
     assert_eq!(
         Server::bind(&p).err().map(|e| e.kind()),
@@ -77,7 +216,7 @@ fn loopback() {
 
     // NV12 in one buffer at two offsets, as Vulkan exports it, plus a sync_file stand-in
     let y: Vec<u8> = (0..4096u32).map(|i| (i * 7) as u8).collect();
-    let (buf, sync) = (memfd(&y), memfd(b"sync"));
+    let buf = os::bufs(&y);
     let f = Frame {
         ts: 123_456_789,
         w: 64,
@@ -89,7 +228,7 @@ fn loopback() {
         ..Default::default()
     };
     assert_eq!(
-        s.frame(1, &f, &[buf.as_fd(), buf.as_fd()], Some(sync.as_fd())),
+        s.frame(1, &f, &[buf.plane(), buf.plane()], Some(buf.sync())),
         2
     );
     for x in [&mut a, &mut b] {
@@ -111,18 +250,12 @@ fn loopback() {
             }
         );
         for pl in planes.iter().take(2) {
-            let pl = File::from(pl.as_ref().unwrap().try_clone().unwrap());
-            assert_eq!(pl.metadata().unwrap().ino(), buf.metadata().unwrap().ino());
-            let mut r = vec![0; 2048];
-            pl.read_exact_at(&mut r, g.off[1] as u64).unwrap();
-            assert_eq!(r, y[2048..]);
+            os::plane(pl.as_ref().unwrap(), &buf, g.off[1], &y[2048..]);
         }
         assert!(planes[2].is_none());
-        assert_eq!(
-            File::from(sy).metadata().unwrap().ino(),
-            sync.metadata().unwrap().ino()
-        );
+        os::sync(sy, &buf);
     }
+    os::rounds(&buf);
     // both hold buffer 2 until they hand it back
     assert!(s.busy(1, 2) && !s.busy(1, 1) && !s.busy(2, 2));
     // re-selecting the source it has keeps what a holds
@@ -136,7 +269,7 @@ fn loopback() {
     s.poll();
     assert!(!s.busy(1, 2));
     // source 2: one plane, no sync; only c gets it
-    assert_eq!(s.frame(2, &Frame { ts: 5, ..f }, &[buf.as_fd()], None), 1);
+    assert_eq!(s.frame(2, &Frame { ts: 5, ..f }, &[buf.plane()], None), 1);
     assert!(matches!(
         c.recv(Some(W)).unwrap(),
         Msg::Frame {
@@ -151,6 +284,7 @@ fn loopback() {
             ..
         }
     ));
+    os::rounds(&buf);
     for x in [&mut a, &mut b, &mut d] {
         assert_eq!(
             x.recv(Some(Duration::from_millis(20)))
@@ -204,7 +338,7 @@ fn loopback() {
     assert!(matches!(c.recv(Some(W)).unwrap(), Msg::Format(1, _)));
     // selecting another source drops what c held of source 2
     assert!(!s.watched(2) && !s.busy(2, 2));
-    assert_eq!(s.frame(1, &f, &[buf.as_fd()], None), 2);
+    assert_eq!(s.frame(1, &f, &[buf.plane()], None), 2);
     s.add(3, "lens");
     d.select(3).unwrap();
     s.poll();
@@ -217,7 +351,7 @@ fn loopback() {
     assert!(matches!(d.recv(Some(W)).unwrap(), Msg::Bye(3)));
     assert!(matches!(d.recv(Some(W)).unwrap(), Msg::Hello(v) if v == list));
     drop(s);
-    assert!(!p.exists());
+    os::shut(&p);
     for x in [&mut a, &mut c] {
         while !matches!(x.recv(Some(W)).unwrap(), Msg::Bye(0)) {}
         assert_eq!(
@@ -226,7 +360,7 @@ fn loopback() {
         );
     }
     assert!(matches!(d.recv(Some(W)).unwrap(), Msg::Bye(0)));
-    drop((a, c, d, buf, sync));
-    std::fs::remove_dir(p.parent().unwrap()).unwrap();
-    assert_eq!(open_fds(), base, "fd leak");
+    os::rounds(&buf);
+    drop((a, c, d, buf));
+    os::end(o, &p);
 }

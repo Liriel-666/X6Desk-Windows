@@ -3,13 +3,18 @@
 //! the mode and setting `/CONF` lists, the values it allows now, whether the camera captures, and whether x5desk ran
 //! it on an X5 (`cam::conf`'s lists, 360, a sub-mode the protocol knows; else only with the `untested` tier). The
 //! camera-writing tools take turns ([`Shared::act`]); a capture command goes as asked (numbered, with the camera as
-//! it was checked: mode, lens, sub-mode, which the worker holds it to) and its own outcome comes back. A delete keeps
-//! every other write off the camera until its note. A recording this host started is stopped when the host ends,
-//! and by the host after `seconds` (the host's timer, `host::timer`).
+//! it was checked: mode, lens, sub-mode, which the worker holds it to) and its own outcome comes back. Deletes and
+//! favourite flags go to the camera worker as asked too (`Shared::ask_cam`): their outcome comes by number, never
+//! from the notes (which the window's own commands write too; the host notes and logs the outcome as it comes, in
+//! the words of the worker's note, `host::said`), and a delete keeps every other write of this host's off the camera
+//! until it came. An attached host's delete keeps off what the window downloads, and counts what it finished. A
+//! recording this host started is stopped when the host ends, and by the host once the camera recorded it `seconds`
+//! (the host's timer, `host::timer`, counting from the camera's capture start as its capture state shows it).
 
 use super::*;
-use crate::host::{Rec, capturing};
+use crate::host::{Asked, LATE, LEASED, LENT, Rec, SHUTTING, capturing, said};
 use cam::{
+    camera::Acted,
     capture::{Cmd as Cap, Out, Seen, St},
     conf::{self, Block, CHECKED, SHOT, SWITCHED, Shot},
 };
@@ -75,7 +80,8 @@ pub(super) enum RecAction {
 pub(super) struct RecordArgs {
     /// start, stop, or wait (until the camera stops capturing, wait_s at most)
     action: RecAction,
-    /// start: the host stops it after this many seconds (1 to 600); up to 45 the call waits for the clip
+    /// start: the host stops it once the camera recorded this many seconds (1 to 600), counted from when the camera
+    /// says it records; up to 45 the call waits for the clip
     seconds: Option<f64>,
     /// wait: seconds to wait at most (default 60, at most 300)
     wait_s: Option<f64>,
@@ -123,12 +129,17 @@ enum Need {
     Vals,
 }
 
-/// How long a timed recording's call waits for its clip.
+/// The longest timed recording whose call waits for its clip (for its seconds, the camera's begin up to `host::LATE`
+/// after the start's answer, and its stop's answer, [`SHUTTER`]).
 const TIMED: f64 = 45.0;
 
 /// A refusal while a recording this host started, or its start, is on the camera.
 const REC: &str = "a recording this host started (or its start) is on the camera: capture_record stop stops it, \
                    capture_record wait waits for its end";
+
+/// A timed start's note while the camera has not shown it capturing: no stop of the host's goes out before it does.
+const UNSEEN: &str = "the start went out, but the camera has not said it records yet (its seconds count from then): \
+                      capture_status shows it";
 
 /// The longest self-timer counted down.
 const TIMER: u32 = 30;
@@ -184,9 +195,34 @@ fn no(o: Out) -> String {
     }
 }
 
+/// An agent's photo is being taken while it lives ([`State::photo`]), also when its call is dropped.
+struct Photo<'a>(&'a Shared);
+
+impl<'a> Photo<'a> {
+    fn on(sh: &'a Shared) -> Photo<'a> {
+        sh.st.lock().unwrap().photo = true;
+        Photo(sh)
+    }
+}
+
+impl Drop for Photo<'_> {
+    fn drop(&mut self) {
+        self.0.st.lock().unwrap().photo = false
+    }
+}
+
 impl Conn {
-    /// Why camera writes cannot go now: a delete runs, or a capture command asked earlier has no outcome yet.
+    /// Why camera writes cannot go now: the host's end began (a call that waited for its turn meanwhile; the
+    /// window's workers outlive an attached host), a delete runs, or a capture command asked earlier has no outcome
+    /// yet.
     pub(super) fn free(&self) -> Result<(), String> {
+        if self.sh().ending() {
+            return Err(SHUTTING.into());
+        }
+        // lent to x5desk's window meanwhile (a call that waited for its turn)
+        if self.sh().leased().is_some_and(|l| l.lent) {
+            return Err(LENT.into());
+        }
         let s = self.sh().st.lock().unwrap();
         if s.deleting.is_some() {
             return Err(
@@ -222,12 +258,20 @@ impl Conn {
         self.tiers().has(Tier::Untested)
     }
 
-    /// The capture state of the camera's session as `need`s it: waited for up to 15 s after a connect.
+    /// The capture state of the camera's session as `need`s it: waited for up to 15 s after a connect. Not
+    /// connected while a recording this host started may run (its session ended meanwhile): said so.
     async fn cap(&self, need: Need) -> Result<St, String> {
         let sh = self.sh();
         const OFF: &str = "the camera is not connected: camera_connect connects it (camera tier)";
+        const REC: &str = "the camera is not connected, and the recording this host started may still run in the \
+                           camera (its session ended while it recorded): camera_connect, then capture_record stop \
+                           stops it";
+        let off = || match sh.st.lock().unwrap().rec.is_some() {
+            true => REC.to_string(),
+            false => OFF.to_string(),
+        };
         if sh.st.lock().unwrap().info.conn != Link::On {
-            return Err(OFF.into());
+            return Err(off());
         }
         let ok = |s: &State| {
             let c = &s.cap;
@@ -240,10 +284,10 @@ impl Conn {
         if let Some(st) = sh.until(15.0, |s| ok(s).then(|| s.cap.clone())).await {
             return Ok(st);
         }
-        let s = sh.st.lock().unwrap();
-        if s.info.conn != Link::On {
-            return Err(OFF.into());
+        if sh.st.lock().unwrap().info.conn != Link::On {
+            return Err(off());
         }
+        let s = sh.st.lock().unwrap();
         let why = (s.csid == s.tsid)
             .then(|| s.cap.note.clone())
             .flatten()
@@ -264,7 +308,7 @@ impl Conn {
         secs: f64,
     ) -> Result<Out, String> {
         let sh = self.sh();
-        let n = sh.ask(tool, c, seen);
+        let n = sh.ask(tool, c, seen)?;
         let o = sh.until(secs, |s| {
             s.outs.iter().find(|x| x.0 == n).map(|x| x.1.clone())
         });
@@ -412,8 +456,8 @@ impl Conn {
             "capturing_for_s": st.since.filter(|_| cap).map(|t| t.elapsed().as_secs()),
             "started_by_this_host": s.rec.is_some(),
             "stops_in_s": (s.rec.as_ref())
-                .and_then(|r| r.due.then(Instant::now).or(r.until))
-                .map(|t| t.saturating_duration_since(Instant::now()).as_secs()),
+                .and_then(|r| r.due.then_some(Duration::ZERO).or(r.left()))
+                .map(|t| t.as_secs()),
             "battery_percent": b.map(|b| cc::level(b).0),
             "charging": b.map(|b| cc::level(b).1),
             "storage_free_bytes": i.storage.as_ref().map(|s| s.free),
@@ -627,6 +671,8 @@ impl Conn {
         if !(trusted(&st) && SHOT.contains(&m.as_str())) && !self.untested_ok() {
             return Err(self.untested(format!("the shutter of {m} ({})", conf::label(&m))));
         }
+        // an agent's photo from here, its self-timer too, until its shutter's outcome (x5desk's window says so)
+        let p = Photo::on(sh);
         // the X5 leaves the self-timer to the app
         let t = match a.self_timer.unwrap_or(true) {
             true => st.po.timer.min(TIMER),
@@ -651,7 +697,9 @@ impl Conn {
         // the camera as it was checked: a mode, lens or sub-mode changed during the self-timer refuses it
         let o = self
             .asked("capture_photo", Cap::Shoot, Seen::of(&st), PHOTO)
-            .await?;
+            .await;
+        drop(p);
+        let o = o?;
         let Out::Sent(u) = o else { return Err(no(o)) };
         let Some(u) = u else {
             return ok(
@@ -690,13 +738,15 @@ impl Conn {
             (s.rec.as_ref().and_then(|r| r.stop)).filter(|k| !s.outs.iter().any(|x| x.0 == *k))
         };
         // a recording this host started: this stop's outcome ends it (the capture thread takes it)
-        let n = pending.unwrap_or_else(|| {
-            sh.ask_with("capture_record", Cap::Stop, None, |s, n| {
+        let n = match pending {
+            Some(k) => k,
+            None => sh.ask_with("capture_record", Cap::Stop, None, |s, n| {
                 if let Some(r) = &mut s.rec {
                     r.stop = Some(n)
                 }
-            })
-        });
+                Ok(())
+            })?,
+        };
         let o = sh.until(SHUTTER, |s| {
             s.outs.iter().find(|x| x.0 == n).map(|x| x.1.clone())
         });
@@ -818,6 +868,10 @@ impl Conn {
         }
         let a = sh.act.lock().await;
         self.free()?;
+        // x5desk's window waits for this host's jobs: none begins meanwhile
+        if sh.leased().is_some() {
+            return Err(LEASED.into());
+        }
         if sh.st.lock().unwrap().rec.is_some() {
             return Err(REC.into());
         }
@@ -851,9 +905,14 @@ impl Conn {
         {
             return Err("battery at 5 % or less: charge the camera to record".into());
         }
-        // this host's from the moment it is asked: a host ending meanwhile stops it once it went out
+        // this host's from the moment it is asked: a host ending meanwhile stops it once it went out; none once the
+        // window paused agents (or quits) since the call came, under the lock its Disconnect's stop reads `rec` under
         let at = Instant::now();
         let n = sh.ask_with("capture_record", Cap::Start, Seen::of(&st), |s, n| {
+            if let Some(w) = super::held_off(sh) {
+                return Err(w.into());
+            }
+            // a timed one's stop counts from when the camera shows it capturing (`Rec::until`, host::apply_cap)
             s.rec = Some(Rec {
                 serial: s.info.id.as_ref().map(|i| i.serial.clone()),
                 n,
@@ -861,12 +920,14 @@ impl Conn {
                 seen: false,
                 mode: m.clone(),
                 at,
-                until: seconds.map(|x| at + Duration::from_secs_f64(x)),
+                secs: seconds,
+                until: None,
                 due: false,
                 stop: None,
                 sent_at: None,
-            })
-        });
+            });
+            Ok(())
+        })?;
         let o = sh
             .until(SHUTTER, |s| {
                 s.outs.iter().find(|x| x.0 == n).map(|x| x.1.clone())
@@ -885,20 +946,38 @@ impl Conn {
             .is_some();
         // with `seconds` the host's timer stops it (host::timer), also when this call is gone
         drop(a);
+        // a timed one's seconds count from when the camera shows it capturing: all of them until then
+        let tenth = |d: Duration| (d.as_secs_f64() * 10.0).round() / 10.0;
+        let left = (sh.st.lock().unwrap().rec.as_ref())
+            .filter(|r| r.n == n)
+            .and_then(Rec::left)
+            .map(tenth);
         let mut v = json!({
             "capturing": seen,
             "mode": m,
-            "stops_in_s": seconds,
-            "note": match seen {
-                true => "recording; it stops when this host ends unless stopped before",
-                false => "the start went out, but the camera has not said it records yet: capture_status shows it",
+            "stops_in_s": left.or(seconds),
+            "note": match (seen, seconds.is_some()) {
+                (true, false) => "recording; it stops when this host ends unless stopped before",
+                (true, true) => "recording; the host stops it once the camera recorded its seconds (stops_in_s), or \
+                                 when this host ends",
+                (false, true) => UNSEEN,
+                (false, false) => "the start went out, but the camera has not said it records yet: capture_status \
+                                   shows it",
             },
         });
-        // a short one: its clip waited for
+        // a short one: its clip waited for (its seconds from the camera's begin, which may come up to LATE after the
+        // start's answer, then the stop's answer)
         if let Some(x) = seconds.filter(|x| *x <= TIMED) {
-            let say = |_: &State, e: f64| format!("recording: {e:.0} of {x:.0} s");
+            let say = |s: &State, _: f64| match s.rec.as_ref().filter(|r| r.n == n) {
+                Some(Rec { until: Some(u), .. }) => {
+                    let e = x - u.saturating_duration_since(Instant::now()).as_secs_f64();
+                    format!("recording: {:.0} of {x:.0} s", e.max(0.0))
+                }
+                Some(_) => "waiting for the camera to begin recording".into(),
+                None => "stopping".into(),
+            };
             let r = self
-                .watch(ctx, x + SHUTTER, say, |s| {
+                .watch(ctx, x + SHUTTER + LATE.as_secs_f64(), say, |s| {
                     s.ended.clone().filter(|e| e.0 == n).map(|e| e.1)
                 })
                 .await?;
@@ -913,10 +992,24 @@ impl Conn {
                     let c = capturing(&sh.st.lock().unwrap());
                     ok(json!({ "capturing": c, "ended": w, "next": "album_list lists the clip" }))
                 }
+                // the wait ran out: as the host holds it now
                 None => {
-                    v["capturing"] = capturing(&sh.st.lock().unwrap()).into();
-                    v["note"] = "its stop has not come yet (the host tries again): capture_record wait waits for \
-                                 it"
+                    let s = sh.st.lock().unwrap();
+                    let r = s.rec.as_ref().filter(|r| r.n == n);
+                    v["capturing"] = capturing(&s).into();
+                    if let Some(d) = r.and_then(Rec::left) {
+                        v["stops_in_s"] = tenth(d).into()
+                    }
+                    // never shown capturing (its link lost since the start's answer): no stop due, none tried until it
+                    // shows; else its stop's tries go on
+                    v["note"] = match r {
+                        Some(Rec {
+                            until: None,
+                            due: false,
+                            ..
+                        }) => UNSEEN,
+                        _ => "its stop has not come yet (the host tries again): capture_record wait waits for it",
+                    }
                     .into();
                     ok(v)
                 }
@@ -988,21 +1081,30 @@ impl Conn {
         Ok((have, bad))
     }
 
-    /// Waits for the camera worker's note after number `seq` that starts with one of `w` (or says it was not
-    /// connected), up to `secs`; then for the camera's listing after it (10 s). The note and whether it is an error.
-    async fn noted(&self, seq: u64, w: &[&str], secs: f64) -> Option<(u64, String, bool)> {
+    /// Waits up to `secs` for the outcome of camera command `n` asked ([`Shared::ask_cam`]); then, while the camera
+    /// is connected, for its album listed after it (10 s): the worker lists after a delete that ran through or failed
+    /// and after favourite flags; after a delete stopped by a recording begun (its last round's answered files
+    /// counted done unread) once the recording ended (it lists nothing while the camera records). The outcome,
+    /// whether the camera's album was listed after it, and the count of albums before it (the window may change the
+    /// album's source meanwhile: a caller reading the album checks it again under that lock).
+    async fn acted(&self, n: u64, secs: f64) -> Option<(Result<Acted, String>, bool, u64)> {
         let sh = self.sh();
-        let n = sh.until(secs, |s| {
-            s.since(seq)
-                .find(|n| n.1 == "not connected" || w.iter().any(|w| n.1.starts_with(w)))
-                .cloned()
+        let (r, k) = sh
+            .until(secs, |s| {
+                (s.acted.iter())
+                    .find(|x| x.0 == n)
+                    .map(|x| (x.1.clone(), x.2))
+            })
+            .await?;
+        // refused: nothing sent, nothing listed
+        if r.is_err() {
+            return Some((r, false, k));
+        }
+        let fresh = sh.until(10.0, |s| match s.info.conn == Link::On {
+            false => Some(false),
+            true => (s.albums > k && s.album_cam && s.album.is_some()).then_some(true),
         });
-        let n = n.await?;
-        sh.until(10.0, |s| {
-            (s.album_seq >= n.0 && s.album_cam && s.album.is_some()).then_some(())
-        })
-        .await;
-        Some(n)
+        Some((r, fresh.await == Some(true), k))
     }
 
     pub(super) async fn camera_favourite(&self, a: FavArgs) -> Result<CallToolResult, String> {
@@ -1023,16 +1125,18 @@ impl Conn {
                 "no items {bad:?} in the camera's album: album_list lists the keys"
             ));
         }
-        let seq = sh.st.lock().unwrap().seq;
-        sh.cmd(Cmd::Fav(
-            items.iter().map(|i| (i.flag().to_string(), a.on)).collect(),
-        ));
-        let n = self
-            .noted(seq, &["favorite flag set", "favorites:"], 40.0)
+        let flags: Vec<(String, bool)> =
+            items.iter().map(|i| (i.flag().to_string(), a.on)).collect();
+        let k = flags.len();
+        let n = sh.ask_cam(Cmd::Fav(flags), |_, _| {})?;
+        let (r, ..) = self
+            .acted(n, 40.0)
             .await
             .ok_or("no answer from the camera within 40 s; camera_status shows its notes")?;
-        if n.2 {
-            return Err(format!("the camera refused: {}", n.1));
+        // the words the worker's note had (noted and logged as it came)
+        let (note, bad) = said(Asked::Fav(k), &r);
+        if bad {
+            return Err(format!("the camera refused: {note}"));
         }
         let s = sh.st.lock().unwrap();
         let now = s.album.as_deref().unwrap_or_default();
@@ -1042,21 +1146,24 @@ impl Conn {
                 json!({ "key": i.key, "favourite": f })
             })
             .collect();
-        ok(json!({ "items": v, "note": n.1 }))
+        ok(json!({ "items": v, "note": note }))
     }
 
     /// How the item's files are kept here: each one a finished download of that very URI whose file has the size the
-    /// camera sent for it, as a job of this host's or an earlier one's recorded it (`verified`); each one there at
-    /// least by name (the agent folder, the app's download folders on a real host: `by_name`); or not every one
-    /// (`none`).
+    /// camera sent for it, as a job of this host's or an earlier one's recorded it, or one of the window's own
+    /// downloads (`win`: URI, file, bytes the camera sent) finished in this run (`verified`); each one there at least
+    /// by name (the agent folder, the app's download folders on a real host: `by_name`); or not every one (`none`).
     fn kept(
         &self,
         it: &Item,
         jobs: &crate::job::Jobs,
         q: &dl::Queue,
+        win: &[(String, PathBuf, u64)],
         dirs: &[PathBuf],
     ) -> &'static str {
         let mut verified = true;
+        let sized =
+            |p: &Path, n: u64| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == n);
         for u in &it.uris {
             let size = |d: &dl::Dl| {
                 (jobs.v.iter().flat_map(|j| &j.files))
@@ -1064,12 +1171,8 @@ impl Conn {
                     .and_then(|f| f.size)
             };
             let ok = q.v.iter().any(|d| {
-                d.st == dl::St::Done
-                    && d.uri == *u
-                    && size(d).is_some_and(|n| {
-                        std::fs::metadata(&d.dst).is_ok_and(|m| m.is_file() && m.len() == n)
-                    })
-            });
+                d.st == dl::St::Done && d.uri == *u && size(d).is_some_and(|n| sized(&d.dst, n))
+            }) || (win.iter()).any(|(x, p, n)| x == u && sized(p, *n));
             if ok {
                 continue;
             }
@@ -1122,6 +1225,34 @@ impl Conn {
                 vec![]
             })
             .collect();
+        // the window's own downloads: those it finished in this run with the camera's size known (verified copies),
+        // and the items it is downloading (queued, running or paused: its user means to have them)
+        let (win, wbusy): (Vec<(String, PathBuf, u64)>, Vec<String>) = match &sh.win {
+            None => (vec![], vec![]),
+            Some(w) => w.queue.read(|wq| {
+                let done = (wq.v.iter())
+                    .filter(|d| d.st == dl::St::Done)
+                    .map(|d| (d.uri.clone(), d.dst.clone(), d.prog.total.load(Relaxed)))
+                    .filter(|d| d.2 > 0)
+                    .collect();
+                let busy = (items.iter())
+                    .filter(|i| {
+                        (wq.v.iter()).any(|d| {
+                            i.uris.contains(&d.uri)
+                                && matches!(d.st, dl::St::Queued | dl::St::Running | dl::St::Paused)
+                        })
+                    })
+                    .map(|i| i.key.clone())
+                    .collect();
+                (done, busy)
+            }),
+        };
+        if !wbusy.is_empty() {
+            return Err(format!(
+                "{wbusy:?}: x5desk's window is downloading these (its user's downloads): delete them once they are \
+                 done there; nothing deleted"
+            ));
+        }
         let (mut del, mut keep) = (vec![], vec![]);
         {
             let (jobs, q) = (sh.jobs.lock().unwrap(), sh.q.lock().unwrap());
@@ -1144,7 +1275,7 @@ impl Conn {
                 ));
             }
             for i in items {
-                let k = self.kept(&i, &jobs, &q, &dirs);
+                let k = self.kept(&i, &jobs, &q, &win, &dirs);
                 match a.downloaded_only.unwrap_or(false) && k != "verified" {
                     true => keep.push(json!({ "key": i.key, "local": k })),
                     false => del.push((i, k)),
@@ -1166,24 +1297,27 @@ impl Conn {
                 }
             }
         }
-        let seq = {
-            let mut s = sh.st.lock().unwrap();
-            s.deleting = Some(s.seq);
-            s.seq
-        };
         sh.log
             .line(&format!("{} deletes {} files", self.client, uris.len()));
-        // the worker's passes: a batch, then one file at a time, 30 s each at most, five passes
-        let secs = (60.0 + uris.len() as f64 * 0.25).min(900.0);
-        sh.cmd(Cmd::Delete(uris));
-        let Some(n) = self.noted(seq, &["deleted ", "delete:"], secs).await else {
+        // the worker's passes: a batch (beside the window's queue requests of a few files, 150 ms apart), then one file
+        // at a time, 30 s each at most, five passes
+        let all = uris.len();
+        let per = if sh.win.is_some() { 0.5 } else { 0.25 };
+        let secs = (60.0 + all as f64 * per).min(900.0);
+        let k = sh.ask_cam(Cmd::Delete(uris), |s, n| {
+            (s.deleting, s.dels) = (Some(n), all)
+        })?;
+        let Some((r, fresh, a0)) = self.acted(k, secs).await else {
             return Err(format!(
                 "the delete still runs after {secs:.0} s; camera_status shows its outcome, and the camera's other \
                  writes wait for it"
             ));
         };
+        // the words the worker's note had (noted and logged as it came)
+        let (note, bad) = said(Asked::Delete(all), &r);
         let s = sh.st.lock().unwrap();
-        let fresh = s.album_seq >= n.0 && s.album_cam;
+        // still the camera's album listed after it (the window may have moved it to a card since)
+        let fresh = fresh && s.albums > a0 && s.album_cam && s.album.is_some();
         let now: HashSet<&String> = match fresh {
             true => s.album.iter().flatten().flat_map(|i| &i.uris).collect(),
             false => HashSet::new(),
@@ -1220,17 +1354,15 @@ impl Conn {
             "already_deleted": gone,
             "kept_not_downloaded": keep,
             "never_downloaded": never,
-            "note": n.1,
+            "note": note,
         });
         if !fresh {
-            v["note"] = format!(
-                "{}; the album was not listed after it, so what is gone is not known",
-                n.1
-            )
-            .into();
+            v["note"] =
+                format!("{note}; the album was not listed after it, so what is gone is not known")
+                    .into();
         }
-        match n.2 {
-            true => Err(format!("the delete failed: {}\n{v}", n.1)),
+        match bad {
+            true => Err(format!("the delete failed: {note}\n{v}")),
             false => ok(v),
         }
     }

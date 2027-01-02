@@ -66,6 +66,21 @@ pub struct Queue {
 
 pub type Shared = Arc<Mutex<Queue>>;
 
+/// A queue another host looks at without changing it (the app's downloads, which an agents' host's delete checks).
+#[derive(Clone)]
+pub struct Ro(Shared);
+
+impl Ro {
+    pub fn new(q: &Shared) -> Ro {
+        Ro(q.clone())
+    }
+
+    /// `f` on the queue as it is now.
+    pub fn read<R>(&self, f: impl FnOnce(&Queue) -> R) -> R {
+        f(&self.0.lock().unwrap())
+    }
+}
+
 /// The file of an import from a mounted card (`file://<path>`), None for a camera URI.
 pub fn local(uri: &str) -> Option<&Path> {
     uri.strip_prefix("file://").map(Path::new)

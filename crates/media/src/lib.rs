@@ -1,16 +1,19 @@
-//! Containers and media I/O without FFmpeg: MP4 demux ([`mp4`]) and mux ([`mux`]), the Insta360 trailer
-//! ([`insv`]), AAC decode and the audio master clock ([`audio`]), MJPEG decode ([`mjpeg`]), baseline JPEG encode
-//! ([`jpeg`]) and UVC capture of the X5's Webcam Mode ([`uvc`], 64-bit Linux). Audio for the editor and export:
-//! AAC-LC encoder ([`aacenc`]), music import ([`music`]) and its beats ([`beat`]), resampler ([`resample`]),
-//! time-stretch ([`stretch`]), mixer ([`mix`]), speech denoise ([`denoise`]) and the wind filter before it ([`wind`]).
-//! Output files written beside their name and published without replacing anything ([`part`]); an RGBA area
-//! downscaler ([`scale`]).
+//! Containers and media I/O without FFmpeg: MP4 demux ([`mp4`]) and mux ([`mux`]), the Insta360 trailer ([`insv`]), AAC
+//! decode (more than two channels element by element: `aacsplit`) and the audio master clock ([`audio`]), what a
+//! track's channels are and how they are heard on two ([`foa`]: the X5's 360° audio), MJPEG decode ([`mjpeg`]),
+//! baseline JPEG encode ([`jpeg`]) and UVC capture of the X5's Webcam Mode ([`uvc`], 64-bit Linux). Audio for the
+//! editor and export: AAC-LC encoder ([`aacenc`]), music import ([`music`]) and its beats ([`beat`]), resampler
+//! ([`resample`]), time-stretch ([`stretch`]), mixer ([`mix`]), speech denoise ([`denoise`]) and the wind filter before
+//! it ([`wind`]). Output files written beside their name and published without replacing anything ([`part`]); an RGBA
+//! area downscaler ([`scale`]). AAC tracks for tests (`synth`, a feature).
 
 pub mod aacenc;
+mod aacsplit;
 pub mod audio;
 pub mod beat;
 pub mod denoise;
 mod fft;
+pub mod foa;
 pub mod insv;
 pub mod jpeg;
 pub mod mix;
@@ -22,6 +25,8 @@ pub mod part;
 pub mod resample;
 pub mod scale;
 pub mod stretch;
+#[cfg(any(test, feature = "synth"))]
+pub mod synth;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod uvc;
 pub mod wind;

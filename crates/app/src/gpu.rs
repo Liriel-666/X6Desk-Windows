@@ -1,5 +1,6 @@
 //! The one GPU setup of a process, the window's and the headless MCP server's: the device (`video::Gpu`; the next
-//! adapter when the default's device doesn't open, an MCP host's only on the adapter its self-test passed), burn's
+//! adapter when the default's device doesn't open; only on the adapter the self-test child passed, an MCP host's at
+//! its first job, the window's at every start: `export::agent::Check`, [`CHECK`]), burn's
 //! cache dir before burn attaches (else cubecl keeps it under its Target root: an MCP client's project's `target/`),
 //! burn attached, the device's error policy, the export threads' locks. The window panics on an uncaptured error, as
 //! wgpu does (`crate::errors`: a bug), and remembers a lost device for the next start ([`Lost`], [`ask`]); a headless
@@ -18,6 +19,20 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
+
+/// What the window's start check (`export::agent::Check`) failed on: Settings' Graphics says so, its alert once
+/// (`settings::Settings::alert`).
+pub static CHECK: OnceLock<Failed> = OnceLock::new();
+
+/// [`CHECK`]'s.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failed {
+    /// it passed over the GPU this start would have taken (name, why up to the passing over's next `; `): the window
+    /// runs on another
+    Over(String, String),
+    /// no GPU passed (why): the window runs on what it would have taken anyway; `--gpu`'s value when it chose that one
+    Anyway(String, Option<String>),
+}
 
 /// What `open(.., attach: false)` says instead of attaching.
 pub const NOATTACH: &str = "attach turned off (X5DESK_TEST=mcp-noattach)";
@@ -157,19 +172,27 @@ pub fn ask(l: &Lost, pick: Option<&str>, list: &[(wgpu::AdapterInfo, bool)]) -> 
 }
 
 /// Once per process: the device (the default adapter, else the next whose device opens: `video::Gpu::first`, of the
-/// adapters `take` accepts); `cache` for burn (None: memory only); burn attached (`attach`; a headless host's panic in
-/// it is an error, the window's ends the app), first, as cubecl installs its own error handler then; the error policy;
-/// `GATE` and `BURN` for the export threads. Err: no device. Ok: it, and whether burn attached (RAFT off when not).
+/// adapters `take` accepts, and the window's start check `ck`, awaited at the first, whose passing over leads the
+/// device's); `cache` for burn (None: memory only); burn attached (`attach`; a headless host's panic in it is an error,
+/// the window's ends the app), first, as cubecl installs its own error handler then; the error policy; `GATE` and
+/// `BURN` for the export threads. Err: no device. Ok: it, and whether burn attached (RAFT off when not).
 pub fn open(
     cache: Option<&Path>,
     p: Policy,
     attach: bool,
     take: impl Fn(&wgpu::AdapterInfo) -> bool,
+    ck: Option<&crate::export::agent::Check>,
 ) -> Result<(Arc<video::Gpu>, Result<(), String>), String> {
     let started = Instant::now();
     eprintln!("x5desk: GPU startup: enumerating adapters and opening device");
-    let (g, ()) = video::Gpu::first(|_, a| take(a), |_, _| Ok::<_, video::Error>(()))
-        .map_err(|e| e.to_string())?;
+    let (mut g, ()) = video::Gpu::first(
+        |_, a| take(a) && ck.is_none_or(|c| c.take(a)),
+        |_, _| Ok::<_, video::Error>(()),
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(c) = ck {
+        c.seal(&mut g)
+    }
     let g = Arc::new(g);
     eprintln!("x5desk: GPU startup: device ready in {:.1}s", started.elapsed().as_secs_f32());
     let phase = Instant::now();
@@ -262,6 +285,19 @@ fn logged(dev: &wgpu::Device, w: Arc<Watch>) {
     }
 }
 
+/// The window's logger: wgpu's errors on stderr, so the log says which D3D12 call failed and how before a device is
+/// lost (wgpu reports the loss itself only as "Device is lost").
+pub fn log_errors() {
+    WINDOW.store(true, Relaxed);
+    if log::set_logger(&LOGGER).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn)
+    }
+}
+
+/// [`log_errors`] ran, and the errors it may still write (a lost device repeats them every frame).
+static WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WINDOW_LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(40);
+
 /// The headless logger's watch.
 static WATCH: OnceLock<Arc<Watch>> = OnceLock::new();
 static LOGGER: Logger = Logger {
@@ -281,6 +317,12 @@ impl log::Log for Logger {
     }
 
     fn log(&self, r: &log::Record) {
+        if r.level() == log::Level::Error
+            && WINDOW.load(Relaxed)
+            && WINDOW_LINES.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok()
+        {
+            eprintln!("x5desk: {}: {}", r.target(), r.args());
+        }
         let Some(w) = WATCH.get().filter(|_| self.enabled(r.metadata())) else {
             return;
         };
@@ -367,6 +409,7 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::{Ask, Lost, ask};
+    use child::Only;
 
     fn info(name: &str, vendor: u32, device: u32, t: wgpu::DeviceType) -> wgpu::AdapterInfo {
         wgpu::AdapterInfo {
@@ -499,6 +542,7 @@ mod tests {
         use std::sync::Arc;
         if std::env::var_os("X5_EXIT_ORDER").is_none() {
             let o = std::process::Command::new(std::env::current_exe().unwrap())
+                .stdio_only()
                 .args(["gpu::tests::exit_order", "--exact", "--nocapture"])
                 .env("X5_EXIT_ORDER", "1")
                 .output()

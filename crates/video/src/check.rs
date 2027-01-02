@@ -2,16 +2,16 @@
 //! hand-made H.264 High stream (`pcm`), whether the X5's H.265 decodes at its size (`h265`), what the device decodes
 //! and encodes per profile (`caps`), and one picture through each encoder (`encode`). The test streams (`sets`,
 //! `flat`, `skip`, `broken`) are I_PCM pictures of one luma value each, so every picture decodes exactly; crate
-//! export's synthetic recording and the concealment tests use them too.
-#[cfg(target_os = "linux")]
+//! export's synthetic recording (with `picture`'s patterns too) and the concealment tests use them as well.
+#[cfg(any(target_os = "linux", windows))]
 use crate::decode;
 #[cfg(target_os = "macos")]
 use crate::mac::sys;
 use crate::{Cfg, Codec, Decoder, Encoder, Error, Gpu, Packet, Rate, bitw::W};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use ash::vk;
 use std::time::Duration;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::{ffi::c_void, ptr};
 
 /// How long a readback or the encode probe's packet may take.
@@ -80,10 +80,17 @@ fn idr(id: u32) -> W {
 
 /// An IDR (`idr_pic_id` `id`) whose luma is `y` all over, chroma 128.
 pub fn flat(side: u32, id: u32, y: u8) -> Vec<u8> {
+    picture(side, id, |_, _| y)
+}
+
+/// An IDR (`idr_pic_id` `id`) whose luma at column x, row y is `y(x, y)`, chroma 128.
+pub fn picture(side: u32, id: u32, y: impl Fn(u32, u32) -> u8) -> Vec<u8> {
     let mut w = idr(id);
-    for _ in 0..(side / 16) * (side / 16) {
+    let mbs = side / 16;
+    for m in 0..mbs * mbs {
+        let (x0, y0) = (m % mbs * 16, m / mbs * 16);
         w.ue(25).align();
-        (0..256).for_each(|_| _ = w.u(8, y as u32));
+        (0..256).for_each(|i| _ = w.u(8, y(x0 + i % 16, y0 + i / 16) as u32));
         (0..128).for_each(|_| _ = w.u(8, 128));
     }
     w.nal()
@@ -192,7 +199,7 @@ fn luma(g: &Gpu, d: &Decoder, side: u32, f: u64) -> Result<Vec<u8>, String> {
 /// Whether the X5's H.265 (Main, or Main 10 when `ten_bit`) decodes at `side` × `side`, from the driver's
 /// capabilities and without a session: the decode queue's codecs, the output format, the DPB mode (`Decoder::new`
 /// wants DPB and output images apart, or coinciding with transfer on the decode queue) and the coded extent.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn h265(g: &Gpu, side: u32, ten_bit: bool) -> Result<(), String> {
     let p = ["Main", "Main 10"][ten_bit as usize];
     if !g
@@ -210,11 +217,10 @@ pub fn h265(g: &Gpu, side: u32, ten_bit: bool) -> Result<(), String> {
         decode::caps(g, pr, true)
     })
     .map_err(|e| format!("H.265 {p}: {e}"))?;
-    if decode::coincide(g, &c, dc).is_none() {
+    if decode::coincide(g, dc).is_none() {
         return Err(format!(
-            "H.265 {p}: no DPB mode the decoder takes (decode {dc:?}, {:?}): it wants separate reference images, \
-             and DPB and output images distinct, or coinciding with transfer on the decode queue",
-            c.flags
+            "H.265 {p}: no DPB mode the decoder takes (decode {dc:?}): it wants DPB and output images distinct, or \
+             coinciding with transfer on the decode queue"
         ));
     }
     let m = c.max_coded_extent;
@@ -251,7 +257,7 @@ pub fn h265(g: &Gpu, side: u32, ten_bit: bool) -> Result<(), String> {
 /// What the device decodes and encodes, per profile of `PROFILES` it has: the driver's capabilities, without a
 /// session. Decode lists what `Decoder::new` can use (`decode::coincide`); encode what the encode queue has, which
 /// `encode` then tries.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn caps(g: &Gpu) -> (Vec<Cap>, Vec<Cap>) {
     use vk::VideoCodecOperationFlagsKHR as Op;
     let ext = |e: vk::Extent2D| [e.width, e.height];
@@ -266,7 +272,7 @@ pub fn caps(g: &Gpu) -> (Vec<Cap>, Vec<Cap>) {
             profile(codec, deep, false, |pr| unsafe {
                 let (c, dc) = decode::caps(g, pr, codec == Codec::H265).ok()?;
                 let want = [vk::Format::G8_B8R8_2PLANE_420_UNORM, P010][deep as usize];
-                decode::coincide(g, &c, dc).map(|co| {
+                decode::coincide(g, dc).map(|co| {
                     // coinciding: the output is a DPB image
                     let mut u = vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR;
                     if co {
@@ -418,18 +424,18 @@ pub fn encode(g: &Gpu, codec: Codec, deep: bool) -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const P010: vk::Format = vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
 
 /// The decoder's texture format: NV12, or P010 when `deep`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn texture(deep: bool) -> wgpu::TextureFormat {
     [wgpu::TextureFormat::NV12, wgpu::TextureFormat::P010][deep as usize]
 }
 
 /// Calls `f` with `codec`'s 4:2:0 profile (H.265 Main, Main 10 when `deep`; H.264 High, progressive) for decode, or
 /// for encode (`enc`), as `Decoder::new` and `Encoder::new` make them.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn profile<R>(
     codec: Codec,
     deep: bool,
@@ -465,7 +471,7 @@ fn profile<R>(
 }
 
 /// The image formats the driver takes for `usage` in profile `pr`; none when the query fails.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 unsafe fn formats(
     g: &Gpu,
     pr: &vk::VideoProfileInfoKHR,
@@ -565,7 +571,7 @@ mod tests {
                 "{c:?}"
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         assert!(g.enc.is_none() || !enc.is_empty());
         #[cfg(target_os = "macos")]
         assert_eq!(enc.len(), 3);

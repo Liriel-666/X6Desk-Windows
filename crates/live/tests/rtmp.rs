@@ -4,6 +4,7 @@
 //! renamed into place whole (concurrent runs share them); what a listener received is named per
 //! process and removed with it.
 
+use child::Only;
 use live::{flv, rtmp};
 use std::{
     env, fs,
@@ -27,6 +28,7 @@ fn samples() -> Option<PathBuf> {
 fn have_ffmpeg() -> bool {
     let ok = ["ffmpeg", "ffprobe"].iter().all(|t| {
         Command::new(t)
+            .stdio_only()
             .arg("-version")
             .output()
             .is_ok_and(|o| o.status.success())
@@ -284,6 +286,7 @@ fn cfg(s: &Src, lag: u32) -> rtmp::Cfg {
 /// (video, pts, dts, key, size) per packet, times in ms rounded like [`mp4`].
 fn probe(p: &Path) -> Vec<(bool, i64, i64, bool, usize)> {
     let o = Command::new("ffprobe")
+        .stdio_only()
         .args([
             "-v",
             "error",
@@ -332,6 +335,7 @@ fn probe(p: &Path) -> Vec<(bool, i64, i64, bool, usize)> {
 
 fn decode_errors(p: &Path) -> String {
     let o = Command::new("ffmpeg")
+        .stdio_only()
         .args(["-v", "error", "-i"])
         .arg(p)
         .args(["-f", "null", "-"])
@@ -383,6 +387,7 @@ fn bframes(d: &Path) -> PathBuf {
     B.get_or_init(|| {
         fixture("bframes.mp4", |o| {
             let s = Command::new("ffmpeg")
+                .stdio_only()
                 .args(["-v", "error", "-y", "-i"])
                 .arg(d.join("v635.lrv"))
                 .args([
@@ -472,6 +477,7 @@ struct Kid(Child, PathBuf);
 impl Kid {
     /// Spawns `c`. The child also gets SIGKILL when this thread ends, so a test process that dies without unwinding
     /// (killed, aborted) leaves no listener behind.
+    #[cfg(unix)]
     fn new(c: &mut Command, f: &Path) -> Kid {
         use std::os::unix::process::CommandExt;
         let pp = std::process::id();
@@ -490,6 +496,12 @@ impl Kid {
         };
         Kid(c.spawn().unwrap(), f.into())
     }
+
+    /// Spawns `c`; where there is no fork to hook, a test process that dies without unwinding can leave its listener.
+    #[cfg(not(unix))]
+    fn new(c: &mut Command, f: &Path) -> Kid {
+        Kid(c.spawn().unwrap(), f.into())
+    }
 }
 
 impl Drop for Kid {
@@ -504,6 +516,7 @@ impl Drop for Kid {
 fn listen(port: u16, file: &Path) -> Option<Kid> {
     let mut c = Kid::new(
         Command::new("ffmpeg")
+            .stdio_only()
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -557,6 +570,7 @@ fn listens(pid: u32, port: u16) -> bool {
             .any(|l| l.len() > 9 && l[1] == hex && l[3] == "0A" && own(l[9]));
     }
     std::process::Command::new("lsof")
+        .stdio_only()
         .args(["-nP", "-a", "-p", &pid.to_string()])
         .args([
             format!("-iTCP@127.0.0.1:{port}"),
@@ -741,6 +755,7 @@ fn rtmp_ext_ts() {
 }
 
 /// Dropping a live publisher whose receiver froze takes at most `STOP`.
+#[cfg(unix)]
 #[test]
 fn rtmp_stop() {
     let Some(d) = samples() else { return };
@@ -771,6 +786,7 @@ fn rtmp_stop() {
     assert!(e < rtmp::STOP + Duration::from_millis(500), "{e:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn rtmp_backpressure() {
     let Some(d) = samples() else { return };

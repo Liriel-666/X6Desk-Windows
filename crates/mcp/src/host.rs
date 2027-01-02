@@ -24,24 +24,47 @@
 //! The enabled tiers are re-read every 2 s; a change tells every client (`notifications/tools/list_changed`, on
 //! 2026-07-28 to its `subscriptions/listen` streams). Each connection is one rmcp service over the shared host
 //! ([`Host::serve`]), its output scrubbed ([`crate::scrub::Writer`]).
+//!
+//! x5desk's window runs a host of [`Kind::Window`] over its own camera and capture workers instead ([`Host::attach`]):
+//! copies of their reports feed the pump and the capture thread, the capture worker follows the camera's session
+//! without reloading it, and the agents' queue runs on the window's camera worker beside the window's own (cam's
+//! `Cmd::Lane`), its finished files never in the window's reports. The camera stays the window's: never released
+//! when idle, released by `camera_release` only while nothing of the window's uses it, and the host's end leaves the
+//! window's session and workers alone: it lets go of the agents' queue (acked) before the kept files. Only the
+//! agents' downloads and the outcomes of agents' commands reach the log, never the window's; asked commands are
+//! numbered across the process's hosts ([`ASKS`]), so an earlier host's outcome the window's workers keep is never
+//! taken for this one's. The window can pause agents, stop their jobs, list the recent calls, and has a connection of
+//! its own whose job tools no tier turns off ([`Host::serve_window`]). Its renders go to the backend the window hands
+//! it (`Opts::backend`: `remote::Remote`, a helper child of the window's, never its GPU), which the host's end ends
+//! ([`Render::end`], within [`WORKER`], 2 s more when a killed child is not reaped). While the window encodes (a live
+//! output, the user's export: [`Attach::encoding`]) an export waits before its lane ([`LiveSt::Waiting`]:
+//! `window_encoding`, never stuck), stills don't. The player tools drive the window's Viewer through the player it
+//! hands in ([`Attach::player`], `server::player`); a headless host lists them and refuses them.
+//!
+//! A headless host yields the endpoint to x5desk's window when the window asks (`x5desk/yield`, the server's
+//! `takeover`): at once when idle or asked with `force` ([`Shared::yielding`]: every call refused, then its serving
+//! ends and its front shuts it down), else once its jobs end, the window's wait ([`Lease`]) keeping new renders and
+//! recordings off and the camera perhaps lent meanwhile; the timer ends a wait no ask renews.
 
 use crate::{
     config::{self, Source, Tiers},
     job::{self, Jobs},
     log::Log,
     paths,
-    render::{Backend, CONCEALED, GpuSt, Kind, Lane, Phase, Plan, Render, Req, Run, RunSt},
+    render::{
+        Backend, CONCEALED, GpuSt, Kind as RKind, Lane, Phase, Plan, Render, Req, Run, RunSt,
+    },
     renders::{ENDED, End, Renders, Snap, frames, render_secs, searched},
     scrub::{self, Secrets},
     server::{
         Conn,
-        render::{blocking, caught, gpu_st, keep_preview, preview},
+        render::{blocking, caught, gpu_st, keep_preview, preview, sink},
     },
     sim::{self, Sim},
 };
 use cam::{
     album::{self, Cache, Item},
-    camera::{Cmd, Conn as Link, Info, Taps, Up, Worker},
+    camera::{Acted, Cmd, Conn as Link, Info, Taps, Up, Worker},
     capture::{self, Out},
     conf::{self, Shot},
     disk, dl,
@@ -54,9 +77,9 @@ use std::{
     io,
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, TryLockError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
-        mpsc::{RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime},
@@ -98,20 +121,22 @@ const POLL: Duration = Duration::from_millis(200);
 /// A run that does not move this long is stuck (making frames; in its blur pass, setting up or compiling the first
 /// RAFT flow; never while it finishes its file): cancelled whatever the GPU's state. One not ended [`GRACE`] after a
 /// cancel of the watchdog's (or of a lost device's) is settled failed, its lane wedged when it was stuck.
-#[cfg(not(test))]
 const QUIET: [Duration; 2] = [Duration::from_secs(120), Duration::from_secs(180)];
+/// In this crate's tests, for the jobs a test watches ([`Shared::quick`]): any other render may go a second without a
+/// step its host sees under load (its worker, the pipe, the reader each held up), which made a healthy one stuck.
 #[cfg(test)]
-const QUIET: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(1)];
+const QUICK: Duration = Duration::from_secs(1);
 #[cfg(not(test))]
 const GRACE: Duration = Duration::from_secs(15);
 #[cfg(test)]
 const GRACE: Duration = Duration::from_secs(1);
 
-/// With no unfinished render this long, the GPU's idle memory is freed (once per idle spell).
+/// With no unfinished render this long, the GPU's idle memory is freed (once per idle spell); a render worker with no
+/// run and no request this long ends (`worker`).
 #[cfg(not(test))]
-const TRIM: Duration = Duration::from_secs(300);
+pub(crate) const TRIM: Duration = Duration::from_secs(300);
 #[cfg(test)]
-const TRIM: Duration = Duration::from_secs(1);
+pub(crate) const TRIM: Duration = Duration::from_secs(1);
 
 /// A suspect GPU (an uncaptured error, cubecl's loss line) is probed at most this often.
 const PROBE: Duration = Duration::from_secs(30);
@@ -122,8 +147,130 @@ pub(crate) const FROZEN: &str = "; pass allow_frozen: true to export it with rep
 #[cfg(not(target_os = "macos"))]
 pub(crate) const FROZEN: &str = "; pass allow_frozen: true to export it with the damaged frames";
 
+/// How long an attached host's end waits for the window's camera worker to let go of the agents' queue (its running
+/// download's end, up to 2 s there) before it hands the queue on without it.
+pub const LANE: Duration = Duration::from_secs(3);
+
+/// How long an attached host's end tries to stop a recording it started, the stop's answer included ([`STOPPING`]
+/// and [`STOP_ANSWER`] for a host of its own; a window's stop under way waited for within it, [`stop_own`]). Its whole
+/// end: this, the capture thread's (100 ms) and [`LANE`] in turn (about 6.1 s at most), while the renders wind down
+/// from its start: in the window's render worker, ended within [`WORKER`] beside these (2 s more when a killed one is
+/// not reaped: about 3 s; an in-process backend's: [`RENDERS`], [`wind`]); then the saves.
+pub const WINDOW_STOPPING: Duration = Duration::from_secs(3);
+
+/// How long the end's stop waits for the camera's answer to a stop past its bound.
+const STOP_ANSWER: Duration = Duration::from_millis(500);
+
+/// How long a host's end gives a backend with a process of its own (the window's render worker, `remote::Remote`) to
+/// end once its stdin is closed, before it is killed ([`Render::end`]; 2 s more for a killed one to be reaped): from
+/// the sweep on, beside the end's other waits, so a render running there adds nothing past them. A retired worker
+/// (its device lost, a lane wedged) is killed this long after its stdin closed too.
+pub const WORKER: Duration = Duration::from_secs(1);
+
+/// Why an attached host's renders end with it.
+pub const CLOSED: &str = "x5desk's window closed";
+
+/// What an attached host's end says of the window's camera worker gone before it let go of the agents' queue.
+const GONE: &str =
+    "x5desk's window's camera worker is gone: its end stopped and saved the agents' queue";
+
+/// A camera write refused once the host's end began ([`Shared::ending`]).
+pub(crate) const SHUTTING: &str = "the host is shutting down: nothing sent to the camera";
+
+/// How long x5desk's window's wait to take over a busy host lasts without another ask of its ([`Lease`]). The test
+/// build's leaves its window's asks ([`RETRY`]) 3 s for a delay, as a stall of the whole test process under load took
+/// 2 s (the app's leaves 10 s).
+#[cfg(not(test))]
+pub const LEASE: Duration = Duration::from_secs(15);
+#[cfg(test)]
+pub const LEASE: Duration = Duration::from_secs(4);
+
+/// How often a waiting window asks a busy host again (its answer says so): well within [`LEASE`].
+#[cfg(not(test))]
+pub const RETRY: Duration = Duration::from_secs(5);
+#[cfg(test)]
+pub const RETRY: Duration = Duration::from_secs(1);
+
+/// How long a host that yields, or lends the camera, waits for a camera write in flight ([`Shared::act`]) before it
+/// goes on, so none is cut in half.
+#[cfg(not(test))]
+pub const ACT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+pub const ACT: Duration = Duration::from_millis(1800);
+
+/// Why a host's renders end when x5desk's window took over with `force` ("Take over now").
+pub const TOOK: &str = "x5desk's window took over";
+
+/// What a host that yields to x5desk's window answers every call ([`Shared::yielding`]).
+pub const YIELDING: &str = "x5desk moves into its window; call again in a few seconds";
+
+/// What the window's host answers every call once its end began (the window closes).
+pub const CLOSING: &str =
+    "x5desk's window is closing; call again in a few seconds (an agent's x5desk mcp takes over)";
+
+/// What a host waiting for x5desk's window refuses new renders and recordings with ([`Lease`]).
+pub const LEASED: &str =
+    "x5desk's window is taking over once the running jobs end; try again shortly";
+
+/// What a host that lent x5desk's window the camera refuses camera calls with ([`Lease::lent`]).
+pub const LENT: &str = "x5desk's window is taking the camera over";
+
+/// x5desk's window waiting to take over this host, which finishes its jobs first: whose wait it is (the first asker's
+/// token), until when (renewed by each of its asks, [`LEASE`]), whether the camera was lent it, and whether this host
+/// had a session then (it connects again, without the clock, when the wait lapses). New renders and recordings are
+/// refused meanwhile ([`LEASED`]); with the camera lent, camera calls too ([`LENT`]). Kept while the host yields.
+#[derive(Clone, Debug)]
+pub struct Lease {
+    pub token: String,
+    pub until: Instant,
+    pub lent: bool,
+    pub had: bool,
+}
+
 /// Outcomes of asked capture commands kept.
 const OUTS: usize = 32;
+
+/// Outcomes of asked camera commands (deletes, favourite flags) kept.
+const ACTED: usize = 16;
+
+/// The numbers of commands the hosts of this process asked the workers for, capture and camera ones alike: one
+/// counter for all of them, so a host attached to the window's workers never takes an earlier host's outcome (the
+/// workers keep theirs across hosts) for one of its own.
+static ASKS: AtomicU64 = AtomicU64::new(0);
+
+/// A camera command asked ([`Shared::ask_cam`]): a delete of so many files, or so many favourite flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Delete(usize),
+    Fav(usize),
+}
+
+/// The outcome `r` of camera command `a` in the words of the worker's note for that command unasked (deleted, failed:
+/// a request, the listing after a round; stopped; refused; flags set or refused), and whether an error: what
+/// `camera_status`'s notes, the log and the tool's answer say.
+pub(crate) fn said(a: Asked, r: &Result<Acted, String>) -> (String, bool) {
+    // cam's words for the answered files of a delete's round whose listing failed (`Acted::failed`)
+    const UNREAD: &str = "its delete was answered; the listing after it failed: ";
+    let x = match r {
+        Ok(x) => x,
+        Err(w) => return (w.clone(), true),
+    };
+    let done = x.done.len();
+    match (a, &x.stopped, x.failed.first()) {
+        (Asked::Fav(k), None, _) => (format!("favorite flag set on {k} files"), false),
+        (Asked::Fav(_), Some(w), _) => (w.clone(), true),
+        // a request failed: the file it failed on, the rest not tried
+        (Asked::Delete(_), Some(w), Some(_)) => (w.clone(), true),
+        (Asked::Delete(all), Some(w), None) => (
+            format!("delete: stopped after {done} of {all} files: {w}"),
+            true,
+        ),
+        (Asked::Delete(_), None, Some((_, w))) if w.starts_with(UNREAD) => {
+            (format!("delete: {}", &w[UNREAD.len()..]), true)
+        }
+        (Asked::Delete(all), None, _) => (format!("deleted {done} of {all} files"), false),
+    }
+}
 
 /// Thumbnails kept for `album_thumbnail` (320 × 160 RGBA, 200 kB each).
 const THUMBS: usize = 32;
@@ -142,7 +289,7 @@ pub struct Opts {
     /// `--allow-dir`s: more read roots; each must exist
     pub allow: Vec<PathBuf>,
     /// where the tiers come from; none: `<config>/x5desk/mcp`, under `--sim` or `dir` `X5DESK_MCP_TIERS` (a comma
-    /// list), else all but `delete`
+    /// list), else `read,local,camera` ([`Tiers::SIM`]); a `dir`'s at most `read,local` ([`Tiers::FILES`])
     pub tiers: Option<Source>,
     /// [`IDLE`]
     pub idle: Duration,
@@ -175,8 +322,94 @@ impl Default for Opts {
     }
 }
 
+/// Who a host runs for: an `x5desk mcp` process, with workers of its own ([`Host::new`]), or x5desk's window, over
+/// the window's workers ([`Host::attach`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Headless,
+    Window,
+}
+
+/// What x5desk's window gives the host it runs ([`Host::attach`]); cloned for each attach of a hosting window.
+#[derive(Clone)]
+pub struct Attach {
+    /// its camera worker's commands (the host sends its tee and the agents' queue there itself, after the kept files)
+    pub cam: Sender<Cmd>,
+    /// its capture worker's commands (the host's tee, its asks, its following the camera's session)
+    pub cap: Sender<capture::Cmd>,
+    /// the camera worker's session, which the capture worker is on
+    pub tap: Taps,
+    /// its own download queue, read only: an agent's delete keeps off what it downloads, and counts what it finished
+    pub queue: dl::Ro,
+    /// its auto-connect: while on it also reconnects an agent's session after a lost link (off: a lost link ends it)
+    pub auto: Arc<AtomicBool>,
+    /// its camera is the simulated one: the simulated camera's secrets are added (as `--sim` does)
+    pub sim: bool,
+    /// whether the window itself uses the camera's session now: its preview on, a live output on the Preview, its
+    /// Capture screen shown (`camera_release` leaves the session then, as while its queue downloads from the camera,
+    /// and while its camera worker says something of the window's own runs there: a connect, its clock sync, a delete,
+    /// cam's `Info::acting`); called on the host's threads, so it reads flags and never waits for the window's frame
+    pub uses: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// what the window encodes now (a live output, the user's export; none: nothing): agents' exports wait before
+    /// their lanes meanwhile ([`LiveSt::Waiting`]), stills don't; read on the host's threads like `uses`
+    pub encoding: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    /// whether the window is shown (not minimised, hidden, covered or on another Space, as its passes know it), set
+    /// at each of its passes: `status`, and `play` refused while it is not (the player would only play sound)
+    pub shown: Arc<AtomicBool>,
+    /// its Viewer's player, which the player tools drive ([`crate::player`]); none: they are refused here too
+    pub player: Option<Arc<dyn crate::player::Player>>,
+}
+
+/// The window's side of an attached host ([`Attach`]).
+pub(crate) struct Win {
+    pub queue: dl::Ro,
+    pub auto: Arc<AtomicBool>,
+    pub uses: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub encoding: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    pub shown: Arc<AtomicBool>,
+    pub player: Option<crate::server::player::Seat>,
+}
+
+/// The camera session an agent's `camera_connect` opened, by the camera's serial: its reconnects after a lost link
+/// (the same camera, no Disconnect or shutdown between) are its lineage whatever their session numbers; `sid` is the
+/// newest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lineage {
+    pub serial: String,
+    pub sid: u32,
+}
+
+/// What a quit would end of an agent's: this host's unfinished render jobs (handle, `still` or `export`, the share of
+/// its frames made, 0 to 1, the name of the file it makes), those of them held back while x5desk's window encodes, and
+/// a recording it started; and how many agents' downloads are unfinished, which a quit does not end (the next host
+/// resumes them).
+#[derive(Clone, Debug, Default)]
+pub struct Unfinished {
+    pub renders: Vec<(String, &'static str, f64, String)>,
+    /// the handles of `renders` held back before their lanes while the window encodes ([`LiveSt::Waiting`])
+    pub held: Vec<String>,
+    pub recording: Option<Recording>,
+    pub downloads: usize,
+}
+
+impl Unfinished {
+    /// Nothing a quit would end (downloads go on later).
+    pub fn is_empty(&self) -> bool {
+        self.renders.is_empty() && self.recording.is_none()
+    }
+}
+
+/// A recording this host started ([`Rec`]): how long since its start was asked, and how long until its timed stop
+/// ([`Rec::ends_in`]: one the camera has not begun yet, all its seconds, at most until `LATE` and its seconds after
+/// the start's answer).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recording {
+    pub since: Duration,
+    pub until: Option<Duration>,
+}
+
 /// A thumbnail's width, height and RGBA; `None`: the item has none.
-pub type Thumb = Option<(u32, u32, Vec<u8>)>;
+pub type Thumb = Option<(u32, u32, Arc<Vec<u8>>)>;
 
 /// What the worker reported, for the tools.
 #[derive(Default)]
@@ -203,12 +436,28 @@ pub struct State {
     pub outs: VecDeque<(u64, Out)>,
     /// the newest asked capture command: its number and tool
     pub asked: (u64, &'static str),
+    /// an agent's `capture_photo` is past its checks, in its self-timer or waiting for its shutter's outcome
+    /// ([`Host::shooting`])
+    pub photo: bool,
+    /// the card this host's `card_open` showed in the album (x5desk's window's Library says so, [`Host::opened`]), and
+    /// whether the camera worker reported it shown since; once it reports another source after that, none
+    pub opened: Option<(PathBuf, bool)>,
     /// the note number the newest listing came after, whether it listed the camera (not a card), when it began
     pub album_seq: u64,
     pub album_cam: bool,
     pub album_at: Option<Instant>,
-    /// a delete runs: the note number before it (the delete's note ends it)
+    /// a delete of this host's runs: its number as asked (its outcome ends it, [`State::acted`]); how many files it
+    /// deletes ([`Host::deleting`])
     pub deleting: Option<u64>,
+    pub dels: usize,
+    /// asked camera commands' outcomes by number, the newest [`ACTED`], each with the count of albums before it
+    pub acted: VecDeque<(u64, Result<Acted, String>, u64)>,
+    /// camera commands this host asked whose outcome has not come, by number
+    pub asking: VecDeque<(u64, Asked)>,
+    /// albums reported so far
+    pub albums: u64,
+    /// the session an agent's `camera_connect` opened, while it or its reconnects last
+    pub agent: Option<Lineage>,
     /// item keys this host deleted
     pub deleted: HashSet<String>,
     /// a recording or timelapse this host started
@@ -233,7 +482,11 @@ pub struct Rec {
     /// the mode it was started in (the stop's way)
     pub mode: String,
     pub at: Instant,
-    /// the host stops it then (`capture_record`'s `seconds`)
+    /// `capture_record`'s `seconds`: how long the camera records it
+    pub secs: Option<f64>,
+    /// the host stops it then: `secs` after the camera's capture began as its capture state first shows it (the capture
+    /// worker's `since`, never before the start's answer, `sent_at`, else `at`), or when a stop came before that
+    /// ([`Rec::due`]); none before, so a camera slow to begin never cuts the clip short
     pub until: Option<Instant>,
     /// a stop came before the camera showed it capturing: the host stops it as soon as it does (as at `until`; no
     /// timed recording for that, so renders go on)
@@ -242,6 +495,32 @@ pub struct Rec {
     pub stop: Option<u64>,
     /// when its start's outcome came (it went out, or may have)
     pub sent_at: Option<Instant>,
+}
+
+impl Rec {
+    /// How long until the host stops it: a timed one the camera captures (or whose stop is due), until `until`; one it
+    /// has not begun yet, all its `secs` (they count from then); untimed, none.
+    pub fn left(&self) -> Option<Duration> {
+        match (self.until, self.secs) {
+            (Some(u), _) => Some(u.saturating_duration_since(Instant::now())),
+            (None, x) => x.map(Duration::from_secs_f64),
+        }
+    }
+
+    /// [`Rec::left`] for x5desk's window ([`Host::recording`]: Quit when done, its questions), bounded: a timed one the
+    /// camera has not shown capturing counts its seconds from [`LATE`] after its start's answer (else its ask) at the
+    /// latest, so it runs out also when the camera went meanwhile and no report says either way (agents' `stops_in_s`
+    /// stays [`Rec::left`]).
+    pub fn ends_in(&self) -> Option<Duration> {
+        let left = self.left()?;
+        Some(match (self.until, self.secs) {
+            (None, Some(x)) => {
+                let last = self.sent_at.unwrap_or(self.at) + LATE + Duration::from_secs_f64(x);
+                left.min(last.saturating_duration_since(Instant::now()))
+            }
+            _ => left,
+        })
+    }
 }
 
 /// How long after its start went out a recording the camera has not shown capturing yet is still waited for (a stop
@@ -293,8 +572,8 @@ pub(crate) struct Shared {
     pub conns: AtomicUsize,
     /// the capture worker's commands
     ctx: Mutex<Sender<capture::Cmd>>,
-    /// capture commands asked so far
-    asks: AtomicU64,
+    /// the asked commands' numbers ([`ASKS`]) of hosts before this one go up to this
+    base: u64,
     /// camera-writing tools take turns, so each command's outcome is its own and a check holds until it is sent
     pub act: tokio::sync::Mutex<()>,
     /// the camera worker's session, which the capture worker follows
@@ -318,7 +597,9 @@ pub(crate) struct Shared {
     /// a timed `capture_record` start is under way, set under `st`
     pub timed: AtomicBool,
     /// a run its cancel did not end was settled (its thread may still be in a driver call, which may crash this
-    /// host), set under `st` before `rendering` is lowered for it: timed recordings are refused until the host ends
+    /// host), set under `st` before `rendering` is lowered for it: timed recordings are refused until the host ends;
+    /// never with a backend whose runs are in a process of its own ([`Render::isolated`]: the window's render worker,
+    /// whose crash never ends this host)
     pub wedged: AtomicBool,
     /// the newest previews of done stills, by handle
     pub previews: Mutex<VecDeque<(String, Preview)>>,
@@ -330,6 +611,33 @@ pub(crate) struct Shared {
     pub keep: Mutex<Option<cam::awake::Keep>>,
     /// when this host's start task found the GPU up
     pub gpu_at: OnceLock<SystemTime>,
+    /// headless, or attached to x5desk's window
+    pub kind: Kind,
+    /// the window's side, attached
+    pub win: Option<Win>,
+    /// the window paused agents: new calls refused but status and the job tools ([`Host::pause`])
+    pub paused: AtomicBool,
+    /// the window quits once its running work ends: new calls refused likewise ([`Host::quitting`])
+    pub quitting: AtomicBool,
+    /// why the kept queue and jobs stay in memory (their lock another's, a file unreadable); none: kept
+    pub memory: Option<String>,
+    /// why this host's renders end with it, once its end set it ([`ENDED`] unless): [`CLOSED`], [`TOOK`]
+    pub(crate) why: OnceLock<&'static str>,
+    /// the capture thread, which an attached host's end waits for (its copy of the window's reports let go of)
+    cap: Mutex<Option<JoinHandle<()>>>,
+    /// x5desk's window takes over (or, attached, the window closes): every call refused ([`YIELDING`], [`CLOSING`])
+    /// and the end follows; set under `jobs` and `st`, where renders, recordings and deletes begin
+    pub yielding: AtomicBool,
+    /// x5desk's window waits to take over ([`Lease`])
+    pub lease: Mutex<Option<Lease>>,
+    /// x5desk's window's own connections now ([`Host::serve_window`])
+    wins: AtomicUsize,
+    /// one [`stop_own`] at a time: another waits for its outcome within its own bound (then nothing more to stop
+    /// unless it failed)
+    stopping: Mutex<()>,
+    /// the jobs a test watches at [`QUICK`] (each other render at the app's [`QUIET`])
+    #[cfg(test)]
+    pub(crate) quick: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A render job of this host while it is unfinished ([`Shared::runs`]): where it publishes and the identity of its
@@ -354,9 +662,12 @@ pub(crate) struct Stuck {
     pub lane: bool,
 }
 
-/// Where a render job is: parked until the GPU is up, being submitted, or on its lane.
+/// Where a render job is: parked until the GPU is up, an export waiting while x5desk's window encodes
+/// ([`Attach::encoding`]: the poller submits it once the window is done, [`crate::server::render::release`]), being
+/// submitted, or on its lane.
 pub(crate) enum LiveSt {
     Parked(Box<Parked>),
+    Waiting(Box<Parked>),
     Submitting,
     Run(Arc<dyn Run>),
 }
@@ -378,13 +689,16 @@ pub(crate) struct Preview {
     pub src: [u32; 2],
 }
 
-/// A tool call in progress: the camera is not idle meanwhile.
-pub(crate) struct Call<'a>(&'a Shared);
+/// A tool call in progress: the camera is not idle meanwhile, nor the process napping (macOS).
+pub(crate) struct Call<'a> {
+    sh: &'a Shared,
+    _nap: cam::awake::Hold,
+}
 
 impl Drop for Call<'_> {
     fn drop(&mut self) {
-        *self.0.last.lock().unwrap() = Instant::now();
-        self.0.calls.fetch_sub(1, Relaxed);
+        *self.sh.last.lock().unwrap() = Instant::now();
+        self.sh.calls.fetch_sub(1, Relaxed);
     }
 }
 
@@ -394,34 +708,101 @@ impl Shared {
         let _ = self.tx.lock().unwrap().send(c);
     }
 
+    /// Whether the host's end began ([`Host::shutdown`], its drop, the window's camera worker gone, a yield to
+    /// x5desk's window): camera writes are refused from then on ([`SHUTTING`]), also those of calls that were waiting
+    /// for their turn (the window's workers outlive an attached host).
+    pub fn ending(&self) -> bool {
+        self.stop.load(Relaxed) || self.ct.is_cancelled() || self.yielding.load(Relaxed)
+    }
+
+    /// What x5desk's window encodes now ([`Attach::encoding`]); none headless.
+    pub fn encoding(&self) -> Option<String> {
+        self.win.as_ref().and_then(|w| (w.encoding)())
+    }
+
+    /// x5desk's window's player ([`Attach::player`]), its calls under way counted; none headless.
+    pub(crate) fn player(&self) -> Option<crate::server::player::Seat> {
+        self.win.as_ref().and_then(|w| w.player.clone())
+    }
+
+    /// What every call gets once the host yields ([`Shared::yielding`]): headless, it moves into the window; attached,
+    /// the window closes.
+    pub fn gone(&self) -> &'static str {
+        match self.kind {
+            Kind::Headless => YIELDING,
+            Kind::Window => CLOSING,
+        }
+    }
+
+    /// x5desk's window's wait, while it lasts ([`Lease`]).
+    pub fn leased(&self) -> Option<Lease> {
+        let l = self.lease.lock().unwrap();
+        l.clone().filter(|l| l.until > Instant::now())
+    }
+
+    /// The window's wait lapsed (no ask for [`LEASE`]; not while the host yields): ended, and with the camera lent,
+    /// the camera this host's again: connected again (without the clock) when it had a session then.
+    pub(crate) fn lapse(&self) {
+        if self.yielding.load(Relaxed) {
+            return;
+        }
+        let gone = {
+            let mut l = self.lease.lock().unwrap();
+            match &*l {
+                Some(x) if x.until <= Instant::now() => l.take(),
+                _ => None,
+            }
+        };
+        let Some(x) = gone else { return };
+        self.log.line(match x.lent {
+            true => "x5desk's window no longer waits to take over: the camera is this host's again",
+            false => "x5desk's window no longer waits to take over",
+        });
+        if x.lent && x.had && self.st.lock().unwrap().info.conn == Link::Off {
+            self.cmd(Cmd::Connect { clock: false })
+        }
+        self.bump()
+    }
+
     /// Sends the capture worker command `c` as asked by `tool` (`seen`: the camera as it was checked against); its
-    /// number, under which its outcome comes ([`State::outs`]).
-    pub fn ask(&self, tool: &'static str, c: capture::Cmd, seen: Option<capture::Seen>) -> u64 {
-        self.ask_with(tool, c, seen, |_, _| {})
+    /// number, under which its outcome comes ([`State::outs`]). Refused once the host's end began.
+    pub fn ask(
+        &self,
+        tool: &'static str,
+        c: capture::Cmd,
+        seen: Option<capture::Seen>,
+    ) -> Result<u64, String> {
+        self.ask_with(tool, c, seen, |_, _| Ok(()))
     }
 
     /// [`Shared::ask`], with `f` given the state and the number before the command goes (its outcome cannot come
-    /// before what `f` sets).
+    /// before what `f` sets); `f` may refuse it (nothing goes then). The end's check is made under the state's lock, as
+    /// `f`'s are: the end's stop ([`stop_own`]) reads a recording `f` started, or this sees the end begun (and the
+    /// window's Disconnect, which pauses agents before its stop, likewise).
     pub fn ask_with(
         &self,
         tool: &'static str,
         c: capture::Cmd,
         seen: Option<capture::Seen>,
-        f: impl FnOnce(&mut State, u64),
-    ) -> u64 {
-        let n = self.asks.fetch_add(1, Relaxed) + 1;
-        {
+        f: impl FnOnce(&mut State, u64) -> Result<(), String>,
+    ) -> Result<u64, String> {
+        let n = {
             let mut s = self.st.lock().unwrap();
+            if self.ending() {
+                return Err(SHUTTING.into());
+            }
+            let n = ASKS.fetch_add(1, Relaxed) + 1;
+            f(&mut s, n)?;
             s.asked = (n, tool);
-            f(&mut s, n)
-        }
+            n
+        };
         let c = capture::Cmd::Ask {
             n,
             c: Box::new(c),
             seen,
         };
         let _ = self.ctx.lock().unwrap().send(c);
-        n
+        Ok(n)
     }
 
     /// The Wi-Fi client id (a secret from then on).
@@ -433,11 +814,45 @@ impl Shared {
         id.clone()
     }
 
-    /// Marks a tool call running until the guard drops.
+    /// Marks a tool call running until the guard drops, App Nap off meanwhile (a hidden window's host too).
     pub fn call(&self) -> Call<'_> {
         self.calls.fetch_add(1, Relaxed);
         *self.last.lock().unwrap() = Instant::now();
-        Call(self)
+        Call {
+            sh: self,
+            _nap: cam::awake::hold(),
+        }
+    }
+
+    /// Sends the camera worker command `c` (a delete or favourite flags) as asked: its number, under which its
+    /// outcome comes ([`State::acted`]; the pump notes and logs it in the worker's words, [`said`]); `f` sets the
+    /// state first. Refused once the host's end began.
+    pub fn ask_cam(&self, c: Cmd, f: impl FnOnce(&mut State, u64)) -> Result<u64, String> {
+        let a = match &c {
+            Cmd::Delete(u) => Asked::Delete(u.len()),
+            Cmd::Fav(v) => Asked::Fav(v.len()),
+            _ => unreachable!("only deletes and favourite flags are asked"),
+        };
+        let n = {
+            let mut s = self.st.lock().unwrap();
+            if self.ending() {
+                return Err(SHUTTING.into());
+            }
+            let n = ASKS.fetch_add(1, Relaxed) + 1;
+            if s.asking.len() >= ACTED {
+                s.asking.pop_front();
+            }
+            s.asking.push_back((n, a));
+            f(&mut s, n);
+            n
+        };
+        self.cmd(Cmd::Ask { n, c: Box::new(c) });
+        Ok(n)
+    }
+
+    /// Why this host's renders end with it: [`ENDED`], or what its end set ([`CLOSED`] for the window's).
+    pub fn ended(&self) -> &'static str {
+        self.why.get().copied().unwrap_or(ENDED)
     }
 
     /// Writes the queue and the jobs after a change: the queue first, so a kept job has its files in it.
@@ -523,10 +938,23 @@ impl Shared {
         }
     }
 
+    /// Job `j` (its handle as a tool says it) watched at the test period [`QUICK`], or (`on` false) no longer.
+    #[cfg(test)]
+    pub(crate) fn watch_quick(&self, j: &serde_json::Value, on: bool) {
+        let (mut q, h) = (
+            self.quick.lock().unwrap(),
+            j.as_str().expect("a job's handle"),
+        );
+        match on {
+            true => q.insert(h.into()),
+            false => q.remove(h),
+        };
+    }
+
     /// The end's sweep (also [`Host::closing`] at the hosting client's end, before the front's drain): no render job
     /// is reserved any more (`closing`, set under `jobs`, which every reservation checks under it, `runs` filled under
-    /// it too), every unfinished one of this host cancelled: a parked one settled at once, a run told to stop (no lock
-    /// held), a GPU start under way halted. Never waits; a second sweep finds nothing more to do.
+    /// it too), every unfinished one of this host cancelled: a parked or waiting one settled at once, a run told to
+    /// stop (no lock held), a GPU start under way halted. Never waits; a second sweep finds nothing more to do.
     pub(crate) fn sweep(&self) {
         let v: Vec<Arc<dyn Run>> = {
             let mut jobs = self.jobs.lock().unwrap();
@@ -534,7 +962,7 @@ impl Shared {
             let _ = self.ending.set(Instant::now());
             let mut runs = self.runs.lock().unwrap();
             let parked: Vec<String> = (runs.iter())
-                .filter(|(_, l)| matches!(l.st, LiveSt::Parked(_)))
+                .filter(|(_, l)| matches!(l.st, LiveSt::Parked(_) | LiveSt::Waiting(_)))
                 .map(|(h, _)| h.clone())
                 .collect();
             let v = (runs.values_mut())
@@ -551,7 +979,7 @@ impl Shared {
                 .collect();
             drop(runs);
             for (h, l) in parked {
-                self.settle_render(&mut jobs, &h, l, End::cancelled(ENDED))
+                self.settle_render(&mut jobs, &h, l, End::cancelled(self.ended()))
             }
             v
         };
@@ -608,7 +1036,7 @@ impl Shared {
                     RunSt::Failed(e) => {
                         // a device loss says so: the probe tells a lost GPU from a failed job
                         k.probe |= e.to_ascii_lowercase().contains("lost");
-                        let e = match r.kind == Kind::Export && e.contains(CONCEALED) {
+                        let e = match r.kind == RKind::Export && e.contains(CONCEALED) {
                             true => format!("{e}{FROZEN}"),
                             false => e.clone(),
                         };
@@ -616,7 +1044,7 @@ impl Shared {
                     }
                     RunSt::Cancelled => Some(match (&l.stuck, r.cancelled) {
                         (Some(x), false) => End::failed(&x.why),
-                        (None, false) if closing => End::cancelled(ENDED),
+                        (None, false) if closing => End::cancelled(self.ended()),
                         _ => End::cancelled(""),
                     }),
                     _ => None,
@@ -629,9 +1057,10 @@ impl Shared {
                         ..e
                     },
                 });
-                // the faststart rewrite makes no frames, and reads its stop per chunk
+                // the faststart rewrite makes no frames, and reads its stop per chunk; a held-back export never ran
                 let quiet = match &s.st {
                     RunSt::Running { phase, .. } => match phase {
+                        Phase::Waiting => None,
                         // a searched frame counts as a move (`Snap::after`); the first loads the detectors
                         Phase::Detecting => Some(("detecting", QUIET[1])),
                         Phase::Frames => Some(("frames", QUIET[0])),
@@ -641,9 +1070,14 @@ impl Shared {
                     },
                     _ => None,
                 };
+                #[cfg(test)]
+                let quiet = quiet.map(|(p, q)| match self.quick.lock().unwrap().contains(&h) {
+                    true => (p, QUICK),
+                    false => (p, q),
+                });
                 match (end, &l.stuck) {
                     (Some(end), _) => {
-                        let still = r.kind == Kind::Still && end.state == "done";
+                        let still = r.kind == RKind::Still && end.state == "done";
                         k.ended.push(Ended {
                             h: h.clone(),
                             end,
@@ -680,27 +1114,57 @@ impl Shared {
         k
     }
 
-    /// The GPU device was lost (`why`): every run of this host cancelled, each settled failed once it ends, or
-    /// [`GRACE`] after.
-    fn lost(&self, why: &str) {
-        self.log.line(&format!(
-            "the GPU device was lost ({why}): this host's renders stop"
-        ));
+    /// GPU device `dev` ([`Render::epoch`]) was lost (`why`): every run of this host on it ([`Run::epoch`]: the
+    /// in-process engine's one device, all of them) cancelled, each settled failed once it ends, or [`GRACE`] after;
+    /// headless, one being submitted is marked too (its submit cancels the run it gets back, settled likewise). A run
+    /// on another device goes on (the window's render worker: a retired one finishing its renders beside its stuck
+    /// lane). A parked or waiting job never touched it: it is submitted once the GPU reads up again (the window's
+    /// render worker: a new one's device), else refused then. On a host of x5desk's window a submit under way is left
+    /// too: its render worker, retired, fails what it takes itself, else the submit goes to the next worker.
+    pub(crate) fn lost(&self, why: &str, dev: u64) {
+        let win = self.win.is_some();
+        self.log.line(&match win {
+            false => format!("the GPU device was lost ({why}): this host's renders stop"),
+            true => format!(
+                "the GPU device was lost ({why}): the renders of x5desk's GPU worker for agents that had it stop"
+            ),
+        });
         let now = Instant::now();
-        let v: Vec<Arc<dyn Run>> = (self.runs.lock().unwrap().values_mut())
-            .filter_map(|l| {
-                l.stuck.get_or_insert_with(|| Stuck {
-                    at: now,
-                    why: format!("the GPU device was lost ({why})"),
-                    lane: false,
-                });
-                match &l.st {
-                    LiveSt::Run(r) => Some(r.clone()),
+        let mark = |l: &mut Live| {
+            l.stuck.get_or_insert_with(|| Stuck {
+                at: now,
+                why: format!("the GPU device was lost ({why})"),
+                lane: false,
+            });
+        };
+        let runs: Vec<(String, Arc<dyn Run>)> = {
+            let mut live = self.runs.lock().unwrap();
+            if !win {
+                (live.values_mut())
+                    .filter(|l| matches!(l.st, LiveSt::Submitting))
+                    .for_each(mark)
+            }
+            (live.iter())
+                .filter_map(|(h, l)| match &l.st {
+                    LiveSt::Run(r) => Some((h.clone(), r.clone())),
                     _ => None,
-                }
-            })
+                })
+                .collect()
+        };
+        // each run's device asked with no lock held
+        let v: Vec<(String, Arc<dyn Run>)> = (runs.into_iter())
+            .filter(|(_, r)| caught(|| r.epoch()).unwrap_or(dev) == dev)
             .collect();
-        for r in v {
+        {
+            // one that ended meanwhile is gone; a run stays the job's until it ends
+            let mut live = self.runs.lock().unwrap();
+            for (h, _) in &v {
+                if let Some(l) = live.get_mut(h) {
+                    mark(l)
+                }
+            }
+        }
+        for (_, r) in v {
             let _ = caught(|| r.cancel());
         }
     }
@@ -754,7 +1218,6 @@ impl Shared {
 
     fn apply(&self, u: Up) {
         if let Up::Done(p) = &u {
-            self.log.line(&format!("downloaded {}", p.display()));
             return self.fetched(p);
         }
         // the camera worker's session, which it moves on before reporting a connection gone (the tap is never locked
@@ -772,6 +1235,19 @@ impl Shared {
                 {
                     s.rec = None
                 }
+                // the card this host's card_open showed: until the album shows another source (the window's pick, its
+                // card_close, the card gone)
+                let gone = match &mut s.opened {
+                    Some((c, seen)) if i.src.as_ref() == Some(c) => {
+                        *seen = true;
+                        false
+                    }
+                    Some((_, seen)) => *seen,
+                    None => false,
+                };
+                if gone {
+                    s.opened = None
+                }
                 // a new source, or the camera's session come or gone: the album is listed again
                 if i.src != s.info.src || (i.src.is_none() && i.conn != s.info.conn) {
                     s.album = None;
@@ -785,11 +1261,22 @@ impl Shared {
                         s.tsid = s.tsid.max(n)
                     }
                 }
+                // an agent's session reconnected (the same camera after a lost link) goes on as that one; another
+                // camera's is not
+                if let (Link::On, Some(id)) = (i.conn, &i.id) {
+                    let sid = s.tsid;
+                    match &mut s.agent {
+                        Some(l) if l.serial == id.serial => l.sid = sid,
+                        Some(_) => s.agent = None,
+                        None => {}
+                    }
+                }
                 s.info = i
             }
             Up::Album(v, t) => {
                 (s.album_seq, s.album_cam) = (s.seq, s.info.src.is_none());
-                (s.album, s.album_at) = (Some(v), Some(t))
+                (s.album, s.album_at) = (Some(v), Some(t));
+                s.albums += 1
             }
             Up::Thumb(k, t) => {
                 s.thumbs.retain(|x| x.0 != k);
@@ -799,37 +1286,81 @@ impl Shared {
                 s.thumbs.push_back((k, t))
             }
             Up::Note(n, e) => {
-                self.log.line(&format!("camera: {n}"));
-                // a delete's note: it ran (the worker took no other command meanwhile)
-                if s.deleting.is_some()
-                    && (n.starts_with("deleted ")
-                        || n.starts_with("delete:")
-                        || n == "not connected")
+                // the window's notes are its own (its deletes, favourites, format, time sync): an attached host's
+                // tools log the outcomes of agents' commands themselves
+                if self.kind == Kind::Headless {
+                    self.log.line(&format!("camera: {n}"))
+                }
+                // a session closed on purpose, or the camera gone: an agent's session ends with it (a lost link's
+                // reconnect goes on as it)
+                if [
+                    "disconnected",
+                    "connection canceled",
+                    "the camera shut down",
+                ]
+                .contains(&n.as_str())
                 {
-                    s.deleting = None
+                    s.agent = None
+                }
+                // x5desk's window's own connect sets the camera's clock (an agent's and its reconnects never do): the
+                // session is the window's from then on
+                if n.starts_with("connected") && n.contains("camera clock set to") {
+                    s.agent = None
+                }
+                // a camera that shut down records nothing: a recording this host started ended with it
+                if n == "the camera shut down"
+                    && let Some(r) = s.rec.take()
+                    && s.ended.as_ref().is_none_or(|e| e.0 != r.n)
+                {
+                    s.ended = Some((r.n, Err(n.clone())))
                 }
                 s.note(n, e)
+            }
+            Up::Acted(n, r) => {
+                // only this host's (an earlier host's on the window's worker comes through the copy too)
+                let Some(i) = s.asking.iter().position(|x| x.0 == n) else {
+                    return;
+                };
+                let a = s.asking.remove(i).unwrap().1;
+                // a delete of this host's ended (this host sends no other camera write while `deleting` is set:
+                // `free`, `act`)
+                if s.deleting == Some(n) {
+                    s.deleting = None
+                }
+                // noted and logged in the words of the worker's note for it unasked, also when no call waits for it
+                let (t, e) = said(a, &r);
+                self.log.line(&format!("camera: {t}"));
+                s.note(t, e);
+                if s.acted.len() >= ACTED {
+                    s.acted.pop_front();
+                }
+                let k = s.albums;
+                s.acted.push_back((n, r, k))
             }
             Up::Done(_) => {}
             Up::Stats(_) => {}
         }
     }
 
-    fn bump(&self) {
+    pub(crate) fn bump(&self) {
         self.ver.send_modify(|v| *v += 1)
     }
 
-    /// A download into `p` finished: the bytes the camera sent kept with the jobs' files (what `camera_delete` checks
-    /// a local copy against, in later hosts too).
+    /// A download into `p` finished: logged, and the bytes the camera sent kept with the jobs' files (what
+    /// `camera_delete` checks a local copy against, in later hosts too). Not one of this host's queue: the window's
+    /// own (an attached host gets those reports too), left alone.
     fn fetched(&self, p: &Path) {
         let (mut jobs, mut q) = (self.jobs.lock().unwrap(), self.q.lock().unwrap());
         let Some((u, n)) = (q.v.iter())
             .find(|d| d.dst == p && d.st == dl::St::Done)
             .map(|d| (d.uri.clone(), d.prog.total.load(Relaxed)))
-            .filter(|x| x.1 > 0)
         else {
             return;
         };
+        self.log.line(&format!("downloaded {}", p.display()));
+        if n == 0 {
+            return;
+        }
         let mut hit = false;
         for f in jobs.v.iter_mut().flat_map(|j| j.files.iter_mut()) {
             if f.dst == p && f.uri == u {
@@ -848,9 +1379,14 @@ impl Shared {
     /// from its start. A report without a camera (the link gone) says nothing of it.
     fn apply_cap(&self, sid: u32, st: capture::St) {
         let mut s = self.st.lock().unwrap();
+        // an outcome of this host's (the window's worker keeps an earlier host's: its number is below this one's): the
+        // note beside it is its command's
+        let mut ours = false;
         if let Some((k, o)) = st.out.clone()
+            && k > self.base
             && !s.outs.iter().any(|x| x.0 == k)
         {
+            ours = true;
             if let Some(r) = s.rec.clone() {
                 if r.n == k {
                     match &o {
@@ -879,7 +1415,9 @@ impl Shared {
                         {
                             let r = s.rec.as_mut().unwrap();
                             (r.stop, r.due) = (None, true);
-                            r.until = r.until.map(|u| u.min(Instant::now()))
+                            // a timed one's stop due now, begun or not
+                            let now = Instant::now();
+                            r.until = r.secs.map(|_| r.until.map_or(now, |u| u.min(now)))
                         }
                         Out::No(t) if t.contains("nothing to stop") => {
                             s.ended = Some((r.n, Err("it had ended".into())));
@@ -903,7 +1441,10 @@ impl Shared {
         if let Some((t, e)) = &st.note
             && (sid != s.csid || s.cap.note != st.note)
         {
-            self.log.line(&format!("capture: {t}"));
+            // the window's own capture notes stay out of the log
+            if self.kind == Kind::Headless || ours {
+                self.log.line(&format!("capture: {t}"))
+            }
             s.note(format!("capture: {t}"), *e);
         }
         let run = capture::running(st.cap);
@@ -931,7 +1472,17 @@ impl Shared {
             });
         if let Some(r) = s.rec.as_mut().filter(|_| st.on && st.mode.is_some()) {
             if run {
-                r.seen = true
+                r.seen = true;
+                // a timed one's `seconds` of the camera's capture, from its start as the camera's capture state first
+                // shows it (when the report came less the camera's capture time), never from before the camera
+                // answered the start (one not answered yet: asked)
+                if let (None, Some(x)) = (r.until, r.secs) {
+                    let t0 = st
+                        .since
+                        .unwrap_or_else(Instant::now)
+                        .max(r.sent_at.unwrap_or(r.at));
+                    r.until = Some(t0 + Duration::from_secs_f64(x))
+                }
             }
             // a stop of this host's on its way: its outcome says how it ended
             let late = r.sent_at.is_some_and(|t| t.elapsed() > LATE);
@@ -967,11 +1518,13 @@ impl Shared {
     }
 
     /// Releases the camera after [`Shared::idle`] without a call, unless a call runs, a download runs or can start
-    /// ([`busy`]), or the camera captures (or this host started a recording).
+    /// ([`busy`]), a delete runs (a Disconnect would stop it), or the camera captures (or this host started a
+    /// recording).
     fn idle_check(&self) {
         let on = {
             let s = self.st.lock().unwrap();
-            s.info.conn == Link::On && !s.released && !capturing(&s) && s.rec.is_none()
+            let free = s.deleting.is_none() && !capturing(&s) && s.rec.is_none();
+            s.info.conn == Link::On && !s.released && free
         };
         if !on
             || self.calls.load(Relaxed) > 0
@@ -1007,10 +1560,21 @@ pub fn capturing(s: &State) -> bool {
     s.info.busy || (s.csid == s.tsid && s.cap.on && capture::running(s.cap.cap))
 }
 
+/// Where a host's capture reports come from: its own capture worker, or a copy of the window's ([`Host::attach`]).
+enum CapFeed {
+    Own(capture::Worker),
+    Tee(Receiver<(u32, capture::St)>),
+}
+
 /// The capture thread: the capture worker kept on the camera worker's session (a new one sent as it comes, `None`
-/// when it ends), its reports into the state, until the host stops; then the worker dropped (its pending calls fail
-/// once the session closed).
-fn cap_pump(sh: Arc<Shared>, w: capture::Worker) {
+/// when it ends; the window's worker only follows it, never reloading the session it has), its reports into the
+/// state, until the host stops; then its own worker dropped (its pending calls fail once the session closed) and the
+/// camera's notes no longer passed on to it, or the copy of the window's let go of (the window's notes go on).
+fn cap_pump(sh: Arc<Shared>, w: CapFeed) {
+    let rx = match &w {
+        CapFeed::Own(w) => &w.rx,
+        CapFeed::Tee(r) => r,
+    };
     let mut sid = None;
     while !sh.cstop.load(Relaxed) {
         let (n, c) = {
@@ -1019,14 +1583,26 @@ fn cap_pump(sh: Arc<Shared>, w: capture::Worker) {
         };
         if sid != Some(n) {
             sid = Some(n);
-            sh.st.lock().unwrap().tsid = n;
-            let _ = w.tx.send(capture::Cmd::Cam(n, c));
+            {
+                let mut s = sh.st.lock().unwrap();
+                s.tsid = n;
+                // an agent's session goes on in a reconnect: the newest session of its camera
+                if c.is_some()
+                    && let Some(l) = &mut s.agent
+                {
+                    l.sid = n
+                }
+            }
+            let _ = match &w {
+                CapFeed::Own(w) => w.tx.send(capture::Cmd::Cam(n, c)),
+                CapFeed::Tee(_) => sh.ctx.lock().unwrap().send(capture::Cmd::Follow(n, c)),
+            };
             sh.bump()
         }
-        match w.rx.recv_timeout(Duration::from_millis(100)) {
+        match rx.recv_timeout(Duration::from_millis(100)) {
             Ok((n, st)) => {
                 sh.apply_cap(n, st);
-                while let Ok((n, st)) = w.rx.try_recv() {
+                while let Ok((n, st)) = rx.try_recv() {
                     sh.apply_cap(n, st)
                 }
                 sh.bump()
@@ -1035,12 +1611,15 @@ fn cap_pump(sh: Arc<Shared>, w: capture::Worker) {
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    sh.tap.lock().unwrap().notes = None;
+    if let CapFeed::Own(_) = w {
+        sh.tap.lock().unwrap().notes = None
+    }
 }
 
-/// The stops of recordings this host started with `seconds` (`capture_record`), or stopped before they began
-/// ([`Rec::due`]): once one is due and its start went out, its stop, again every 5 s while it fails (the link lost
-/// meanwhile, or the camera not capturing yet: once it is), until the host ends.
+/// The stops of recordings this host started with `seconds` (`capture_record`; due `seconds` after the camera began
+/// capturing, [`Rec::until`]), or stopped before they began ([`Rec::due`]): once one is due and its start went out, its
+/// stop, again every 5 s while it fails (the link lost meanwhile, or the camera not capturing yet: once it is), until
+/// the host ends. x5desk's window's wait lapsing too ([`Shared::lapse`]).
 async fn timer(h: std::sync::Weak<Host>) {
     let mut t = tokio::time::interval(Duration::from_millis(250));
     let mut next = None;
@@ -1050,6 +1629,7 @@ async fn timer(h: std::sync::Weak<Host>) {
         if h.sh.ct.is_cancelled() {
             break;
         }
+        h.sh.lapse();
         let due = {
             let s = h.sh.st.lock().unwrap();
             (s.rec.as_ref())
@@ -1080,28 +1660,52 @@ async fn timer(h: std::sync::Weak<Host>) {
 
 /// What the end's stop came to.
 enum Stopped {
-    /// it stopped the camera's capture: the clip
-    Clip(String),
-    /// the recording had ended, or its start was refused
-    Ended,
+    /// it stopped the camera's capture of recording `n` (its start's number): the clip
+    Clip(u64, String),
+    /// the recording had ended (`n`: the camera showed it capturing, now no more), or its start was refused
+    Ended(Option<u64>),
     /// the camera did not capture until the end: its start went out (it may begin yet), or was not answered
     Never(bool),
 }
 
-/// At the host's end: a recording this host started stopped on the camera's session directly (a stop behind the
-/// capture worker's queue could come after the session closed). The camera's capture state is read until it shows the
-/// capture (then stopped), or the recording is known to have ended or been refused, or [`STOPPING`] passed (a start
-/// still on its way, or the camera slow to begin). What came of it goes to the log: a recording that may still run is
-/// said so.
-fn stop_own(sh: &Arc<Shared>) {
-    let end = Instant::now() + STOPPING;
-    if sh.st.lock().unwrap().rec.is_none() {
-        return;
-    }
+/// At the host's end (and the window's Disconnect, [`Host::stop_own`]): a recording this host started stopped on the
+/// camera's session directly (a stop behind the capture worker's queue could come after the session closed). The
+/// camera's capture state is read until it shows the capture (then stopped), or the recording is known to have ended
+/// or been refused, or `bound` passed (a start still on its way, or the camera slow to begin), the stop's answer
+/// waited for [`STOP_ANSWER`] more. What came of it goes to the log, and is returned: a recording that may still run
+/// is said so. One it stopped or saw end is this host's no more ([`State::rec`]: the session may close before the
+/// camera's capture report comes). None: this host started none. One at a time ([`Shared::stopping`]): a stop under
+/// way is waited for within `bound` (then nothing left to stop unless it failed; still under way then, this one gives
+/// up and sends none), and this one tries only for what is left of `bound`, so every call returns within `bound` and
+/// [`STOP_ANSWER`].
+fn stop_own(sh: &Arc<Shared>, bound: Duration) -> Option<String> {
+    let end = Instant::now() + bound;
+    let may = "the recording this host started may still run";
+    sh.st.lock().unwrap().rec.as_ref()?;
+    // a stop under way (the window's Stop agents' jobs, its Disconnect question, the end): its outcome waited for
+    let _one = loop {
+        match sh.stopping.try_lock() {
+            Ok(g) => break g,
+            Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(TryLockError::WouldBlock) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Err(TryLockError::WouldBlock) => {
+                sh.st.lock().unwrap().rec.as_ref()?;
+                let l = format!(
+                    "{may}: an earlier stop of it had no outcome within {} s",
+                    secs(bound)
+                );
+                sh.log.line(&l);
+                return Some(l);
+            }
+        }
+    };
+    sh.st.lock().unwrap().rec.as_ref()?;
     let Some(cam) = sh.tap.lock().unwrap().cam.clone() else {
-        sh.log
-            .line("the camera's session is gone: the recording this host started may still run");
-        return;
+        let l = "the camera's session is gone: the recording this host started may still run";
+        sh.log.line(l);
+        return Some(l.into());
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let s2 = sh.clone();
@@ -1112,7 +1716,7 @@ fn stop_own(sh: &Arc<Shared>) {
                 loop {
                     let x = cam.capture_status().wait()?;
                     let Some(rec) = s2.st.lock().unwrap().rec.clone() else {
-                        return Ok(Stopped::Ended);
+                        return Ok(Stopped::Ended(None));
                     };
                     if capture::running(x.state) {
                         let v = match conf::shot(&rec.mode) {
@@ -1120,10 +1724,10 @@ fn stop_own(sh: &Arc<Shared>) {
                             Shot::Rec(x) => cam.stop_capture(x).wait()?,
                             _ => cam.stop_capture(pb::RecordMode::Normal).wait()?,
                         };
-                        return Ok(Stopped::Clip(v.uri));
+                        return Ok(Stopped::Clip(rec.n, v.uri));
                     }
                     if rec.seen {
-                        return Ok(Stopped::Ended);
+                        return Ok(Stopped::Ended(Some(rec.n)));
                     }
                     if Instant::now() + Duration::from_millis(300) >= end {
                         return Ok(Stopped::Never(rec.sent));
@@ -1133,24 +1737,50 @@ fn stop_own(sh: &Arc<Shared>) {
             })();
             let _ = tx.send(r);
         });
-    let w = end.saturating_duration_since(Instant::now()) + Duration::from_millis(500);
-    let may = "the recording this host started may still run";
-    let l = match r.map(|_| rx.recv_timeout(w)) {
-        Ok(Ok(Ok(Stopped::Clip(u)))) => format!("stopped the recording this host started: {u}"),
-        Ok(Ok(Ok(Stopped::Ended))) => "the recording this host started had ended".into(),
+    let w = end.saturating_duration_since(Instant::now()) + STOP_ANSWER;
+    let r = r.map(|_| rx.recv_timeout(w));
+    // the recording it stopped, or saw end, ended (unless a stop of a tool's or the camera's report took it first)
+    let gone = match &r {
+        Ok(Ok(Ok(Stopped::Clip(n, u)))) => Some((*n, Ok(Some(u.clone())))),
+        Ok(Ok(Ok(Stopped::Ended(Some(n))))) => {
+            Some((*n, Err("the camera stopped capturing".to_string())))
+        }
+        _ => None,
+    };
+    if let Some((n, e)) = gone {
+        let mut s = sh.st.lock().unwrap();
+        if s.rec.as_ref().is_some_and(|r| r.n == n) {
+            s.rec = None;
+            if s.ended.as_ref().is_none_or(|e| e.0 != n) {
+                s.ended = Some((n, e))
+            }
+        }
+        drop(s);
+        sh.bump()
+    }
+    let l = match r {
+        Ok(Ok(Ok(Stopped::Clip(_, u)))) => format!("stopped the recording this host started: {u}"),
+        Ok(Ok(Ok(Stopped::Ended(_)))) => "the recording this host started had ended".into(),
         Ok(Ok(Ok(Stopped::Never(true)))) => format!(
             "{may}: its start went out, but the camera did not capture within {} s",
-            STOPPING.as_secs()
+            secs(bound)
         ),
         Ok(Ok(Ok(Stopped::Never(false)))) => format!("{may}: its start was not answered"),
         Ok(Ok(Err(e))) => format!("{may}: its stop failed: {e}"),
-        Ok(Err(_)) => format!(
-            "{may}: no answer to its stop within {} s",
-            STOPPING.as_secs()
-        ),
+        Ok(Err(_)) => format!("{may}: no answer to its stop within {} s", secs(bound)),
         Err(e) => format!("{may}: {e}"),
     };
-    sh.log.line(&l)
+    sh.log.line(&l);
+    Some(l)
+}
+
+/// `d` in seconds as the log says it: whole ones bare (5), else to a tenth (2.5).
+fn secs(d: Duration) -> String {
+    let x = d.as_secs_f64();
+    match x.fract() == 0.0 {
+        true => format!("{x:.0}"),
+        false => format!("{x:.1}"),
+    }
 }
 
 /// Whether a download of `q` runs or can start: a queued card import whose file is there, any queued camera
@@ -1188,11 +1818,11 @@ struct Poller {
     /// since when no render job of this host is unfinished, and whether the GPU was trimmed since
     idle: Option<Instant>,
     trimmed: bool,
-    /// a probe under way, and when the last one began
-    probe: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    /// a probe under way (of device [`Render::epoch`] then), and when the last one began
+    probe: Option<(tokio::task::JoinHandle<Result<(), String>>, u64)>,
     probed: Option<Instant>,
-    /// the device's loss was handled
-    lost: bool,
+    /// the device whose loss was handled (the window's render worker: a new one's device is another)
+    lost: Option<u64>,
 }
 
 /// Starts this host's poller unless it runs (with the host's first render job; it runs until the host ends).
@@ -1223,6 +1853,7 @@ async fn poller(sh: Arc<Shared>) {
 
 /// One round of the poller.
 async fn tick(sh: &Arc<Shared>, r: &Arc<dyn Render>, p: &mut Poller) {
+    crate::server::render::release(sh, r);
     let k = sh.look(true);
     for e in k.ended {
         if let Some((dst, id)) = e.preview {
@@ -1233,58 +1864,79 @@ async fn tick(sh: &Arc<Shared>, r: &Arc<dyn Render>, p: &mut Poller) {
         }
         sh.end_render(&e.h, e.end);
     }
+    // the window's renders run in its render worker, which a stuck lane retires (the next GPU call starts another)
+    let win = sh.win.is_some();
     for (h, lane, x) in k.stuck {
         let n = lane.name();
-        let why = match x.lane {
-            true => format!(
+        let why = match (x.lane, win) {
+            (true, false) => format!(
                 "{}; the GPU's {n} lane is off until this MCP server restarts",
                 x.why
             ),
-            false => x.why.clone(),
+            (true, true) => format!(
+                "{}; x5desk's GPU worker for agents that ran it ends, the next GPU call starts another",
+                x.why
+            ),
+            (false, _) => x.why.clone(),
         };
-        // its thread may be in a driver call still: no timed recording relies on this host's timer from now on (D23)
-        {
+        // its thread may be in a driver call still: no timed recording relies on this host's timer from now on (D23);
+        // not when it is in a process of the backend's own (the window's render worker), whose crash spares this host
+        if !caught(|| r.isolated()).unwrap_or(false) {
             let _s = sh.st.lock().unwrap();
             sh.wedged.store(true, Relaxed)
         }
         // a decode stuck in a driver call keeps its lane's thread: its queued jobs fail, new ones are refused
         if sh.end_render(&h, End::failed(&why)) && x.lane {
-            let w = format!(
-                "the GPU's {n} lane is stuck ({}): this MCP server must restart to use it",
-                x.why
-            );
+            let w = match win {
+                false => format!(
+                    "the GPU's {n} lane is stuck ({}): this MCP server must restart to use it",
+                    x.why
+                ),
+                true => format!(
+                    "the GPU's {n} lane is stuck ({}) in x5desk's GPU worker for agents, which ends: the next GPU \
+                     call starts another",
+                    x.why
+                ),
+            };
             sh.log.line(&w);
             let r = r.clone();
             tokio::spawn(blocking(move || r.wedge(lane, &w)));
         }
     }
     let st = gpu_st(&**r);
+    // a backend that started another device since (the window's render worker): that one's loss is handled too
+    let dev = caught(|| r.epoch()).unwrap_or(0);
+    if p.lost.is_some_and(|d| d != dev) {
+        (p.lost, p.probed) = (None, None)
+    }
     let suspect = matches!(&st, GpuSt::Ready(i) if i.suspect);
     if (k.probe || suspect && p.probed.is_none_or(|t| t.elapsed() >= PROBE))
         && p.probe.is_none()
-        && !p.lost
+        && p.lost.is_none()
     {
         let r = r.clone();
-        p.probe = Some(tokio::spawn(async move {
-            blocking(move || r.probe()).await.and_then(|x| x)
-        }));
+        let t = tokio::spawn(async move { blocking(move || r.probe()).await.and_then(|x| x) });
+        p.probe = Some((t, dev));
         p.probed = Some(Instant::now())
     }
-    if let Some(t) = p.probe.take_if(|t| t.is_finished()) {
+    if let Some((t, d)) = p.probe.take_if(|t| t.0.is_finished()) {
+        // read once it ended: at least the number of the device it reached, which may be newer than `dev` (read before)
+        let now = caught(|| r.epoch()).unwrap_or(0);
         match t.await.map_err(|e| e.to_string()).and_then(|x| x) {
             Ok(()) => sh.log.line("the GPU's probe passed"),
-            Err(w) if !p.lost => {
-                p.lost = true;
-                sh.lost(&w)
+            // of the device it began under, in use still (a newer one's loss is its own: its runs are not this one's)
+            Err(w) if d == now && p.lost.is_none() => {
+                p.lost = Some(d);
+                sh.lost(&w, d)
             }
             Err(_) => {}
         }
     }
     if let GpuSt::Dead(w) = &st
-        && !p.lost
+        && p.lost.is_none()
     {
-        p.lost = true;
-        sh.lost(w)
+        p.lost = Some(dev);
+        sh.lost(w, dev)
     }
     let busy = !sh.runs.lock().unwrap().is_empty();
     {
@@ -1336,54 +1988,202 @@ fn wind(sh: &Shared) {
                 RENDERS.as_secs()
             ))
         }
-        sh.end_render(&h, End::cancelled(ENDED));
+        sh.end_render(&h, End::cancelled(sh.ended()));
     }
 }
 
-/// The pump: the worker's reports into the state until the host stops, then the session closed and the worker gone
-/// (its drop quits it cleanly; a running download keeps its `.part`).
-fn pump(sh: Arc<Shared>, w: Worker) {
-    while !sh.stop.load(Relaxed) {
-        match w.rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(u) => {
-                sh.apply(u);
-                while let Ok(u) = w.rx.try_recv() {
-                    sh.apply(u)
+/// Where a host's camera reports come from: its own camera worker, or a copy of the window's ([`Host::attach`]).
+enum Feed {
+    Own(Worker),
+    Tee(Receiver<Up>),
+}
+
+/// The pump: the worker's reports into the state until the host stops, then the host's end. Its own worker: the
+/// renders swept, a recording it started stopped, the session closed and the worker gone (its drop quits it cleanly;
+/// a running download keeps its `.part`). The window's: the renders swept ([`CLOSED`]), the recording stopped, the
+/// copies of the window's reports let go of and the agents' queue too ([`detach`]); the window's session, workers and
+/// camera notes go on. Then [`finish`].
+fn pump(sh: Arc<Shared>, f: Feed) {
+    {
+        let rx = match &f {
+            Feed::Own(w) => &w.rx,
+            Feed::Tee(r) => r,
+        };
+        while !sh.stop.load(Relaxed) {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(u) => {
+                    sh.apply(u);
+                    while let Ok(u) = rx.try_recv() {
+                        sh.apply(u)
+                    }
+                    sh.bump()
                 }
-                sh.bump()
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    // the window's: this host serves no more (its queue closes, its kept files go to the next host)
+                    if sh.kind == Kind::Window {
+                        sh.log.line("x5desk's window's camera worker ended");
+                        sh.stop.store(true, Relaxed);
+                        sh.ct.cancel()
+                    }
+                    break;
+                }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            sh.idle_check()
         }
-        sh.idle_check()
     }
-    // the renders cancelled first: they wind down while the recording stops and the worker ends
-    sh.sweep();
-    stop_own(&sh);
-    let _ = w.tx.send(Cmd::Disconnect);
-    // the capture worker ends on its own thread: its calls fail once the session closed
-    sh.cstop.store(true, Relaxed);
-    // its end puts the running download back in the queue, stopped, and saves the queue; one held up by a camera call
-    // past ENDING is left to the process's end, and the queue handed on without it
-    let (tx, rx) = std::sync::mpsc::channel();
-    let r = std::thread::Builder::new()
-        .name("x5-mcp-end".into())
+    let (stuck, gone) = match f {
+        Feed::Own(w) => {
+            // the renders cancelled first: they wind down while the recording stops and the worker ends
+            sh.sweep();
+            let gone = end_backend(&sh);
+            stop_own(&sh, STOPPING);
+            let _ = w.tx.send(Cmd::Disconnect);
+            // the capture worker ends on its own thread: its calls fail once the session closed
+            sh.cstop.store(true, Relaxed);
+            // its end puts the running download back in the queue, stopped, and saves the queue; one held up by a
+            // camera call past ENDING is left to the process's end, and the queue handed on without it
+            let (tx, rx) = mpsc::channel();
+            let r = std::thread::Builder::new()
+                .name("x5-mcp-end".into())
+                .spawn(move || {
+                    drop(w);
+                    let _ = tx.send(());
+                });
+            let stuck = r.is_ok() && rx.recv_timeout(ENDING) == Err(RecvTimeoutError::Timeout);
+            let stuck = stuck.then(|| {
+                format!(
+                    "the camera worker did not end within {} s: its queue goes to the next host without it",
+                    ENDING.as_secs()
+                )
+            });
+            (stuck, gone)
+        }
+        Feed::Tee(rx) => {
+            let _ = sh.why.set(CLOSED);
+            sh.sweep();
+            let gone = end_backend(&sh);
+            stop_own(&sh, WINDOW_STOPPING.saturating_sub(STOP_ANSWER));
+            // the copy of the capture worker's reports let go of with the capture thread's end (within 100 ms)
+            sh.cstop.store(true, Relaxed);
+            if let Some(t) = sh.cap.lock().unwrap().take() {
+                let _ = t.join();
+            }
+            (detach(&sh, rx), gone)
+        }
+    };
+    // the backend's process gone (within WORKER, 2 s more when a killed one is not reaped): its runs read ended, and
+    // the renders settle at once
+    if let Some(t) = gone {
+        let _ = t.join();
+    }
+    finish(&sh, stuck)
+}
+
+/// The end of the backend's process of its own, if it has one ([`Render::end`]: the window's render worker), within
+/// [`WORKER`] (2 s more when a killed one is not reaped) on a thread of its own, the renders swept first, then the
+/// backend's hold on this host's log let go of ([`Render::log`]); the thread, for the end to wait for.
+fn end_backend(sh: &Shared) -> Option<JoinHandle<()>> {
+    let r = sh.render.clone()?;
+    std::thread::Builder::new()
+        .name("x5-mcp-backend".into())
         .spawn(move || {
-            drop(w);
-            let _ = tx.send(());
+            let _ = caught(|| r.end(WORKER));
+            let _ = caught(|| r.log(None));
+        })
+        .ok()
+}
+
+/// An attached host's end: the window's camera worker lets go of the agents' queue (`Cmd::Lane(None)`, its running
+/// download stopped back into it, saved; acked within [`LANE`]), the copy of its reports read meanwhile (a file the
+/// detach finished is this host's), then let go of. Not acked in time, or the worker gone (its own end stopped and
+/// saved the queue): what [`finish`] logs, the queue handed on as from a worker that did not end.
+fn detach(sh: &Shared, rx: Receiver<Up>) -> Option<String> {
+    let (tx, ack) = mpsc::channel();
+    sh.cmd(Cmd::Lane(None, tx));
+    let end = Instant::now() + LANE;
+    let r = loop {
+        match ack.recv_timeout(Duration::from_millis(20)) {
+            Ok(()) => break Ok(()),
+            Err(RecvTimeoutError::Timeout) if Instant::now() < end => {}
+            Err(e) => break Err(e),
+        }
+        while let Ok(u) = rx.try_recv() {
+            sh.apply(u)
+        }
+    };
+    while let Ok(u) = rx.try_recv() {
+        sh.apply(u)
+    }
+    drop(rx);
+    sh.bump();
+    match r {
+        Ok(()) => None,
+        Err(RecvTimeoutError::Timeout) => Some(format!(
+            "x5desk's window's camera worker did not let go of the agents' queue within {} s: it goes to the next \
+             host without it",
+            LANE.as_secs()
+        )),
+        Err(RecvTimeoutError::Disconnected) => Some(GONE.into()),
+    }
+}
+
+/// An attached host's start not come to its end ([`Host::attach`]): the window's camera worker took the agents' queue,
+/// whose kept files' lock `held` is; dropped while `on` (the start's future dropped), [`let_go`].
+struct Unlane {
+    cam: Sender<Cmd>,
+    q: dl::Shared,
+    held: Option<File>,
+    on: bool,
+}
+
+impl Drop for Unlane {
+    fn drop(&mut self) {
+        if self.on {
+            let_go(&self.cam, &self.q, self.held.take())
+        }
+    }
+}
+
+/// An attached host that does not run after all lets go of the agents' queue `q` before its kept files' lock `held`:
+/// its running download stopped back into it, saved and closed (the worker's later saves write nothing), nothing
+/// queued started any more, the camera worker told to let go of it; `held` dropped on a thread of its own once the
+/// worker acked that (or is gone), [`LANE`] at most, as an attached host's end does (the caller does not wait).
+fn let_go(cam: &Sender<Cmd>, q: &dl::Shared, held: Option<File>) {
+    {
+        let mut q = q.lock().unwrap();
+        q.quit();
+        q.close();
+        for d in q.v.iter_mut().filter(|d| d.st == dl::St::Queued) {
+            d.st = dl::St::Paused
+        }
+    }
+    let (tx, ack) = mpsc::channel();
+    let _ = cam.send(Cmd::Lane(None, tx));
+    let Some(f) = held else { return };
+    let r = std::thread::Builder::new()
+        .name("x5-mcp-unlane".into())
+        .spawn(move || {
+            let _ = ack.recv_timeout(LANE);
+            drop(f)
         });
-    let stuck = r.is_ok() && rx.recv_timeout(ENDING) == Err(RecvTimeoutError::Timeout);
+    // no thread: dropped with the closure here
+    drop(r)
+}
+
+/// The end both kinds share, once the worker is gone or let go of the agents' queue: every render settled
+/// ([`wind`]), the jobs and the queue saved the last time and closed, their lock let go of last. `stuck`: the worker
+/// did not end (let go) in time, said so: the queue's running downloads stopped here, and nothing queued starts any
+/// more should it come back.
+fn finish(sh: &Shared, stuck: Option<String>) {
     // every render settled before the records are saved the last time
-    wind(&sh);
+    wind(sh);
     drop(sh.keep.lock().unwrap().take());
     {
         let mut j = sh.jobs.lock().unwrap();
         let mut q = sh.q.lock().unwrap();
-        if stuck {
-            sh.log.line(&format!(
-                "the camera worker did not end within {} s: its queue goes to the next host without it",
-                ENDING.as_secs()
-            ));
+        if let Some(w) = &stuck {
+            sh.log.line(w);
             q.quit()
         }
         if let Err(e) = j.close() {
@@ -1391,7 +2191,7 @@ fn pump(sh: Arc<Shared>, w: Worker) {
         }
         q.close();
         // a worker that comes back starts nothing more
-        if stuck {
+        if stuck.is_some() {
             for d in q.v.iter_mut().filter(|d| d.st == dl::St::Queued) {
                 d.st = dl::St::Paused
             }
@@ -1628,6 +2428,116 @@ fn wifi_id() -> String {
     })
 }
 
+/// The `--allow-dir`s, canonical; each must be a directory.
+fn allow_dirs(v: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut allow = vec![];
+    for d in v {
+        let c =
+            std::fs::canonicalize(d).map_err(|e| format!("--allow-dir {}: {e}", d.display()))?;
+        if !c.is_dir() {
+            return Err(format!("--allow-dir {}: not a directory", d.display()));
+        }
+        allow.push(c)
+    }
+    Ok(allow)
+}
+
+/// Where a host's tiers come from: [`Opts::tiers`]; with a simulated camera or `dir` the environment's
+/// (`X5DESK_MCP_TIERS`, else [`Tiers::SIM`]; a real camera's at most [`Tiers::FILES`]); else the user's file.
+fn tiers_src(o: &Opts, sim: bool) -> Result<Source, String> {
+    Ok(match &o.tiers {
+        Some(s) => s.clone(),
+        None if sim || o.dir.is_some() => {
+            let t = match std::env::var("X5DESK_MCP_TIERS") {
+                Ok(v) => Tiers::parse(&v).map_err(|e| format!("X5DESK_MCP_TIERS: {e}"))?,
+                Err(_) => Tiers::SIM,
+            };
+            // `dir` is a real camera: the environment gives it no camera, delete or untested tier
+            Source::Fixed(match sim {
+                true => t,
+                false => t.and(Tiers::FILES),
+            })
+        }
+        None => config::file().map_or(Source::Fixed(Tiers::NONE), Source::File),
+    })
+}
+
+/// What a host has before its workers run: the tiers' watch, the kept queue and jobs with their lock (or why they
+/// stay in memory), its id and its log.
+struct Kept {
+    tw: config::Watch,
+    q: dl::Shared,
+    jobs: Jobs,
+    held: Option<File>,
+    memory: Option<String>,
+    id: String,
+    log: Log,
+}
+
+/// The tiers read, the kept queue and jobs taken ([`kept`]: from `state`, for the agent folder `agent`), an id none
+/// of the kept jobs has, the log at `logp` begun (`what`: how the host runs).
+async fn keep(
+    o: &Opts,
+    src: Source,
+    state: Option<&Path>,
+    agent: &Path,
+    logp: Option<PathBuf>,
+    secrets: &Secrets,
+    what: &str,
+) -> Kept {
+    let mut tw = config::Watch::host(src, o.narrow);
+    let (q, mut jobs, held, said) = kept(state, agent).await;
+    let memory = held.is_none().then(|| {
+        (said.first().cloned())
+            .unwrap_or_else(|| "no config dir: the download queue stays in memory".into())
+    });
+    // a handle names one job: an id none of the kept jobs has, of either kind
+    let mut id = job::host_id();
+    let used = |id: &str| {
+        let of = |h: &String| h.rsplit_once('-').is_some_and(|(h, _)| h == id);
+        jobs.v.iter().any(|j| of(&j.h)) || jobs.r.v.iter().any(|r| of(&r.h))
+    };
+    while used(&id) {
+        id = job::host_id()
+    }
+    jobs.host = id.clone();
+    let log = Log::new(logp, secrets.clone());
+    log.line(&format!("host {id} started{what}, tiers {}", tw.tiers()));
+    if let Some(w) = tw.skipped() {
+        log.line(&w)
+    }
+    for l in said {
+        log.line(&l)
+    }
+    Kept {
+        tw,
+        q: Arc::new(Mutex::new(q)),
+        jobs,
+        held,
+        memory,
+        id,
+        log,
+    }
+}
+
+/// The rest of what a host is made of: its kind, the workers' commands and session, its folders and secrets.
+struct Parts {
+    kind: Kind,
+    win: Option<Win>,
+    tx: Sender<Cmd>,
+    ctx: Sender<capture::Cmd>,
+    tap: Taps,
+    secrets: Secrets,
+    agent: PathBuf,
+    allow: Vec<PathBuf>,
+    downloads: bool,
+    idle: Duration,
+    wifi: OnceLock<String>,
+    sim: bool,
+    render: Option<Arc<dyn Render>>,
+    gpu_child: Option<PathBuf>,
+}
+
 /// A host: the camera worker, the state, the jobs, its connections.
 pub struct Host {
     pub(crate) sh: Arc<Shared>,
@@ -1644,15 +2554,7 @@ impl Host {
         let rt = tokio::runtime::Handle::try_current()
             .map_err(|_| "Host::new needs a tokio runtime".to_string())?;
         let secrets = Secrets::default();
-        let mut allow = vec![];
-        for d in &o.allow {
-            let c = std::fs::canonicalize(d)
-                .map_err(|e| format!("--allow-dir {}: {e}", d.display()))?;
-            if !c.is_dir() {
-                return Err(format!("--allow-dir {}: not a directory", d.display()));
-            }
-            allow.push(c)
-        }
+        let allow = allow_dirs(&o.allow)?;
         let sim = match &o.sim {
             Some(so) => Some(Sim::new(so).map_err(|e| format!("--sim: {e}"))?),
             None => None,
@@ -1702,40 +2604,18 @@ impl Host {
             secrets.add(sim::MARKER);
             secrets.add(sim::ID)
         }
-        let src = match (&o.tiers, &sim) {
-            (Some(s), _) => s.clone(),
-            (None, _) if sim.is_some() || o.dir.is_some() => {
-                let t = match std::env::var("X5DESK_MCP_TIERS") {
-                    Ok(v) => Tiers::parse(&v).map_err(|e| format!("X5DESK_MCP_TIERS: {e}"))?,
-                    Err(_) => Tiers::SIM,
-                };
-                // `dir` is a real camera: the environment gives it no camera, delete or untested tier
-                Source::Fixed(match sim {
-                    Some(_) => t,
-                    None => t.and(Tiers::FILES),
-                })
-            }
-            (None, _) => config::file().map_or(Source::Fixed(Tiers::NONE), Source::File),
-        };
-        let mut tw = config::Watch::new(src, o.narrow);
+        let src = tiers_src(&o, sim.is_some())?;
         // the queue and the jobs are kept in the config dir; under `--sim` and `dir` in theirs
         let state = match (&sim, &o.dir) {
             (Some(s), _) => Some(s.dir.clone()),
             (None, Some(d)) => Some(d.clone()),
             (None, None) => config::file().and_then(|f| f.parent().map(Path::to_path_buf)),
         };
-        let (q, mut jobs, held, said) = kept(state.as_deref(), &agent).await;
-        // a handle names one job: an id none of the kept jobs has, of either kind
-        let mut id = job::host_id();
-        let used = |id: &str| {
-            let of = |h: &String| h.rsplit_once('-').is_some_and(|(h, _)| h == id);
-            jobs.v.iter().any(|j| of(&j.h)) || jobs.r.v.iter().any(|r| of(&r.h))
+        let what = match sim {
+            Some(_) => " (simulated camera)",
+            None => "",
         };
-        while used(&id) {
-            id = job::host_id()
-        }
-        jobs.host = id.clone();
-        let q = Arc::new(Mutex::new(q));
+        let k = keep(&o, src, state.as_deref(), &agent, logp, &secrets, what).await;
         let auto = Arc::new(AtomicBool::new(false));
         // the capture worker on the camera worker's session, the camera's notifications passed on to it (under the
         // tap's lock: a send only)
@@ -1750,7 +2630,7 @@ impl Host {
         // simulated camera is "plugged in" instead
         let w = Worker::spawn(
             connect,
-            q.clone(),
+            k.q.clone(),
             cache,
             auto,
             sim.is_none() && !o.nocam,
@@ -1761,51 +2641,179 @@ impl Host {
         if sim.is_some() {
             let _ = w.tx.send(Cmd::Plug(Plug::App));
         }
-        let log = Log::new(logp, secrets.clone());
-        log.line(&format!(
-            "host {id} started{}, tiers {}",
-            if sim.is_some() {
-                " (simulated camera)"
-            } else {
-                ""
-            },
-            tw.tiers()
-        ));
-        for l in said {
-            log.line(&l)
-        }
-        let sh = Arc::new(Shared {
-            jobs: Mutex::new(jobs),
-            held: Mutex::new(held),
-            id,
-            tx: Mutex::new(w.tx.clone()),
-            st: Mutex::default(),
-            ver: watch::Sender::new(0),
-            q,
+        let p = Parts {
+            kind: Kind::Headless,
+            win: None,
+            tx: w.tx.clone(),
+            ctx,
+            tap,
             secrets,
-            log,
             agent,
             allow,
             downloads,
-            tiers: watch::Sender::new(tw.tiers()),
-            ct: CancellationToken::new(),
-            stop: AtomicBool::new(false),
-            calls: AtomicUsize::new(0),
-            last: Mutex::new(Instant::now()),
             idle: o.idle,
             wifi: match o.dir {
                 Some(_) => OnceLock::from(uuid()),
                 None => OnceLock::new(),
             },
             sim: sim.is_some(),
-            conns: AtomicUsize::new(0),
-            ctx: Mutex::new(ctx),
-            asks: AtomicU64::new(0),
-            act: tokio::sync::Mutex::new(()),
-            tap,
-            cstop: AtomicBool::new(false),
             render: o.backend.render.clone(),
             gpu_child: o.gpu_child.clone(),
+        };
+        Host::launch(&rt, k, p, Feed::Own(w), CapFeed::Own(cw), sim)
+    }
+
+    /// A host of x5desk's window ([`Kind::Window`]) over its workers (`a`), with `o`'s tiers, folders (`dir`: the
+    /// agent folder, log and kept files under it, as for [`Host::new`]; else the user's), allowed dirs and render
+    /// backend. In this order: the kept queue and jobs taken (waiting up to [`HANDOVER`] for a host that ends; still
+    /// another's: in memory, [`Host::memory`]), copies of both workers' reports asked for, the agents' queue handed
+    /// to the camera worker (acked within [`LANE`], else taken once it gets to it); the caller serves after. Given up
+    /// before (this future dropped, a thread not started), the camera worker lets go of the agents' queue, closed
+    /// first, before the kept files go ([`let_go`]). Never connects, follows the bus, watches cards, sets the camera's
+    /// clock or releases the camera when idle; its end leaves the window's session and workers ([`pump`]); the window's
+    /// camera worker ending first ends it too. Fails as [`Host::new`] does, and with `o.sim` (the window has the
+    /// camera).
+    pub async fn attach(o: Opts, a: Attach) -> Result<Arc<Host>, String> {
+        let rt = tokio::runtime::Handle::try_current()
+            .map_err(|_| "Host::attach needs a tokio runtime".to_string())?;
+        if o.sim.is_some() {
+            return Err("Host::attach: the window has the camera, so no --sim".into());
+        }
+        let secrets = Secrets::default();
+        let allow = allow_dirs(&o.allow)?;
+        let (agent, logp, downloads) = match &o.dir {
+            Some(d) => (d.join("agent"), Some(d.join("mcp.log")), false),
+            None => (
+                paths::agent().ok_or("no video folder (HOME not set)")?,
+                crate::log::file(),
+                true,
+            ),
+        };
+        if a.sim {
+            secrets.add(sim::MARKER);
+            secrets.add(sim::ID)
+        }
+        let src = tiers_src(&o, a.sim)?;
+        let state = match &o.dir {
+            Some(d) => Some(d.clone()),
+            None => config::file().and_then(|f| f.parent().map(Path::to_path_buf)),
+        };
+        let what = match a.sim {
+            true => " in x5desk's window (simulated camera)",
+            false => " in x5desk's window",
+        };
+        let mut k = keep(&o, src, state.as_deref(), &agent, logp, &secrets, what).await;
+        // the copies of the window's workers' reports (not before the kept files: they would pile up while a host
+        // that ends lets go of them), then the agents' queue beside the window's
+        let (ut, ur) = mpsc::channel();
+        let _ = a.cam.send(Cmd::Tee(ut));
+        let (ct, cr) = mpsc::channel();
+        let _ = a.cap.send(capture::Cmd::Tee(ct));
+        let (lt, lr) = mpsc::channel();
+        let _ = a.cam.send(Cmd::Lane(Some(k.q.clone()), lt));
+        // until the host runs (this future dropped meanwhile, a thread not started), the lane let go of and the queue
+        // closed before the kept files
+        let mut g = Unlane {
+            cam: a.cam.clone(),
+            q: k.q.clone(),
+            held: k.held.take(),
+            on: true,
+        };
+        let took = tokio::task::spawn_blocking(move || lr.recv_timeout(LANE)).await;
+        match took {
+            Ok(Ok(())) => {}
+            // its commands' channel closed: a host on it would serve nothing (the queue let go of by `g`)
+            Ok(Err(RecvTimeoutError::Disconnected)) => {
+                let e = "x5desk's window's camera worker is gone: no host attached";
+                k.log.line(e);
+                return Err(e.into());
+            }
+            _ => k.log.line(&format!(
+                "x5desk's window's camera worker did not take the agents' queue within {} s: their downloads start \
+                 once it does",
+                LANE.as_secs()
+            )),
+        }
+        let p = Parts {
+            kind: Kind::Window,
+            win: Some(Win {
+                queue: a.queue,
+                auto: a.auto,
+                uses: a.uses,
+                encoding: a.encoding,
+                shown: a.shown,
+                player: a.player.map(crate::server::player::Seat::new),
+            }),
+            tx: a.cam,
+            ctx: a.cap,
+            tap: a.tap,
+            secrets,
+            agent,
+            allow,
+            downloads,
+            idle: Duration::MAX,
+            wifi: match o.dir {
+                Some(_) => OnceLock::from(uuid()),
+                None => OnceLock::new(),
+            },
+            sim: a.sim,
+            render: o.backend.render.clone(),
+            gpu_child: o.gpu_child.clone(),
+        };
+        // from here `launch` lets go of them should it fail
+        g.on = false;
+        k.held = g.held.take();
+        Host::launch(&rt, k, p, Feed::Tee(ur), CapFeed::Tee(cr), None)
+    }
+
+    /// The shared state made of `k` and `p`, the capture thread and the pump started on their feeds, the tiers'
+    /// watch and the timer.
+    fn launch(
+        rt: &tokio::runtime::Handle,
+        k: Kept,
+        p: Parts,
+        feed: Feed,
+        cf: CapFeed,
+        sim: Option<Sim>,
+    ) -> Result<Arc<Host>, String> {
+        let Kept {
+            mut tw,
+            q,
+            jobs,
+            held,
+            memory,
+            id,
+            log,
+        } = k;
+        let sh = Arc::new(Shared {
+            jobs: Mutex::new(jobs),
+            held: Mutex::new(held),
+            id,
+            tx: Mutex::new(p.tx),
+            st: Mutex::default(),
+            ver: watch::Sender::new(0),
+            q,
+            secrets: p.secrets,
+            log,
+            agent: p.agent,
+            allow: p.allow,
+            downloads: p.downloads,
+            tiers: watch::Sender::new(tw.tiers()),
+            ct: CancellationToken::new(),
+            stop: AtomicBool::new(false),
+            calls: AtomicUsize::new(0),
+            last: Mutex::new(Instant::now()),
+            idle: p.idle,
+            wifi: p.wifi,
+            sim: p.sim,
+            conns: AtomicUsize::new(0),
+            ctx: Mutex::new(p.ctx),
+            base: ASKS.load(Relaxed),
+            act: tokio::sync::Mutex::new(()),
+            tap: p.tap,
+            cstop: AtomicBool::new(false),
+            render: p.render,
+            gpu_child: p.gpu_child,
             runs: Mutex::default(),
             starting: AtomicBool::new(false),
             halt: Arc::default(),
@@ -1817,17 +2825,59 @@ impl Host {
             ending: OnceLock::new(),
             keep: Mutex::default(),
             gpu_at: OnceLock::new(),
+            kind: p.kind,
+            win: p.win,
+            paused: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            memory,
+            why: OnceLock::new(),
+            cap: Mutex::default(),
+            yielding: AtomicBool::new(false),
+            lease: Mutex::default(),
+            wins: AtomicUsize::new(0),
+            stopping: Mutex::default(),
+            #[cfg(test)]
+            quick: Mutex::default(),
         });
+        // the backend's own lines (the window's render worker: its start, its end, its stderr) into this host's log,
+        // before the pump that ends it starts
+        if let Some(r) = &sh.render {
+            let _ = caught(|| r.log(Some(sink(&sh))));
+        }
+        // a thread not started: the window's camera worker lets go of the agents' queue before the kept files go
+        let fail = |sh: &Shared, e: String| {
+            sh.cstop.store(true, Relaxed);
+            if let Some(r) = &sh.render {
+                let _ = caught(|| r.log(None));
+            }
+            if sh.kind == Kind::Window {
+                let_go(
+                    &sh.tx.lock().unwrap(),
+                    &sh.q,
+                    sh.held.lock().unwrap().take(),
+                )
+            }
+            e
+        };
         let s4 = sh.clone();
-        std::thread::Builder::new()
+        // what a tee of the window's holds already, before the host serves: the camera worker put its newest report in
+        // when it took the tee, before it acked the lane, so the first call sees the window's camera as it is (not
+        // the default's "not connected" until the pump got to it)
+        if let Feed::Tee(r) = &feed {
+            while let Ok(u) = r.try_recv() {
+                sh.apply(u)
+            }
+        }
+        let ch = std::thread::Builder::new()
             .name("x5-mcp-cap".into())
-            .spawn(move || cap_pump(s4, cw))
-            .map_err(|e| format!("capture thread: {e}"))?;
+            .spawn(move || cap_pump(s4, cf))
+            .map_err(|e| fail(&sh, format!("capture thread: {e}")))?;
+        *sh.cap.lock().unwrap() = Some(ch);
         let s2 = sh.clone();
         let th = std::thread::Builder::new()
             .name("x5-mcp-pump".into())
-            .spawn(move || pump(s2, w))
-            .map_err(|e| format!("pump thread: {e}"))?;
+            .spawn(move || pump(s2, feed))
+            .map_err(|e| fail(&sh, format!("pump thread: {e}")))?;
         let s3 = sh.clone();
         rt.spawn(async move {
             let mut t = tokio::time::interval(RELOAD);
@@ -1836,7 +2886,11 @@ impl Host {
                     _ = t.tick() => {}
                     _ = s3.ct.cancelled() => break,
                 }
-                if let Some(n) = tw.poll() {
+                let n = tw.poll();
+                if let Some(w) = tw.skipped() {
+                    s3.log.line(&w)
+                }
+                if let Some(n) = n {
                     s3.log.line(&format!("tiers now {n}"));
                     s3.tiers.send_replace(n);
                 }
@@ -1896,6 +2950,181 @@ impl Host {
         self.sh.ct.is_cancelled()
     }
 
+    /// Headless, or x5desk's window's.
+    pub fn kind(&self) -> Kind {
+        self.sh.kind
+    }
+
+    /// Whether it yielded to x5desk's window (`x5desk/yield`), or, attached, the window's end began: every call is
+    /// refused, and the end follows.
+    pub fn yielded(&self) -> bool {
+        self.sh.yielding.load(Relaxed)
+    }
+
+    /// Agents' connections now: every one but x5desk's window's own ([`Host::serve_window`]).
+    pub fn clients(&self) -> usize {
+        (self.sh.conns.load(Relaxed)).saturating_sub(self.sh.wins.load(Relaxed))
+    }
+
+    /// Why the kept queue and jobs stay in memory (another host holds their lock, a file is unreadable): what the
+    /// window's Activity says; none while they are kept.
+    pub fn memory(&self) -> Option<&str> {
+        self.sh.memory.as_deref()
+    }
+
+    /// Pauses agents (the window's Pause, while it is open; nothing is written to the config) or lets them on: while
+    /// paused, new tool calls are refused but `status`, `job_list`, `job_status`, `job_wait` and `job_cancel`; what
+    /// runs goes on.
+    pub fn pause(&self, on: bool) {
+        if self.sh.paused.swap(on, Relaxed) != on {
+            self.sh.log.line(match on {
+                true => "x5desk's window paused agents",
+                false => "x5desk's window let agents on again",
+            })
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.sh.paused.load(Relaxed)
+    }
+
+    /// The window quits once its running work ends (its quit question's Quit when done), or stays open after all:
+    /// meanwhile new tool calls are refused as while paused, saying why; nothing is written to the config.
+    pub fn quitting(&self, on: bool) {
+        if self.sh.quitting.swap(on, Relaxed) != on {
+            self.sh.log.line(match on {
+                true => {
+                    "x5desk's window quits once its running work ends: agents' new calls refused"
+                }
+                false => "x5desk's window stays open: agents' calls answered again",
+            })
+        }
+    }
+
+    /// What a quit would end: this host's unfinished renders (and which of them the window's encoder holds back) and
+    /// a recording it started (the quit question); its agents' downloads unfinished, which go on with the next host.
+    pub fn unfinished(&self) -> Unfinished {
+        let (renders, held, downloads) = {
+            let (j, q) = (self.sh.jobs.lock().unwrap(), self.sh.q.lock().unwrap());
+            let renders = (0..j.r.v.len())
+                .map(|i| (i, j.r.prog(i)))
+                .filter(|(_, p)| !p.finished())
+                .map(|(i, p)| {
+                    let x = match p.total {
+                        0 => 0.0,
+                        t => (p.done as f64 / t as f64).min(1.0),
+                    };
+                    let r = &j.r.v[i];
+                    let name =
+                        (r.dst.file_name()).map_or(String::new(), |n| n.to_string_lossy().into());
+                    (r.h.clone(), r.kind.name(), x, name)
+                })
+                .collect::<Vec<_>>();
+            let held = (renders.iter())
+                .filter(|r| j.r.waits.contains_key(&r.0))
+                .map(|r| r.0.clone())
+                .collect();
+            let dls = (j.v.iter())
+                .filter(|d| !d.cancelled && !d.prog(&q).finished())
+                .count();
+            (renders, held, dls)
+        };
+        Unfinished {
+            renders,
+            held,
+            recording: self.recording(),
+            downloads,
+        }
+    }
+
+    /// The recording this host started, if one is on the camera or its start on its way (the window's Disconnect
+    /// asks first).
+    pub fn recording(&self) -> Option<Recording> {
+        let s = self.sh.st.lock().unwrap();
+        s.rec.as_ref().map(|r| Recording {
+            since: r.at.elapsed(),
+            until: r.ends_in(),
+        })
+    }
+
+    /// Whether an agent's photo is being taken: its `capture_photo` past its checks, in its self-timer or waiting for
+    /// its shutter's outcome ([`State::photo`]), or that shutter asked of the capture worker with no outcome yet (the
+    /// window's Capture screen says so; the host's own camera writes wait for that as long, [`State::asked`]).
+    pub fn shooting(&self) -> bool {
+        let s = self.sh.st.lock().unwrap();
+        let (n, tool) = s.asked;
+        s.photo || (n > 0 && tool == "capture_photo" && !s.outs.iter().any(|x| x.0 == n))
+    }
+
+    /// How many files an agent's delete on the camera deletes, while it runs (`album_delete`, until its outcome
+    /// came): x5desk's window's Camera place says so.
+    pub fn deleting(&self) -> Option<usize> {
+        let s = self.sh.st.lock().unwrap();
+        s.deleting.map(|_| s.dels)
+    }
+
+    /// The card an agent's `card_open` showed in the album (asked of the camera worker, or reported shown since): none
+    /// once the album showed another source after it. x5desk's window's Library says so while its album shows it.
+    pub fn opened(&self) -> Option<PathBuf> {
+        self.sh
+            .st
+            .lock()
+            .unwrap()
+            .opened
+            .as_ref()
+            .map(|o| o.0.clone())
+    }
+
+    /// Stops the recording this host started on the camera's session directly, trying up to [`STOPPING`] (blocking:
+    /// the window's Disconnect, before it disconnects; it does not take the camera writes' turn, so an agent may start
+    /// another before the Disconnect: pause agents first). One it stopped, or saw end, is this host's no more at once.
+    /// One at a time: a call while another runs waits for it within its own bound (then none, unless that stop
+    /// failed; one still under way then is said, and this call sends no stop). What came of it, as logged; none: this
+    /// host started none.
+    pub fn stop_own(&self) -> Option<String> {
+        stop_own(&self.sh, STOPPING)
+    }
+
+    /// Cancels every unfinished agents' download and render of this host, as `job_cancel` would one by one (a
+    /// download's partial file kept, a render's removed), without waiting for them to stop: the window's Stop. How
+    /// many jobs it cancelled.
+    pub fn stop_jobs(&self) -> usize {
+        let sh = &self.sh;
+        let (dls, rs) = {
+            let (jobs, q) = (sh.jobs.lock().unwrap(), sh.q.lock().unwrap());
+            let dls: Vec<String> = (jobs.v.iter())
+                .filter(|j| !j.cancelled && !j.prog(&q).finished())
+                .map(|j| j.h.clone())
+                .collect();
+            let rs: Vec<String> = (0..jobs.r.v.len())
+                .filter(|&i| !jobs.r.v[i].cancelled && !jobs.r.prog(i).finished())
+                .map(|i| jobs.r.v[i].h.clone())
+                .collect();
+            (dls, rs)
+        };
+        let n = dls.len() + rs.len();
+        for h in &dls {
+            crate::server::cancel_download(sh, h);
+        }
+        let runs: Vec<Arc<dyn Run>> = (rs.iter())
+            .filter_map(|h| crate::server::render::cancel_render(sh, h).ok().flatten())
+            .collect();
+        for r in runs {
+            let _ = caught(|| r.cancel());
+        }
+        if n > 0 {
+            sh.log
+                .line(&format!("x5desk's window stopped agents' jobs: {n}"))
+        }
+        n
+    }
+
+    /// The newest tool calls (up to [`crate::log::RING`], oldest first) as the log has them, scrubbed: the window's
+    /// recent calls.
+    pub fn calls(&self) -> Vec<(SystemTime, String)> {
+        self.sh.log.calls()
+    }
+
     /// The hosting client went (its stdin's end): this host's renders are cancelled and no new one is taken, before
     /// the front's drain, so a call waiting for a render answers at once ("the host is shutting down"). Everything
     /// else serves on until [`Host::shutdown`], whose end then finds nothing more to cancel.
@@ -1918,11 +3147,36 @@ impl Host {
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
+        self.serve_as(r, w, Conn::new(self.clone(), client, narrow))
+            .await
+    }
+
+    /// Serves x5desk's window's own connection (its Activity pane) as client `window`: as [`Host::serve`], but its
+    /// `job_list` and `job_cancel` work whatever the tiers say (turning the tiers off never takes away its Cancel
+    /// buttons), and its `job_list` calls are not logged one by one. No other connection can claim this, whatever it
+    /// calls itself.
+    pub async fn serve_window<R, W>(self: &Arc<Self>, r: R, w: W) -> Result<(), String>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        self.serve_as(r, w, Conn::window(self.clone())).await
+    }
+
+    async fn serve_as<R, W>(self: &Arc<Self>, r: R, w: W, conn: Conn) -> Result<(), String>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
         if self.sh.ct.is_cancelled() {
             return Err("the host is shutting down".into());
         }
         self.sh.conns.fetch_add(1, Relaxed);
-        let conn = Conn::new(self.clone(), client, narrow);
+        let win = conn.is_window();
+        if win {
+            self.sh.wins.fetch_add(1, Relaxed);
+        }
+        let client = conn.client().to_string();
         let sinks = conn.sinks.clone();
         let w = scrub::Writer::new(w, self.sh.secrets.clone());
         let r = conn.serve_with_ct((r, w), self.sh.ct.child_token()).await;
@@ -1930,6 +3184,9 @@ impl Host {
             Ok(s) => s,
             Err(e) => {
                 self.sh.conns.fetch_sub(1, Relaxed);
+                if win {
+                    self.sh.wins.fetch_sub(1, Relaxed);
+                }
                 return Err(format!("{client}: {e}"));
             }
         };
@@ -1958,13 +3215,17 @@ impl Host {
             }
         }
         self.sh.conns.fetch_sub(1, Relaxed);
+        if win {
+            self.sh.wins.fetch_sub(1, Relaxed);
+        }
         self.sh.log.line(&format!("{client} gone"));
         Ok(())
     }
 
     /// Stops serving (every connection ends), releases the camera and ends the worker; a running download goes back
     /// to the queue with its `.part`, for the next host. Returns once the worker is gone and the queue and the jobs
-    /// are saved (the next host may take them).
+    /// are saved (the next host may take them). An attached host neither releases the camera nor ends the window's
+    /// workers: it lets go of the agents' queue and of the copies of the workers' reports ([`pump`]).
     pub async fn shutdown(&self) {
         self.sh.ct.cancel();
         self.sh.stop.store(true, Relaxed);
@@ -1993,6 +3254,8 @@ mod tests {
     /// file's size read), not those a forged or hand-edited file adds; a queue file that is no UTF-8 is moved aside;
     /// a jobs file there but unreadable is left alone, the queue in memory and the lock let go.
     #[tokio::test]
+    // the hold of `remote::FORKS` spans `kept` on purpose: only other threads' spawns take it, never this runtime's
+    #[allow(clippy::await_holding_lock)]
     async fn taken() {
         let d = std::env::temp_dir().join(format!("x5desk-mcp-taken-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -2102,6 +3365,9 @@ mod tests {
         if unsafe { libc::geteuid() } != 0 {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&jf, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // no child starts while the lock is open (`remote::FORKS`): one being started holds a copy of every
+            // descriptor until past its exec, the lock's too, which then stays its after `kept` let go of it
+            let _f = crate::remote::no_forks();
             let (_, _, l, said) = kept(Some(&d), &agent).await;
             assert!(
                 l.is_none() && said[0].contains("stays in memory"),
@@ -2236,6 +3502,7 @@ mod tests {
                 rate: 50_000_000,
                 size: 1000,
                 dir: None,
+                share: false,
             }),
             tiers: Some(Source::Fixed(Tiers::parse("read").unwrap())),
             ..Default::default()
@@ -2261,6 +3528,7 @@ mod tests {
             seen: true,
             mode: "VIDEO_NORMAL".into(),
             at: Instant::now(),
+            secs: None,
             until: None,
             due: false,
             stop: None,
@@ -2288,6 +3556,104 @@ mod tests {
         set(&rec);
         h.sh.apply_cap(7, st(C::Recording, None));
         assert!(h.with(|s| s.rec.is_some() && s.csid == 7 && !capturing(s)));
+    }
+
+    /// A timed recording the camera has not shown capturing: x5desk's window's view of it (Quit when done's wait) runs
+    /// out at most `LATE` and its seconds after its start's answer (else its ask), also with no camera to say more,
+    /// while agents' `stops_in_s` (`Rec::left`) keeps all its seconds; one begun counts to its stop; untimed, none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn recording_bound() {
+        let h = Host::new(Opts {
+            sim: Some(crate::sim::Opts {
+                rate: 50_000_000,
+                size: 1000,
+                dir: None,
+                share: false,
+            }),
+            tiers: Some(Source::Fixed(Tiers::parse("read").unwrap())),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        // the host's threads gone: only this test touches the state
+        h.shutdown().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        let rec = |sent_at: Option<Instant>, until: Option<Instant>| Rec {
+            serial: None,
+            n: 1,
+            sent: sent_at.is_some(),
+            seen: until.is_some(),
+            mode: "VIDEO_NORMAL".into(),
+            at: ago(80),
+            secs: Some(60.0),
+            until,
+            due: false,
+            stop: None,
+            sent_at,
+        };
+        let shown = |r: Rec| {
+            h.sh.st.lock().unwrap().rec = Some(r);
+            h.recording()
+                .unwrap()
+                .until
+                .map(|d| d.as_secs_f64().round())
+        };
+        assert_eq!(
+            shown(rec(Some(Instant::now()), None)),
+            Some(60.0),
+            "answered now"
+        );
+        // answered 30 s ago, the camera gone since: LATE + 60 - 30
+        let r = rec(Some(ago(30)), None);
+        assert_eq!(
+            r.left(),
+            Some(Duration::from_secs(60)),
+            "agents' stops_in_s"
+        );
+        assert_eq!(shown(r), Some(40.0));
+        assert_eq!(shown(rec(Some(ago(71)), None)), Some(0.0), "run out");
+        assert_eq!(shown(rec(None, None)), Some(0.0), "no answer: from its ask");
+        let soon = Instant::now() + Duration::from_secs(20);
+        assert_eq!(shown(rec(Some(ago(71)), Some(soon))), Some(20.0), "begun");
+        let mut r = rec(Some(ago(71)), None);
+        r.secs = None;
+        assert_eq!(shown(r), None, "untimed");
+    }
+
+    /// A delete running keeps the camera from the idle release (its Disconnect would stop the delete after the pass
+    /// running); once it ended, the camera goes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn idle_delete() {
+        let h = Host::new(Opts {
+            sim: Some(crate::sim::Opts {
+                rate: 50_000_000,
+                size: 1000,
+                dir: None,
+                share: false,
+            }),
+            tiers: Some(Source::Fixed(Tiers::parse("read").unwrap())),
+            idle: Duration::from_millis(300),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let on = || h.with(|s| s.info.conn == Link::On);
+        let until = async |want: bool| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while on() != want && Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+            on() == want
+        };
+        h.sh.st.lock().unwrap().deleting = Some(0);
+        h.sh.cmd(Cmd::Connect { clock: false });
+        assert!(until(true).await, "connected");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(on(), "kept while the delete runs");
+        h.sh.st.lock().unwrap().deleting = None;
+        assert!(until(false).await, "released once it ended");
+        h.shutdown().await;
     }
 
     /// A queued import whose card went does not keep the camera; one that can start, a camera download or a running

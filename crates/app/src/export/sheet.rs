@@ -42,8 +42,8 @@ pub struct Sheet {
     pub(super) own: bool,
     /// the source's frame rate: its frames, the estimate's
     rate: Option<edit::Rate>,
-    /// the audio's bit rate as the export writes it ([`aac`], [`soundtrack`]): a file's or an effect's source AAC
-    /// (copied unless the wind filter or denoise mix it), a timeline's soundtrack; None: no audio
+    /// the audio's bit rate as the export writes it: a file's or an effect's source AAC ([`written`]: copied unless
+    /// the wind filter or denoise mix it, 360° audio always mixed), a timeline's [`soundtrack`]; None: no audio
     aac: Option<f64>,
     /// "In to out" picked
     part: bool,
@@ -54,11 +54,13 @@ pub struct Sheet {
     /// test hook: scrolled to the end; to the Background row, its colour picker open
     end: bool,
     row: bool,
+    /// when it was first drawn (egui's time): it fades in from then ([`Exp::fading`])
+    at: Option<f64>,
 }
 
 impl Sheet {
     /// The audio's bit rate in an export with `x`: a file's or an effect's AAC copied, or mixed at [`ABR`] for the
-    /// wind filter or denoise; a timeline's soundtrack.
+    /// wind filter or denoise, or as 360° audio; a timeline's soundtrack.
     pub(super) fn abr(&self, x: &Set) -> Option<f64> {
         match &self.of {
             Of::Tl(_) => self.aac,
@@ -99,21 +101,29 @@ pub(crate) fn bytes(x: &Set, len: f64, abr: f64) -> Option<u64> {
         .then(|| ((x.mbps as f64 * 1e6 + abr) * len / 8.0).round() as u64)
 }
 
-/// The bit rate of the first AAC track of `files`, the one crate export copies (its samples' bytes over their length);
-/// None without one.
-pub(crate) fn aac(files: &[PathBuf]) -> Option<f64> {
+/// The bit rate of the first AAC track of `files`, the one crate export takes (its samples' bytes over their length),
+/// and whether a plain cut copies it (`export::copied`: not 360° audio, which is mixed to stereo); None without one.
+pub(crate) fn aac(files: &[PathBuf]) -> Option<(f64, bool)> {
     files.iter().find_map(|f| {
         let m = Mp4::open(f).ok()?;
         let t = (m.tracks.iter()).find(|t| matches!(t.codec, mp4::Codec::Aac { .. }))?;
         let (b, d) =
             (t.samples.iter()).fold((0, 0), |(b, d), s| (b + s.size as u64, d + s.dur as u64));
-        (d > 0).then(|| b as f64 * 8.0 * t.timescale as f64 / d as f64)
+        (d > 0).then(|| {
+            let r = b as f64 * 8.0 * t.timescale as f64 / d as f64;
+            (r, ::export::copied(t))
+        })
     })
 }
 
+/// The bit rate at which a plain cut of `files` writes their audio: [`aac`]'s, or the mix's [`ABR`].
+fn written(files: &[PathBuf]) -> Option<f64> {
+    aac(files).map(|(r, copied)| if copied { r } else { ABR as f64 })
+}
+
 /// A timeline's soundtrack as crate export writes it, bit/s over the timeline: its clips' AAC copied at their own rates
-/// when it plays them as cut (`export::plain`), else the mix at [`ABR`] once a clip sounds or music plays; None
-/// without either.
+/// when it plays them as cut (`export::plain`) and all can be copied, else the mix at [`ABR`] once a clip sounds or
+/// music plays; None without either.
 pub(crate) fn soundtrack(e: &Tl) -> Option<f64> {
     let tl = &e.tl;
     let r: Vec<_> = (0..tl.files.len())
@@ -124,9 +134,12 @@ pub(crate) fn soundtrack(e: &Tl) -> Option<f64> {
         .collect();
     let of = |k: usize| r.get(tl.clips[k].file as usize).copied().flatten();
     let n = tl.clips.len();
-    if ::export::plain(tl, e.denoise, e.wind) && (0..n).all(|k| of(k).is_some()) {
+    let copied = |k: usize| of(k).is_some_and(|x| x.1);
+    if ::export::plain(tl, e.denoise, e.wind) && (0..n).all(copied) {
         let len = |k: usize| tl.frames(k).end - tl.frames(k).start;
-        let b: f64 = (0..n).map(|k| of(k).unwrap() * tl.out.fps.t(len(k))).sum();
+        let b: f64 = (0..n)
+            .map(|k| of(k).unwrap().0 * tl.out.fps.t(len(k)))
+            .sum();
         return (tl.dur() > 0.0).then(|| b / tl.dur());
     }
     let sounds = |k: usize| tl.clips[k].hold == 0.0 && !tl.clips[k].mute && of(k).is_some();
@@ -339,7 +352,7 @@ impl Exp {
     pub fn open(&mut self, s: Spec) {
         self.close(false);
         let rate = (!s.photo).then(|| probe(&s.files[0]).ok()).flatten();
-        let aac = (!s.photo).then(|| aac(&s.files)).flatten();
+        let aac = (!s.photo).then(|| written(&s.files)).flatten();
         self.source(s);
         self.put(Sheet {
             rate: rate.map(|r| r.0),
@@ -371,7 +384,7 @@ impl Exp {
         let (back, rate, aac) = (
             Some(self.set),
             probe(&s.files[0]).ok().map(|r| r.0),
-            aac(&s.files),
+            written(&s.files),
         );
         self.set = x;
         self.put(Sheet {
@@ -408,6 +421,13 @@ impl Exp {
     /// The sheet is open.
     pub fn sheet_open(&self) -> bool {
         self.sheet.is_some()
+    }
+
+    /// The sheet is open and not shown in full yet: egui fades a new area in over the style's animation time from its
+    /// first frame (test hook: the screenshot waits for it).
+    pub fn fading(&self, ctx: &egui::Context) -> bool {
+        let (now, fade) = (ctx.input(|i| i.time), ctx.global_style().animation_time);
+        (self.sheet.as_ref()).is_some_and(|s| s.at.is_none_or(|t| now - t < fade as f64))
     }
 
     /// Test hook: `custom` opens Custom…, `end` shows the sheet's end, `bg` its Background row (the colour picker
@@ -530,6 +550,7 @@ impl Exp {
         let Some(mut sh) = self.sheet.take() else {
             return;
         };
+        sh.at.get_or_insert(ctx.input(|i| i.time));
         let scr = ctx.content_rect();
         let w = (scr.width() - 2.0 * EDGE).clamp(320.0, W);
         let body = (scr.height() - 2.0 * EDGE - HEAD - FOOT).max(120.0);
@@ -1226,7 +1247,7 @@ impl Exp {
                     "Wind filter",
                     "Wind rumble down, everything else kept",
                     "A low cut under 80 Hz, and the bands under 600 Hz taken back down while a gust blows; runs \
-                     before Voice denoise; off: the source's audio copied",
+                     before Voice denoise; off: the source's audio copied (360° audio: mixed to stereo)",
                     "xwind",
                 ),
                 (
@@ -1234,7 +1255,8 @@ impl Exp {
                     "Voice denoise",
                     "Keeps speech, turns everything else down",
                     "RNNoise on the clip's audio: wind, hiss, hum, rumble and engines down, speech kept (at full \
-                     strength a ride without speech goes nearly silent); off: the source's audio copied",
+                     strength a ride without speech goes nearly silent); off: the source's audio copied (360° \
+                     audio: mixed to stereo)",
                     "xdenoise",
                 ),
             ] {
@@ -1246,7 +1268,7 @@ impl Exp {
             }
             note(
                 ui,
-                "The wind filter runs first. Both off: the camera's audio as it is.",
+                "The wind filter runs first. Both off: the camera's audio as it is; 360° audio mixed to stereo.",
             );
         });
     }

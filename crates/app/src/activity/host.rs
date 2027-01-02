@@ -1,12 +1,17 @@
 //! The agents' jobs, as the MCP host keeps them: its files in `<config>/x5desk` (`mcp-jobs`, `mcp-renders` and its
 //! queue `mcp-downloads`, read with mcp's own types whenever one changes), whether a host holds them (its lock,
 //! `mcp-downloads.lock`, held from its start until its files are saved the last time) and, while Activity shows one
-//! of them unfinished, the host's own reading of them: `job_list` once a second over a connection to its endpoint,
-//! made as a proxying `x5desk mcp` makes one but never electing. Only then: the files hold no progress, and a host logs
-//! every call and holds its camera while calls come (its idle release). Cancel is the host's `job_cancel` over that
-//! connection, so the host's rules decide what it stops and how it settles. A thread does all of it; the UI reads its
-//! latest snapshot. Jobs of a host whose files are elsewhere (`--sim`, `X5DESK_TEST`, one that keeps them in memory
-//! because another holds the lock) are not seen.
+//! of them unfinished, the host's own reading of them: `job_list` once a second over a connection to it. Only then: the
+//! files hold no progress, and a headless host logs every call and holds its camera while calls come (its idle
+//! release). While this window has a host (`mcp::window`), the connection is the window's own ([`Own`]: client
+//! `window`, whose job_list and job_cancel no tier turns off and whose job_list is not logged one by one); while
+//! another process hosts, one to the endpoint, made as a proxying `x5desk mcp` makes one but never electing; while the
+//! endpoint is the window's own socket and its host is not there yet, none (a Cancel waits); it changes over within a
+//! second. Cancel is the host's `job_cancel` over that connection, once it answered (one written into the backlog of a
+//! host that does not serve yet would run later, as the host's other client), so the host's rules decide what it stops
+//! and how it settles. A thread does all of it; the UI reads its latest snapshot.
+//! Jobs of a host whose files are elsewhere (`--sim`, `X5DESK_TEST`, one that keeps them in memory because another
+//! holds the lock) are not seen.
 
 use super::{AGENT, Act, Kind, Row, day, mmss, short};
 use crate::{camera::mb, dl, l10n::t};
@@ -109,8 +114,9 @@ pub fn format(s: &Value) -> String {
     format!("{what}{}", crate::export::blurred(b("faces"), b("plates")))
 }
 
-/// The jobs kept in `dir` (the host's files), oldest first, and how many lines did not parse (left out). An error
-/// when a file is there but cannot be read.
+/// The jobs kept in `dir` (the host's files), oldest first (one host's of one time as made, `job::seq`: a time kept
+/// has only ms, and a host moves a render that ended to the end of its records; as `job_list` orders them), and how
+/// many lines did not parse (left out). An error when a file is there but cannot be read.
 pub fn read(dir: &Path) -> std::io::Result<(Vec<Job>, usize)> {
     use ::mcp::{job::Jobs, render::Kind as R, renders::Renders};
     let (jobs, a) = Jobs::load(String::new(), dir.join("mcp-jobs"))?;
@@ -163,7 +169,7 @@ pub fn read(dir: &Path) -> std::io::Result<(Vec<Job>, usize)> {
             rate: None,
         })
     }
-    v.sort_by_key(|j| j.at);
+    v.sort_by(|a, b| (a.at, ::mcp::job::seq(&a.h)).cmp(&(b.at, ::mcp::job::seq(&b.h))));
     Ok((v, a + b))
 }
 
@@ -273,12 +279,50 @@ pub fn answer(v: &Value) -> Result<Value, String> {
     }
 }
 
-/// A connection to the host (`mcp::endpoint::client`): one request at a time, its answer read back.
+/// This window's own hosting as the worker reaches it (`mcp::window::Local`): which way its host is reached now, and
+/// then a connection to its host served as client `window`.
+pub trait Own: Send {
+    /// which way the host is reached now (`Local::way`)
+    fn via(&self) -> Via;
+    /// a connection to its host; none when it has none (its end began)
+    #[cfg(unix)]
+    fn conn(&self) -> Option<std::os::unix::net::UnixStream>;
+}
+
+#[cfg(unix)]
+impl Own for ::mcp::window::Local {
+    fn via(&self) -> Via {
+        use ::mcp::window::Way;
+        match self.way() {
+            Way::Own => Via::Own,
+            Way::Wait => Via::Wait,
+            Way::Endpoint => Via::Endpoint,
+        }
+    }
+
+    fn conn(&self) -> Option<std::os::unix::net::UnixStream> {
+        ::mcp::window::Local::conn(self)
+    }
+}
+
+/// Which way the worker reaches the host: this window's own connection while it has a host (serving, or about to);
+/// none while the endpoint is this window's own socket and its host is not there yet; else the endpoint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Via {
+    Own,
+    Wait,
+    Endpoint,
+}
+
+/// A connection to the host (`mcp::endpoint::client`, or this window's own): one request at a time, its answer read
+/// back.
 #[cfg(unix)]
 struct Conn {
     w: std::os::unix::net::UnixStream,
     r: std::io::BufReader<std::os::unix::net::UnixStream>,
+    /// requests sent (a connection kept has answered each: a failed link drops it)
     n: u64,
+    via: Via,
 }
 
 #[cfg(unix)]
@@ -289,11 +333,22 @@ impl Conn {
         let Some(s) = ::mcp::endpoint::client(ep).map_err(e)? else {
             return Ok(None);
         };
+        Conn::on(s, Via::Endpoint).map(Some).map_err(e)
+    }
+
+    /// Over `o`'s connection; none when it gives none (its hosting ended meanwhile).
+    fn own(o: &dyn Own) -> Result<Option<Conn>, String> {
+        let Some(s) = o.conn() else { return Ok(None) };
+        Conn::on(s, Via::Own)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", t("this window's agents' host")))
+    }
+
+    fn on(s: std::os::unix::net::UnixStream, via: Via) -> std::io::Result<Conn> {
         // a cancel waits up to 3 s for its download
-        s.set_read_timeout(Some(Duration::from_secs(10)))
-            .map_err(e)?;
-        let r = std::io::BufReader::new(s.try_clone().map_err(e)?);
-        Ok(Some(Conn { w: s, r, n: 0 }))
+        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let r = std::io::BufReader::new(s.try_clone()?);
+        Ok(Conn { w: s, r, n: 0, via })
     }
 
     /// Tool `name`'s answer ([`answer`]); Err with the link's failure in the second place too.
@@ -323,7 +378,10 @@ impl Conn {
 
 /// Not on Windows yet: the files only, no host's reading or cancel.
 #[cfg(not(unix))]
-struct Conn;
+struct Conn {
+    n: u64,
+    via: Via,
+}
 
 #[cfg(not(unix))]
 impl Conn {
@@ -331,16 +389,42 @@ impl Conn {
         Err(t("x5desk mcp's reading and Cancel: not on Windows yet").into())
     }
 
+    fn own(_: &dyn Own) -> Result<Option<Conn>, String> {
+        Conn::open(Path::new(""))
+    }
+
     fn call(&mut self, _: &str, _: Value) -> Result<Value, (String, bool)> {
         unreachable!()
     }
 }
 
-/// The worker: the files in `dir` read whenever they change, the host's reading (at endpoint `ep`) while `look` and a
-/// job is unfinished, the cancels `rx` brings; every second, or at once for a cancel.
+/// The host's `job_list` over `conn` into `live`, or why not into `lerr` (the connection let go of when the link
+/// failed).
+fn list(
+    conn: &mut Option<Conn>,
+    live: &mut Option<HashMap<String, Live>>,
+    lerr: &mut Option<String>,
+) {
+    if let Some(c) = conn {
+        match c.call("job_list", json!({ "limit": 500 })) {
+            Ok(v) => (*live, *lerr) = (Some(self::live(&v)), None),
+            Err((e, gone)) => {
+                if gone {
+                    *conn = None
+                }
+                *lerr = Some(e)
+            }
+        }
+    }
+}
+
+/// The worker: the files in `dir` read whenever they change, the host's reading (over this window's own connection
+/// while `own` says so, none while it says to wait, else at endpoint `ep`) while `look` and a job is unfinished, the
+/// cancels `rx` brings; every second, or at once for a cancel.
 fn work(
     dir: PathBuf,
     ep: Result<Option<PathBuf>, String>,
+    own: Option<Box<dyn Own>>,
     snap: Arc<Mutex<Snap>>,
     look: Arc<AtomicBool>,
     rx: mpsc::Receiver<String>,
@@ -374,18 +458,36 @@ fn work(
             }
             stamp = Some(s);
         }
+        // the way before the lock: the window stores its host after its attach took the kept files' lock (or found it
+        // another's), so once the way is the window's own the lock shows a host; read the other way round, a round
+        // between the two failed a Cancel kept for that host
+        let via = own.as_ref().map_or(Via::Endpoint, |o| o.via());
         let host = held(&dir);
         let open = host && jobs.iter().any(|j| !j.over());
         let mut live = None;
-        if host && (open && look.load(Relaxed) || !asked.is_empty()) {
+        if via == Via::Wait {
+            // the endpoint is this window's own socket, which nobody reads before its host serves: nothing is written
+            // there, a cancel waits for the window's own connection
+            (conn, lerr) = (None, None)
+        } else if host && (open && look.load(Relaxed) || !asked.is_empty()) {
+            // the window's hosting began or ended: the host is reached the other way
+            if conn.as_ref().is_some_and(|c| c.via != via) {
+                (conn, lerr) = (None, None)
+            }
             if conn.is_none() {
-                match ep
-                    .clone()
-                    .and_then(|p| p.map_or(Ok(None), |p| Conn::open(&p)))
-                {
+                let c = match (via, &own) {
+                    (Via::Own, Some(o)) => Conn::own(o.as_ref()),
+                    _ => (ep.clone()).and_then(|p| p.map_or(Ok(None), |p| Conn::open(&p))),
+                };
+                match c {
                     Ok(c) => conn = c,
                     Err(e) => lerr = Some(e),
                 }
+            }
+            // a cancel goes over a connection that answered: one into the backlog of a host that does not serve yet (a
+            // headless one waiting for the kept files) would fail here and still run once it serves
+            if !asked.is_empty() && conn.as_ref().is_some_and(|c| c.n == 0) {
+                list(&mut conn, &mut live, &mut lerr)
             }
             for h in asked.drain(..) {
                 let r = conn
@@ -402,17 +504,7 @@ fn work(
                     None => Some(tr!("Cancel {job}: x5desk mcp does not answer", job = h)),
                 };
             }
-            if let Some(c) = &mut conn {
-                match c.call("job_list", json!({ "limit": 500 })) {
-                    Ok(v) => (live, lerr) = (Some(self::live(&v)), None),
-                    Err((e, gone)) => {
-                        if gone {
-                            conn = None
-                        }
-                        lerr = Some(e)
-                    }
-                }
-            }
+            list(&mut conn, &mut live, &mut lerr)
         } else {
             // let go of the host while nothing of it is shown
             (conn, lerr) = (None, None);
@@ -458,17 +550,33 @@ pub struct Agents {
     shown: Vec<(String, PathBuf)>,
     /// cancelled from here (the test hook waits for them to end)
     asked: Vec<String>,
-    /// test hook: cancel the first job running once the host's reading shows it
+    /// test hook: cancel each job running once the host's reading shows it, only while the file `gate` exists
     pub hook: bool,
+    pub gate: Option<PathBuf>,
+    /// test hook: the jobs as the worker read them last on stderr whenever they change (`arows`), as said last
+    pub say: bool,
+    said: String,
 }
 
 impl Agents {
-    /// The host's files in `dir` (with its agent folder `folder`; none: no agents' jobs) and its endpoint `ep` (none:
-    /// no host is reached; Err: why).
+    /// [`Agents::with`] as when this window hosts none.
+    #[cfg(test)]
     pub fn new(
         ctx: &egui::Context,
         at: Option<(PathBuf, Option<PathBuf>)>,
         ep: Result<Option<PathBuf>, String>,
+    ) -> Agents {
+        Agents::with(ctx, at, ep, None)
+    }
+
+    /// The host's files in `dir` (with its agent folder `folder`; none: no agents' jobs), its endpoint `ep` (none:
+    /// no host is reached; Err: why) and this window's own hosting `own` (none: it hosts none), over which its host is
+    /// reached while it hosts.
+    pub fn with(
+        ctx: &egui::Context,
+        at: Option<(PathBuf, Option<PathBuf>)>,
+        ep: Result<Option<PathBuf>, String>,
+        own: Option<Box<dyn Own>>,
     ) -> Agents {
         let (snap, look) = (
             Arc::new(Mutex::new(Snap::default())),
@@ -480,7 +588,7 @@ impl Agents {
             let (s, l, c) = (snap.clone(), look.clone(), ctx.clone());
             thread::Builder::new()
                 .name("agents".into())
-                .spawn(move || work(dir, ep, s, l, rx, c))
+                .spawn(move || work(dir, ep, own, s, l, rx, c))
                 .expect("agents thread");
             tx
         });
@@ -493,6 +601,9 @@ impl Agents {
             shown: vec![],
             asked: vec![],
             hook: false,
+            gate: None,
+            say: false,
+            said: String::new(),
         }
     }
 
@@ -524,14 +635,29 @@ impl Agents {
         }
     }
 
-    /// Every frame: the test hook's cancel once a job runs.
+    /// Every frame: the test hooks: the jobs on stderr when they changed (whether a host holds its files, whether its
+    /// reading came; each one's handle, state and progress), the cancel of each job that runs (while its file exists).
     pub fn tick(&mut self) {
-        if !self.hook || !self.asked.is_empty() {
+        if self.say {
+            let l = {
+                let s = self.snap();
+                let v: Vec<String> = (s.jobs.iter())
+                    .map(|j| format!("{} {} {}/{}", j.h, j.st, j.done, j.total))
+                    .collect();
+                format!("host {} live {}: {}", s.host, s.live, v.join("; "))
+            };
+            if l != self.said {
+                eprintln!("x5desk: activity: agents: {l}");
+                self.said = l
+            }
+        }
+        if !self.hook || self.gate.as_ref().is_some_and(|f| !f.exists()) {
             return;
         }
         let h = {
             let s = self.snap();
-            let r = s.jobs.iter().find(|j| j.st == "running" && s.live);
+            let r =
+                (s.jobs.iter()).find(|j| j.st == "running" && s.live && !self.asked.contains(&j.h));
             r.map(|j| j.h.clone())
         };
         if let Some(h) = h {

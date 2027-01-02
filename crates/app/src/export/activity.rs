@@ -50,17 +50,23 @@ fn group(s: &St) -> usize {
 
 /// Shows `p` in the file manager: macOS and Windows with the file selected, elsewhere its folder (`xdg-open`).
 pub(crate) fn reveal(p: &Path) -> Result<(), String> {
+    use child::Only;
     use std::process::Command;
+    // a file manager it starts may live long: it gets none of the window's sockets
     #[cfg(target_os = "macos")]
-    let c = Command::new("open").arg("-R").arg(p).spawn();
+    let c = Command::new("open").stdio_only().arg("-R").arg(p).spawn();
     #[cfg(windows)]
     let c = Command::new("explorer")
+        .stdio_only()
         .arg(format!("/select,{}", p.display()))
         .spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let c = host(Command::new("xdg-open").arg(p.parent().unwrap_or(p)), |k| {
-        std::env::var_os(k)
-    })
+    let c = host(
+        Command::new("xdg-open")
+            .stdio_only()
+            .arg(p.parent().unwrap_or(p)),
+        |k| std::env::var_os(k),
+    )
     .spawn();
     let mut c = c.map_err(|e| tr!("Show in folder: {e}", e))?;
     // reaped off the UI thread

@@ -1,4 +1,5 @@
 use super::*;
+use child::Only;
 
 /// The extras survive a project file round trip next to edit's timeline (a clip's adjustments in it), and edit's
 /// reader ignores them.
@@ -370,6 +371,40 @@ fn history() {
     e.ed(|p| p.insert(0, Clip::new(f, 0.0, 5.0)));
     let r = e.job().map(|_| ());
     assert_eq!(r, Err("b.lrv: no full-resolution file".into()));
+}
+
+/// The menus' undo and redo depths (`Editor::depths`) count what the history takes in at its next sync: an edit made
+/// since, the extras not settled; a change empties the redo side.
+#[test]
+fn depths() {
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = stitch::Ctx::new(&g.device, &g.queue);
+    let mut e = Editor::new(
+        &g,
+        &cx,
+        &egui::Context::default(),
+        player::still(&g, &cx),
+        None,
+    );
+    let f = e.pj.file("/nowhere/a.insv", 20.0).unwrap();
+    e.ed(|p| p.insert(0, Clip::new(f, 0.0, 10.0)));
+    assert_eq!(
+        (e.history(), e.depths()),
+        ((0, 0), (1, 0)),
+        "an edit not synced"
+    );
+    e.sync();
+    assert_eq!((e.history(), e.depths()), ((1, 0), (1, 0)));
+    e.undo();
+    assert_eq!((e.history(), e.depths()), ((0, 1), (0, 1)));
+    e.x.denoise = Some(0.5);
+    assert_eq!(
+        (e.history(), e.depths()),
+        ((0, 1), (1, 0)),
+        "extras not settled"
+    );
+    e.sync();
+    assert_eq!((e.history(), e.depths()), ((1, 0), (1, 0)));
 }
 
 /// Adjustments are per clip (no samples needed): a project file from before, with the timeline's adjustments in
@@ -1606,16 +1641,30 @@ fn deck_exact() {
 fn count() {
     let w = out("count.wav");
     chord(&w, 6.0);
+    // Homebrew's ffmpeg has no libvorbis: FFmpeg's own Vorbis encoder (experimental, stereo only) makes the Ogg there
+    let lib = std::process::Command::new("ffmpeg")
+        .stdio_only()
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .is_ok_and(|o| {
+            (String::from_utf8_lossy(&o.stdout).lines())
+                .any(|l| l.split_whitespace().nth(1) == Some("libvorbis"))
+        });
+    let ogg = match lib {
+        true => &["-c:a", "libvorbis", "-f", "ogg"][..],
+        false => &["-c:a", "vorbis", "-strict", "-2", "-f", "ogg"][..],
+    };
     let mut v = vec![];
     for (f, args) in [
         ("count.aac", &["-c:a", "aac", "-f", "adts"][..]),
         ("count.mp3", &["-c:a", "libmp3lame", "-f", "mp3"][..]),
-        ("count.ogg", &["-c:a", "libvorbis", "-f", "ogg"][..]),
+        ("count.ogg", ogg),
         // through a pipe: the STREAMINFO keeps no sample count
         ("count.flac", &["-c:a", "flac", "-f", "flac"][..]),
     ] {
         let o = out(f);
         let ok = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-y", "-i"])
             .arg(&w)
             .args(args)
@@ -2262,4 +2311,201 @@ fn waveform() {
     );
     assert!(hi > 0.01 && hi <= 1.0);
     assert!(sound::peaks(Path::new("/nowhere/a.insv")).is_err());
+}
+
+/// The unsaved project's Save As (`unsaved.rs`), its dialog stood in for by a channel (no panel opens): its pick,
+/// taken on the Edit place and on any other (the save needs none), says once whether it saved: a file picked is
+/// written, the dialog cancelled or the save failed (`err` set) is not. It and Open… are refused, `err` saying why,
+/// while another of the editor's dialogs is up, and so are the menus' Save Project As…, Open Project… and Add
+/// Recording…; one of their own counts.
+#[test]
+fn save_as() {
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = stitch::Ctx::new(&g.device, &g.queue);
+    let ctx = egui::Context::default();
+    let mut e = Editor::new(&g, &cx, &ctx, player::still(&g, &cx), None);
+    let d = crate::clip::tests::Tmp::new("editor-save-as");
+    let (ok, bad) = (d.0.join("p.x5edit"), d.0.join("nowhere/p.x5edit"));
+    for shown in [true, false] {
+        for (pick, saved) in [(None, false), (Some(&bad), false), (Some(&ok), true)] {
+            let how = format!("{pick:?}, the Edit place shown {shown}");
+            _ = std::fs::remove_file(&ok);
+            e.x.denoise = Some(e.x.denoise.map_or(0.5, |d| d / 2.0));
+            e.err = None;
+            assert!(e.modified() && e.dlg.is_none(), "{how}");
+            let (tx, rx) = mpsc::channel();
+            e.dlg = Some((Dlg::Save, rx));
+            assert!(e.save_as() && e.then == Some(None), "{how}");
+            e.tick(shown);
+            assert_eq!(e.saved_as(), None, "nothing picked yet: {how}");
+            tx.send(pick.cloned()).unwrap();
+            e.tick(shown);
+            assert_eq!(e.saved_as(), Some(saved), "{how}");
+            assert_eq!(e.saved_as(), None, "said once: {how}");
+            assert!(e.dlg.is_none(), "{how}");
+            assert_eq!(e.err.is_some(), pick == Some(&bad), "{how}: {:?}", e.err);
+            assert_eq!(e.modified(), !saved, "{how}");
+            let file = std::fs::read_to_string(&ok).ok();
+            assert_eq!(file, saved.then(|| doc::save(&e.pj, &e.x)), "{how}");
+        }
+    }
+    // another dialog up: both refused, saying why, the other left as it is
+    let (_tx, rx) = mpsc::channel();
+    e.dlg = Some((Dlg::Add, rx));
+    e.err = None;
+    assert!(!e.save_as() && e.then.is_none() && e.err.is_some());
+    e.err = None;
+    assert!(!e.open_dialog() && e.err.is_some());
+    assert!(e.dlg.as_ref().is_some_and(|d| d.0 == Dlg::Add));
+    // the menus' Save Project As… and Open Project… (the project saved) likewise; Add Recording… under Save As's
+    assert!(!e.modified());
+    let refused = |e: &mut Editor, f: fn(&mut Editor), was: Dlg, how: &str| {
+        e.err = None;
+        f(e);
+        assert!(e.err.is_some(), "{how}: said");
+        assert!(e.dlg.as_ref().is_some_and(|d| d.0 == was), "{how}");
+        assert!(e.then.is_none() && e.replace.is_none(), "{how}");
+    };
+    refused(&mut e, |e| e.save_dialog(), Dlg::Add, "Save As");
+    refused(
+        &mut e,
+        |e| e.want(crate::unsaved::Route::Open),
+        Dlg::Add,
+        "Open…",
+    );
+    let (_tx, rx) = mpsc::channel();
+    e.dlg = Some((Dlg::Save, rx));
+    refused(&mut e, |e| e.add_dialog(), Dlg::Save, "Add Recording");
+    // their own dialog up already: it counts
+    for d in [Dlg::Open, Dlg::Save] {
+        let (_tx, rx) = mpsc::channel();
+        (e.dlg, e.err) = (Some((d, rx)), None);
+        let ok = match d {
+            Dlg::Open => e.open_dialog(),
+            _ => e.save_as() && e.then == Some(None),
+        };
+        assert!(ok && e.err.is_none() && e.dlg.as_ref().is_some_and(|x| x.0 == d));
+    }
+}
+
+/// Open…'s pick (its dialog stood in for by a channel, no panel opens) while the project got changes not saved since
+/// the dialog opened (Linux and Windows leave the window usable under it): held, the unsaved project's question asked
+/// for (`replace`), the project kept; the question's Don't Save and Save then load it (Save first saving), its Cancel
+/// and a close's Cancel after taking it over drop it, and so does a new project. Without such changes it loads at
+/// once: a saved project, one as the dialog found it after the question's Don't Save, one edited and saved again.
+#[test]
+fn open_held() {
+    use crate::unsaved::{Answer, Ask, Route, answer, ask, cancel};
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = stitch::Ctx::new(&g.device, &g.queue);
+    let ctx = egui::Context::default();
+    let mut e = Editor::new(&g, &cx, &ctx, player::still(&g, &cx), None);
+    let d = crate::clip::tests::Tmp::new("editor-open-held");
+    let (mine, other) = (d.0.join("mine.x5edit"), d.0.join("other.x5edit"));
+    // the file picked: a project of its own
+    e.x.denoise = Some(0.9);
+    e.save(&other).unwrap();
+    let edit = |e: &mut Editor| e.x.denoise = Some(e.x.denoise.map_or(0.5, |d| d / 2.0));
+    // the project: saved to `mine`, then `before` done; Open…'s dialog opens, `under` is done meanwhile, `other` is
+    // picked; whether the pick was held (else loaded)
+    let pick = |e: &mut Editor, before: &dyn Fn(&mut Editor), under: &dyn Fn(&mut Editor)| {
+        e.blank();
+        e.save(&mine).unwrap();
+        before(e);
+        let (tx, rx) = mpsc::channel();
+        e.dlg = Some((Dlg::Open, rx));
+        // its own dialog up: counts, the project as it is noted
+        assert!(e.open_dialog());
+        under(e);
+        tx.send(Some(other.clone())).unwrap();
+        e.tick(true);
+        assert!(e.dlg.is_none() && e.err.is_none(), "{:?}", e.err);
+        let held = e.path.as_ref() != Some(&other);
+        assert_eq!(e.replace.take(), held.then_some(Route::Open));
+        assert_eq!(e.opening.as_ref(), held.then_some(&other));
+        assert_eq!(e.path.as_ref(), Some(if held { &mine } else { &other }));
+        held
+    };
+    let none = |_: &mut Editor| {};
+    assert!(!pick(&mut e, &none, &none), "saved: loaded");
+    assert!(
+        !pick(&mut e, &edit, &none),
+        "as the dialog found it: loaded"
+    );
+    let saved = |e: &mut Editor| {
+        edit(e);
+        e.save(&mine).unwrap()
+    };
+    assert!(!pick(&mut e, &none, &saved), "saved again: loaded");
+    assert!(pick(&mut e, &none, &edit), "changed meanwhile: held");
+    assert!(pick(&mut e, &edit, &edit), "changed again: held");
+    // the question's answers
+    let loaded =
+        |e: &Editor| e.path.as_ref() == Some(&other) && !e.modified() && e.opening.is_none();
+    let q = Ask::new(Route::Open);
+    let t = answer(&mut e, q, Answer::Dont);
+    assert!(t.edit && !t.open && loaded(&e), "Don't Save: {t:?}");
+    assert!(pick(&mut e, &none, &edit));
+    let changed = doc::save(&e.pj, &e.x);
+    let t = answer(&mut e, q, Answer::Save);
+    assert!(t.edit && !t.open && loaded(&e), "Save: {t:?}");
+    assert_eq!(
+        std::fs::read_to_string(&mine).unwrap(),
+        changed,
+        "saved first"
+    );
+    assert!(pick(&mut e, &none, &edit));
+    assert_eq!(answer(&mut e, q, Answer::Cancel), Default::default());
+    assert!(e.opening.is_none() && e.modified() && e.path.as_ref() == Some(&mine));
+    // a close takes it over: Don't Save, then the quit question's Cancel; then Open… asks again, its dialog opened
+    assert!(pick(&mut e, &none, &edit));
+    let c = ask(Some(q), Route::Close);
+    assert!(answer(&mut e, c, Answer::Dont).close && e.opening.is_some());
+    cancel(&mut e, Route::Close);
+    assert!(e.opening.is_none() && e.modified() && !e.dropped);
+    let t = answer(&mut e, q, Answer::Dont);
+    assert!(t.open && !t.edit && e.path.as_ref() == Some(&mine), "{t:?}");
+    // a new project drops it
+    assert!(pick(&mut e, &none, &edit));
+    e.blank();
+    assert!(e.opening.is_none());
+    // the dialog cancelled: nothing held
+    let (tx, rx) = mpsc::channel();
+    e.dlg = Some((Dlg::Open, rx));
+    assert!(e.open_dialog());
+    edit(&mut e);
+    tx.send(None).unwrap();
+    e.tick(true);
+    assert!(e.dlg.is_none() && e.opening.is_none() && e.replace.is_none());
+}
+
+/// The Project popup's New and Open… ([`Editor::want`]) with changes not saved: only asked for (`replace`: the window
+/// asks the unsaved project's question first), the project and its clips kept, no dialog opened. Without changes New
+/// makes a new project at once (Open… would open a real panel then, so it is left out).
+#[test]
+fn want() {
+    use crate::unsaved::Route;
+    let g = Arc::new(Gpu::new().unwrap());
+    let cx = stitch::Ctx::new(&g.device, &g.queue);
+    let ctx = egui::Context::default();
+    let mut e = Editor::new(&g, &cx, &ctx, player::still(&g, &cx), None);
+    let f = e.pj.file("/v/a.insv", 10.0).unwrap();
+    e.pj.insert(0, Clip::new(f, 1.0, 4.0)).unwrap();
+    let was = doc::save(&e.pj, &e.x);
+    for r in [Route::Open, Route::New] {
+        assert!(e.modified(), "{r:?}");
+        e.want(r);
+        assert_eq!(e.replace.take(), Some(r));
+        assert!(e.dlg.is_none(), "{r:?}: no dialog");
+        assert_eq!(e.pj.tl().clips.len(), 1, "{r:?}: the clips kept");
+        assert_eq!(doc::save(&e.pj, &e.x), was, "{r:?}: the project kept");
+    }
+    // a close is the window's own: nothing
+    e.want(Route::Close);
+    assert!(e.replace.is_none() && e.dlg.is_none() && e.modified());
+    // saved: New at once
+    let d = crate::clip::tests::Tmp::new("editor-want");
+    e.save(&d.0.join("p.x5edit")).unwrap();
+    e.want(Route::New);
+    assert!(e.replace.is_none() && e.path.is_none() && e.pj.tl().clips.is_empty());
 }

@@ -75,8 +75,9 @@ struct Knobs {
     check_panics: bool,
     catalog_panics: bool,
     gpu_panics: bool,
-    /// submit: how long it takes, its refusal, a panic
+    /// submit: how long it takes, held while `submit_held` is set, its refusal, a panic
     submit_ms: u64,
+    submit_held: bool,
     submit_err: Option<String>,
     submit_panics: bool,
     /// runs: ms a frame (a searched one too); the next run's stuck stage, its stop ignored (after that many frames: 0
@@ -96,6 +97,8 @@ struct Fake {
     st: Mutex<GpuSt>,
     starts: AtomicUsize,
     checks: AtomicUsize,
+    /// submits begun (counted before their wait)
+    submits: AtomicUsize,
     /// what the last check was asked
     asked: Mutex<Option<Want>>,
     runs: Mutex<Vec<Arc<FRun>>>,
@@ -122,8 +125,7 @@ struct FRun {
     /// a stuck run waits while set (in the driver: its stop not looked at)
     held: AtomicBool,
     started: AtomicBool,
-    /// when it was submitted, and when its first cancel came
-    made: Instant,
+    /// when its first cancel came
     stopped: Mutex<Option<Instant>>,
     k: Arc<Mutex<Knobs>>,
 }
@@ -145,6 +147,7 @@ impl Fake {
             st: Mutex::new(GpuSt::Off),
             starts: AtomicUsize::new(0),
             checks: AtomicUsize::new(0),
+            submits: AtomicUsize::new(0),
             asked: Mutex::default(),
             runs: Mutex::default(),
             wedged: Mutex::default(),
@@ -682,6 +685,11 @@ impl Render for Fake {
     }
 
     fn start(&self, s: &Start) -> Result<GpuInfo, String> {
+        // once per process, as the trait's: a start of a GPU that is up only answers (a job reserved as the last start
+        // ended starts again, which the count of starts must not take for a second one)
+        if let GpuSt::Ready(_) = *self.st.lock().unwrap() {
+            return Ok(self.info());
+        }
         self.starts.fetch_add(1, Relaxed);
         let (ms, fails, p) = {
             let k = self.k.lock().unwrap();
@@ -741,6 +749,7 @@ impl Render for Fake {
         part: Part,
         lane: Lane,
     ) -> Result<Arc<dyn Run>, String> {
+        self.submits.fetch_add(1, Relaxed);
         let (ms, e, panics, frame_ms, stuck, stuck_search) = {
             let mut k = self.k.lock().unwrap();
             let e = k.submit_err.clone();
@@ -748,6 +757,9 @@ impl Render for Fake {
             (k.submit_ms, e, k.submit_panics, k.frame_ms, s, ss)
         };
         sleep(Duration::from_millis(ms));
+        while self.k.lock().unwrap().submit_held {
+            sleep(Duration::from_millis(5))
+        }
         if panics {
             panic!("the fake's submit broke")
         }
@@ -775,7 +787,6 @@ impl Render for Fake {
             stuck_search,
             held: AtomicBool::new(stuck.is_some() || stuck_search.is_some()),
             started: AtomicBool::new(false),
-            made: Instant::now(),
             stopped: Mutex::default(),
             k: self.k.clone(),
         });
@@ -832,7 +843,9 @@ fn dirs(n: &str) -> (PathBuf, PathBuf) {
     for (f, s) in RECS {
         fs::write(rec.join(f), s).unwrap()
     }
-    (d, fs::canonicalize(rec).unwrap())
+    // plain: an agent gives paths `readable` takes, and it refuses std's verbatim form
+    let rec = fs::canonicalize(rec).unwrap();
+    (d, PathBuf::from(mcp::paths::shown(&rec)))
 }
 
 /// A `--sim` host on fake `f` with tiers `tiers` and `rec` as an `--allow-dir`, its files kept in `keep` (for the next
@@ -843,6 +856,7 @@ async fn host(f: &Arc<Fake>, rec: &Path, tiers: &str, keep: Option<&Path>) -> Ar
             rate: 50_000_000,
             size: 200_000,
             dir: keep.map(Path::to_path_buf),
+            share: false,
         }),
         tiers: Some(Source::Fixed(Tiers::parse(tiers).unwrap())),
         allow: vec![rec.to_path_buf()],
@@ -1424,8 +1438,10 @@ async fn timed() {
     assert_eq!(r["capturing"], true, "{r}");
     for t in ["export", "render_still"] {
         let e = err(&c, t, json!({ "path": p })).await;
+        // under load the camera may not have begun yet: refused all the same, saying so
         assert!(
-            e.starts_with("the camera records until ")
+            (e.starts_with("the camera records until ")
+                || e.starts_with("a timed recording of this host's waits for the camera to begin"))
                 && e.ends_with(" (capture_record, seconds): render after it ends"),
             "{e}"
         );
@@ -1460,7 +1476,8 @@ async fn timed() {
 }
 
 /// A stop that comes before the camera begins: the host stops the recording once it does, and it stays untimed, so
-/// renders go on meanwhile (no timed recording rests on this host's timer); one with seconds stays timed, until now.
+/// renders go on meanwhile (no timed recording rests on this host's timer); one with seconds stays timed (its seconds
+/// waiting for the camera to begin), until now.
 #[tokio::test(flavor = "multi_thread")]
 async fn stopped_early() {
     let f = Fake::new();
@@ -1495,21 +1512,38 @@ async fn stopped_early() {
         ok(&c, "job_cancel", json!({ "job": v["job"] })).await["state"],
         "cancelled"
     );
-    // one with seconds stays timed until it stops, which is now
+    // one with seconds stays timed until it stops, which is now; its seconds count from the camera's begin: all to come
     let r = ok(
         &c,
         "capture_record",
         json!({ "action": "start", "seconds": 120 }),
     )
     .await;
-    assert_eq!(r["capturing"], false, "{r}");
+    assert_eq!(
+        (&r["capturing"], r["stops_in_s"].as_f64()),
+        (&json!(false), Some(120.0)),
+        "{r}"
+    );
+    assert!(
+        (r["note"].as_str().unwrap()).contains("(its seconds count from then)"),
+        "{r}"
+    );
     let late = err(&c, "render_still", json!({ "path": p })).await;
+    assert!(
+        late.starts_with("a timed recording of this host's waits for the camera to begin"),
+        "{late}"
+    );
     ok(&c, "capture_record", json!({ "action": "stop" })).await;
     let now = err(&c, "render_still", json!({ "path": p })).await;
-    assert!(
-        now.starts_with("the camera records until ") && now < late,
-        "{now} / {late}"
-    );
+    // its stop due now: until a moment ago
+    let t = std::time::SystemTime::now();
+    let at = |i| {
+        format!(
+            "the camera records until {}",
+            mcp::log::utc(t - Duration::from_secs(i))
+        )
+    };
+    assert!((0..6).any(|i| now.starts_with(&at(i))), "{now} / {}", at(0));
     assert!(until(20.0, || h.with(|s| s.rec.is_none())).await);
     cam.lock().unwrap().capture.as_mut().unwrap().lag = None;
     h.shutdown().await;
@@ -1638,32 +1672,39 @@ async fn cancel() {
     );
     assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     assert!(files(&a).is_empty(), "{:?}", files(&a));
-    // cancelled while its submit is under way: the export call is still waiting for it
-    f.set(|k| k.submit_ms = 1000);
+    // cancelled while its submit is under way: the export call is still waiting for it (its submit begun, not only
+    // its check: a cancel before the submit never hands it to its lane)
+    f.set(|k| k.submit_held = true);
     let cc = c.clone();
     let pp = p.clone();
     let slow =
         tokio::spawn(async move { ok(&cc, "export", json!({ "path": pp, "name": "slow" })).await });
-    assert!(until(5.0, || f.checks.load(Relaxed) == 3).await);
-    let mut s = Value::Null;
-    for _ in 0..100 {
-        s = newest(&c, "export").await;
-        if s["path"].as_str().is_some_and(|x| x.ends_with("slow.mp4")) {
-            break;
-        }
+    assert!(until(5.0, || f.submits.load(Relaxed) == 3).await);
+    let s = newest(&c, "export").await;
+    assert!(
+        s["path"].as_str().is_some_and(|x| x.ends_with("slow.mp4")),
+        "{s}"
+    );
+    // the cancel answers once the submit returned: let go of it once the cancel is in
+    let cc = c.clone();
+    let sj = s["job"].clone();
+    let cancel = tokio::spawn(async move { ok(&cc, "job_cancel", json!({ "job": sj })).await });
+    let asked = || async {
+        let v = ok(&c, "job_status", json!({ "job": s["job"] })).await;
+        v["cancel_requested"] == true
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while !asked().await {
+        assert!(Instant::now() < end, "the cancel came");
         tokio::time::sleep(Duration::from_millis(10)).await
     }
-    let x = ok(&c, "job_cancel", json!({ "job": s["job"] })).await;
+    f.set(|k| k.submit_held = false);
+    let x = cancel.await.unwrap();
     assert_eq!(x["state"], "cancelled", "{x}");
     slow.await.unwrap();
-    // its run was told to stop as its submit returned: the cancel had come meanwhile
+    // its run was told to stop as its submit returned (before the call answered): the cancel had come meanwhile
     let r = f.run(2);
-    let at = r.stopped.lock().unwrap().unwrap();
-    assert!(
-        at.duration_since(r.made) < Duration::from_millis(100),
-        "{:?}",
-        at - r.made
-    );
+    assert!(r.stopped.lock().unwrap().is_some(), "told to stop");
     assert!(files(&a).is_empty(), "{:?}", files(&a));
     // parked while the GPU starts: never submitted
     f.gpu_is(GpuSt::Off);
@@ -2070,7 +2111,12 @@ fn left(dst: &Path, part: Option<Id>, kind: Kind) -> RJob {
         h: String::new(),
         kind,
         at: SystemTime::now() - Duration::from_secs(60),
-        src: vec!["/v/VID_20260117_141148_00_635.insv".into()],
+        // absolute where the test runs: `/v/…` has no drive on Windows
+        src: vec![
+            std::env::temp_dir()
+                .join("v")
+                .join("VID_20260117_141148_00_635.insv"),
+        ],
         dst: dst.into(),
         part,
         lane: match kind {
@@ -2185,7 +2231,11 @@ async fn crash_cleanup() {
 #[tokio::test(flavor = "multi_thread")]
 async fn crash() {
     let (d, rec) = dirs("crash");
-    let o = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    // its stdio only (`remote::stdio_only`)
+    #[cfg(unix)]
+    mcp::remote::stdio_only(&mut c);
+    let o = c
         .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
         .env("X5_MCP_CRASH", &d)
         .output()
@@ -2301,7 +2351,7 @@ async fn prune_kinds() {
 
 /// The records and the job tools by kind: a download, an export and a still in one host; job_list newest first, by
 /// kind and limit; job_status and job_wait of each kind; a cancel after the end leaves it as it ended; status counts
-/// both kinds; the next host has them as they ended, a still's image too.
+/// both kinds; the next host has them as they ended, a still's image too, and lists two made in one ms as made.
 #[tokio::test(flavor = "multi_thread")]
 async fn kinds() {
     let f = Fake::new();
@@ -2392,6 +2442,12 @@ async fn kinds() {
         (r.len(), e.state.as_str(), e.frames, e.bytes),
         (2, "done", 60, 60_000)
     );
+    // made in one ms (a time kept has only ms), the still ended first: job_list orders the two by their handles
+    let (mut k, _) = Renders::load(state.join("mcp-renders")).unwrap();
+    let at = r.iter().find(|j| j.kind == Kind::Export).unwrap().at;
+    k.v.iter_mut().for_each(|j| j.at = at);
+    k.v.sort_by_key(|j| j.kind != Kind::Still);
+    k.save().unwrap();
     let h = host(&f, &rec, "read,local,camera", Some(&state)).await;
     let c = connect(&h, None).await;
     assert_eq!(list(&c, json!({})).await, all);
@@ -2508,9 +2564,10 @@ async fn backend_panics() {
     let e = err(&c, "export", json!({ "path": p })).await;
     assert_eq!(e, "the GPU backend panicked: the fake's check broke");
     assert_eq!(ok(&c, "job_list", json!({})).await["total"], 0);
-    // a run's state: the job fails; its writer, going on, publishes nothing
-    f.set(|k| (k.check_panics, k.frame_ms) = (false, 20));
-    let v = ok(&c, "export", json!({ "path": p, "name": "s" })).await;
+    // a run's state: the job fails; its writer, going on, publishes nothing (held after 3 frames until the job read
+    // failed, so it cannot finish before; then its last 27 frames)
+    f.set(|k| (k.check_panics, k.frame_ms, k.stuck) = (false, 20, Some(3)));
+    let v = ok(&c, "export", json!({ "path": p, "name": "s", "end_s": 1 })).await;
     f.set(|k| k.state_panics = true);
     let x = reads(&c, &v["job"], "failed").await;
     assert_eq!(
@@ -2518,6 +2575,7 @@ async fn backend_panics() {
         "the GPU backend panicked: the fake's state broke"
     );
     f.set(|k| k.state_panics = false);
+    f.run(0).go();
     assert!(until(10.0, || f.run(0).ended()).await);
     assert!(files(h.agent()).is_empty(), "{:?}", files(h.agent()));
     // a run's cancel: it goes on and finishes, the cancel too late
@@ -2732,9 +2790,15 @@ async fn blur_status() {
         ),
         "{w}"
     );
-    // the frames took about 1.2 s, the pass over 2: the rate is the frames' alone
+    // the rate is the frames' alone: over the run's time less its pass's (each said to 0.1 s), not over the run's; the
+    // pass held 2 s, so the run's rate is well below (the frames' own time is the machine's: load stretches it)
     let (fps, pass_s) = (w["fps"].as_f64().unwrap(), g["pass_s"].as_f64().unwrap());
-    assert!(fps > 55.0 && pass_s >= 2.0, "{w}");
+    let frames_s = w["secs"].as_f64().unwrap() - pass_s;
+    let (lo, hi) = (
+        120.0 / (frames_s + 0.1) - 0.05,
+        120.0 / (frames_s - 0.1) + 0.05,
+    );
+    assert!(fps >= lo && fps <= hi && pass_s >= 2.0, "{lo} {hi}: {w}");
     assert_eq!(fs::metadata(&dst).unwrap().len(), 120_000);
     // a still: its one frame searched
     let s = still_answer(

@@ -1,7 +1,9 @@
-//! Help, by the rail's places: Keyboard and mouse (every place's keys, [`KEYS`]), a page per place ([`guide`]: headed
+//! Help, by the rail's places: Keyboard and mouse (every place's keys, [`KEYS`], with the menus' commands' from their
+//! table, `menu::help_rows`), a page per place ([`guide`]: headed
 //! paragraphs, the place's keys beside them) and About: versions, the licences of every bundled model and table with
-//! what is known about their training data (texts from `crates/*/models/`), and of the fonts (`fonts/`). The texts
-//! here are source text, looked up where they show (`l10n`); a text's `{cmd}` is the shortcuts' modifier.
+//! what is known about their training data (texts from `crates/*/models/`), of the fonts (`fonts/`) and, on macOS, of
+//! what x5desk.app carries besides (Syphon.framework, our OBS plugin). The texts here are source text, looked up where
+//! they show (`l10n`); a text's `{cmd}` is the shortcuts' modifier.
 
 use crate::{l10n::t, theme::*};
 use eframe::egui::{
@@ -114,19 +116,28 @@ impl Page {
     fn title(self) -> &'static str {
         PAGES[self as usize].1
     }
+
+    /// Its hook name (`help=`, the hook's `help: page <name>`).
+    pub fn name(self) -> &'static str {
+        PAGES[self as usize].3
+    }
 }
 
 /// The test hook's `help=<page>[:<row>]`: the page by its hook name (today's or one of [`OLD`]) or title, else Keys;
-/// the first of About's rows (models, then fonts) whose name holds `row`, any case.
+/// the first of About's rows (models, then fonts, then the libraries on macOS) whose name holds `row`, any case.
 fn hook(h: &str) -> (Page, Option<usize>) {
     let (p, r) = h.split_once(':').map_or((h, None), |(p, r)| (p, Some(r)));
-    let mut names = MODELS.iter().map(|m| m.0).chain(FONTS.iter().map(|f| f.0));
+    let names = MODELS.iter().map(|m| m.0).chain(FONTS.iter().map(|f| f.0));
+    #[cfg(target_os = "macos")]
+    let names = names.chain(LIBS.iter().map(|l| l.0));
+    let mut names = names;
     let r = r.and_then(|r| names.position(|n| n.to_lowercase().contains(&r.to_lowercase())));
     (Page::parse(p).unwrap_or(Page::Keys), r)
 }
 
-/// Place (a page's title, or the window), keys, what.
-const KEYS: [(&str, &str, &str); 31] = [
+/// Place (a page's title, or the window), keys, what: the keys of no menu command (those are the table's,
+/// `menu::help_rows`, on the cards beside these).
+const KEYS: [(&str, &str, &str); 28] = [
     ("Library", "Click", "Select an item"),
     (
         "Library",
@@ -176,8 +187,6 @@ const KEYS: [(&str, &str, &str); 31] = [
         "K",
         "Reframing key at the playhead from the viewer's view",
     ),
-    ("Edit", concat!(cmd!(), "+Z"), "Undo"),
-    ("Edit", concat!(cmd!(), "+Shift+Z, ", cmd!(), "+Y"), "Redo"),
     ("Edit", "← / →", "Playhead one frame back / forward"),
     ("Edit", "Shift+← / →", "Playhead one second back / forward"),
     (
@@ -193,7 +202,7 @@ const KEYS: [(&str, &str, &str); 31] = [
     (
         "Camera",
         "Space",
-        "Press the shutter (no field or button focused)",
+        "Press the shutter (no field or button focused, no menu open)",
     ),
     (
         "Camera",
@@ -219,11 +228,6 @@ const KEYS: [(&str, &str, &str); 31] = [
         "Window",
         "Drop a file",
         "Open it (on Edit: a recording onto the timeline, a music file as the music)",
-    ),
-    (
-        "Window",
-        concat!(cmd!(), "+Plus / ", cmd!(), "+Minus / ", cmd!(), "+0"),
-        "Make the interface larger / smaller / normal",
     ),
     (
         "Window",
@@ -275,7 +279,9 @@ fn guide(p: Page) -> Guide {
                     "Cards",
                     "When the X5 is plugged in as a USB disk (mass storage) or its card is in a reader, and the \
                      desktop mounts it, it shows under Card reader. Import copies the picked items into the download \
-                     folder; an interrupted import resumes. Open from the card shows one where it is.",
+                     folder; an interrupted import resumes. Open from the card shows one where it is. When an agent \
+                     opens a card through this window, the Library shows it and says so (not for a card it shows by \
+                     itself); Back to the camera shows the camera's files again.",
                 ),
                 (
                     "Picture search",
@@ -353,6 +359,15 @@ fn guide(p: Page) -> Guide {
                      audio, and the cuts land on its beats.",
                 ),
                 (
+                    "Agents",
+                    "With the Player tier on (Settings › AI agents), an agent can open a recording in the Viewer in \
+                     place of the file open, seek, play, pause, turn the view and take pictures of it. Its file shows \
+                     Opened by an agent under the name until you open a file yourself, that one too; the place you are \
+                     on stays (in the Library the Viewer shows the file in place of the list) and the window does not \
+                     come forward, and the file does not join your recent files. While a live output streams the \
+                     Viewer, agents can only take its picture.",
+                ),
+                (
                     "Grab still",
                     "Grab still makes a JPEG of the frame as shown (the view, or the 360 frame with the whole sphere \
                      showing) at once, with the JPEG quality and noise reduction set under Still of this frame in \
@@ -388,11 +403,11 @@ fn guide(p: Page) -> Guide {
                 (
                     "Size and queue",
                     "The footer estimates the size from the bitrate, the audio's (the camera's AAC as it is copied, \
-                     or the filtered mix as it is encoded) and the length (none at constant quality; how much of it \
-                     is audio), shows the disk's free space (in red when the file would not fit), and gives a time \
-                     once an export like it has run since x5desk started. Export queues the job in Activity and \
-                     closes the sheet, so you can keep working; Cancel, the close button and Escape close it and put \
-                     back what you changed in it.",
+                     or the mix as it is encoded: the filtered audio's, and 360° audio's, which is mixed to stereo) \
+                     and the length (none at constant quality; how much of it is audio), shows the disk's free space \
+                     (in red when the file would not fit), and gives a time once an export like it has run since \
+                     x5desk started. Export queues the job in Activity and closes the sheet, so you can keep \
+                     working; Cancel, the close button and Escape close it and put back what you changed in it.",
                 ),
                 (
                     "What the sheet keeps",
@@ -410,10 +425,12 @@ fn guide(p: Page) -> Guide {
                 (
                     "Timeline",
                     "Edit on the rail holds the editor. Drag recordings from Media onto the timeline, or \
-                     double-click one to append it (Media lists the timeline's recordings, then the Library's recent \
-                     and downloaded ones; + adds a file). Trim clips at their edges, split them at the playhead (S), \
-                     reorder them by dragging, delete the selected one (Delete); a clip's menu (right click) moves, \
-                     splits, duplicates or deletes it. Click the project's name for New, Open, Save and Save as.",
+                     double-click one to append it (Media lists the timeline's recordings, then those downloaded and \
+                     those you opened in the Library, which File › Open Recent › Clear Menu leaves there; + adds a \
+                     file). Trim clips at their edges, split them at the playhead (S), reorder them by dragging, \
+                     delete the selected one (Delete); a clip's menu (right click) moves, splits, duplicates or \
+                     deletes it. Click the project's name for New, Open, Save and Save as. With changes not saved, \
+                     New, Open and closing x5desk ask first: Save, Don't Save or Cancel.",
                 ),
                 (
                     "Clip and Reframe",
@@ -535,6 +552,17 @@ fn guide(p: Page) -> Guide {
                     "The camera's album and a mounted card show in the Library; their downloads and imports run in \
                      Activity.",
                 ),
+                (
+                    "Agents and the camera",
+                    "While agents work through this window they share its camera. Disconnect while a recording an \
+                     agent started runs asks first: Stop it and disconnect pauses agents until Resume in Activity, \
+                     stops that recording, then disconnects; Cancel leaves it all as it was. If the recording ends \
+                     while it asks, x5desk disconnects as asked. Unplugging the camera cannot ask: the recording runs \
+                     on in the camera. While an agent takes a photo, its self-timer too, the shutter says so; while \
+                     an agent deletes files on the camera, the bar with its battery and card says how many. While an \
+                     agent's own x5desk mcp still has the camera, finishing a job, the screen says so; this window \
+                     takes the camera over once it is done.",
+                ),
             ],
         ),
         Page::Stream => (
@@ -547,16 +575,32 @@ fn guide(p: Page) -> Guide {
                      preview, or its Webcam Mode with its microphone. A source that isn't running says where to \
                      start it.",
                 ),
+                #[cfg(not(target_os = "macos"))]
                 (
                     "Outputs",
                     "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate), the \
                      OBS source (add \"X5 Camera (x5desk)\" in OBS, plugin x5desk-obs.so; frames arrive without \
-                     copies) and the PipeWire camera (other apps see it as a camera). Stop ends them all. OBS and \
-                     the PipeWire camera are Linux only. On the OBS card, Background behind the person makes the view \
+                     copies) and the PipeWire camera (other apps see it as a camera). Stop ends them all. The \
+                     PipeWire camera is Linux only. On the OBS card, Background behind the person makes the view \
                      source transparent around the person the view follows, or blurs the rest; put your own \
                      background under it in OBS. It works while live and following someone; the preview then shows \
                      the view source as OBS gets it (Transparent over a checkerboard), unless RTMP is on: then it \
                      shows RTMP's picture. Its label says which.",
+                ),
+                #[cfg(target_os = "macos")]
+                (
+                    "Outputs",
+                    "Switch the outputs on, then Go live: RTMP (server URL, stream key, size, rate, bitrate), the \
+                     OBS source (add \"X5 Camera (x5desk)\" in OBS, our plugin x5desk-obs.plugin, which Install in \
+                     OBS on its card puts into OBS; restart OBS then. Frames arrive without copies, with the \
+                     Player's sound in sync, on OBS's OpenGL or Metal renderer), Syphon (for OBS's Syphon Client and \
+                     other Syphon apps: pick [x5desk] view or [x5desk] 360; no sound; keep OBS on its OpenGL renderer \
+                     for it) and the PipeWire camera, which is Linux only. Stop ends them all. On the OBS card, \
+                     Background behind the person makes the view transparent around the person the view follows, or \
+                     blurs the rest, on the OBS source and on Syphon alike (on a Syphon Client source turn on Allow \
+                     Transparency); put your own background under it in OBS. It works while live and following \
+                     someone; the preview then shows the view as OBS gets it (Transparent over a checkerboard), unless \
+                     RTMP is on: then it shows RTMP's picture. Its label says which.",
                 ),
                 (
                     "Preview and following",
@@ -599,8 +643,30 @@ fn guide(p: Page) -> Guide {
                 ),
                 (
                     "Agents' jobs",
-                    "Agents' jobs run in x5desk mcp, apart from the window: Cancel stops one there. They write only \
-                     into the agent folder; what agents may do is set in Settings › AI agents.",
+                    "Agents' jobs run through this window while it is open, else in an agent's own x5desk mcp: \
+                     Cancel stops one there. They write only into the agent folder; what agents may do is set in \
+                     Settings › AI agents.",
+                ),
+                (
+                    "Agents",
+                    "At the top of Agents: who hosts agents (this window, with its camera session and GPU, and how \
+                     many are connected; an agent's x5desk mcp finishing a job first, with Take over now, which \
+                     cancels that job; Retry after this window could not host). Pause agents while this window is open \
+                     refuses their new requests until Resume, while what runs goes on; to stop them for good, switch \
+                     their tiers off in Settings › AI agents. Stop agents' jobs asks first, then pauses agents, \
+                     cancels their renders and downloads (a download keeps what it fetched) and stops a recording an \
+                     agent started; nothing an agent asked for just before begins after that. Recent calls lists the \
+                     last 20 requests to this window's host, agents' and your own Cancel in Activity, passwords \
+                     masked; Show log shows the agents' log file.",
+                ),
+                (
+                    "Quitting",
+                    "Closing x5desk while your exports, a live output, or an agent's render or recording still run \
+                     asks first and lists them: Quit when done (agents get no new requests meanwhile, and x5desk quits \
+                     once they end; the live outputs stop then), Quit now (they end, your exports and the live \
+                     outputs too) or Cancel; with only live outputs running, Quit now or Cancel. Agents' downloads go \
+                     on when an agent next uses x5desk. A project with changes not saved is asked about first: Save, \
+                     Don't Save or Cancel.",
                 ),
                 (
                     "Where files go",
@@ -659,9 +725,14 @@ fn guide(p: Page) -> Guide {
                 ),
                 (
                     "AI agents",
-                    "What an agent may do through x5desk mcp, tier by tier (read, local, camera, delete, untested), \
-                     as x5desk mcp enable sets it; a server running picks a change up within 2 s. Copy gives the \
-                     command that adds x5desk to Claude Code.",
+                    "What an agent may do through x5desk mcp, tier by tier (read, local, camera, delete, untested, \
+                     player), as x5desk mcp enable sets it; a server running picks a change up within 2 s. Player lets \
+                     agents open files in the Viewer, play, seek, turn the view and see its picture, only while this \
+                     window is open (Help › Viewer › Agents); an older x5desk mcp does not know it (the card says so \
+                     while it is on). A tier a later x5desk wrote that this one does not know is named and left as it \
+                     is. While this window is open agents work through it; the line under the text says who hosts \
+                     them, with Take over now while an agent's x5desk mcp finishes a job first and Retry after this \
+                     window could not host. Copy gives the command that adds x5desk to Claude Code.",
                 ),
                 #[cfg(not(target_os = "macos"))]
                 (
@@ -839,6 +910,29 @@ const FONTS: [(&str, &str, &str, &str); 2] = [
         "timecodes, numbers and paths",
         "2.304, JetBrains/JetBrainsMono; Copyright 2020 The JetBrains Mono Project Authors",
         include_str!("../fonts/LICENSE-jetbrains-mono"),
+    ),
+];
+
+/// What x5desk.app carries besides (macOS): name, what it serves, licence, version, source and copyright; licence
+/// text (packaging/macos/syphon.sh checks Syphon's against the source's; the plugin's is crate obs's own).
+#[cfg(target_os = "macos")]
+const LIBS: [(&str, &str, &str, &str, &str); 2] = [
+    (
+        "Syphon",
+        "the Syphon output (live)",
+        "BSD-3-Clause AND BSD-2-Clause",
+        "Syphon.framework built from Syphon/Syphon-Framework at f476167; Copyright 2010 bangnoise (Tom Butterworth) & \
+         vade (Anton Marini), its Metal parts 2020-2023 Maxime Touroute & Philippe Chaurand (millumin.com), bangnoise \
+         & vade",
+        include_str!("../../live/LICENSE-syphon"),
+    ),
+    (
+        "x5desk-obs.plugin",
+        "the OBS source plugin, inside x5desk.app: Install in OBS copies it into OBS (obs)",
+        "GPL-2.0-or-later",
+        "built from this x5desk's source, crate crates/obs (with crate live's obs.rs, obs_mach.rs and obs_unix.rs), \
+         public at github.com/anlumo/x5desk; Copyright 2026 Andreas Monitzer",
+        include_str!("../../obs/LICENSE"),
     ),
 ];
 
@@ -1027,7 +1121,7 @@ impl Help {
             keys(ui);
             return;
         }
-        let keys = KEYS.iter().any(|k| k.0 == title);
+        let keys = !rows(Some(title)).is_empty();
         if keys && w >= 420.0 + 24.0 + 260.0 {
             let aw = (w - 24.0 - 740.0).clamp(260.0, 340.0);
             let tw = (w - 24.0 - aw).min(740.0);
@@ -1040,7 +1134,7 @@ impl Help {
                 });
                 ui.allocate_ui_with_layout(vec2(aw, 0.0), col, |ui| {
                     ui.set_width(aw);
-                    if card(ui, head, title, true) {
+                    if card(ui, head, Some(title), true) {
                         self.page = Page::Keys
                     }
                 });
@@ -1050,7 +1144,7 @@ impl Help {
             text(ui);
             if keys {
                 ui.add_space(14.0);
-                if card(ui, head, title, true) {
+                if card(ui, head, Some(title), true) {
                     self.page = Page::Keys
                 }
             }
@@ -1190,6 +1284,21 @@ impl Help {
                 .collect();
             let head = ["Font", "Used for", "License", "Version and source"];
             self.table(ui, head, &rows, MODELS.len());
+        });
+        #[cfg(target_os = "macos")]
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(t("Bundled libraries"))
+                    .font(semibold(15.0))
+                    .color(TEXT),
+            );
+            let rows: Vec<Row> = (LIBS.iter())
+                .map(|l| Row(l.0, t(l.1), l.2, t(l.3), false, None, "", l.4))
+                .collect();
+            let head = ["Library", "Used for", "License", "Version and source"];
+            self.table(ui, head, &rows, MODELS.len() + FONTS.len());
         });
     }
 
@@ -1333,14 +1442,15 @@ impl Help {
     }
 }
 
-/// Every place's keys, a card each, in two columns when they fit; the window's last.
+/// Every place's keys, a card each, in two columns when they fit; the window's, then the menu commands' last.
 fn keys(ui: &mut Ui) {
-    let mut places: Vec<&str> = vec![];
+    let mut places: Vec<Option<&str>> = vec![];
     for k in KEYS {
-        if !places.contains(&k.0) {
-            places.push(k.0)
+        if !places.contains(&Some(k.0)) {
+            places.push(Some(k.0))
         }
     }
+    places.push(None);
     let n = if ui.available_width() >= 2.0 * 300.0 + 16.0 {
         2
     } else {
@@ -1349,13 +1459,36 @@ fn keys(ui: &mut Ui) {
     ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
     ui.columns(n, |c| {
         // each card into the shorter column
-        let mut rows = [0; 2];
-        for w in places {
-            let i = (n == 2 && rows[1] < rows[0]) as usize;
-            rows[i] += 2 + KEYS.iter().filter(|k| k.0 == w).count();
-            card(&mut c[i], w, w, false);
+        let mut h = [0; 2];
+        for p in places {
+            let i = (n == 2 && h[1] < h[0]) as usize;
+            h[i] += 2 + rows(p).len();
+            card(&mut c[i], p.unwrap_or(MENU), p, false);
         }
     });
+}
+
+/// The Keys page's card of the menus' commands' keys.
+const MENU: &str = "Menu commands";
+
+/// A keys card's rows, key and what (source texts): `place`'s own ([`KEYS`]), then the menus' commands' with it
+/// (`menu::help_rows`, built once: Undo and Redo on Edit's; on macOS their first key as the bar shows it,
+/// `menu::mac::relabel`); with none the menus' commands' of no place (Keys page's last card).
+fn rows(place: Option<&str>) -> Vec<(String, &'static str)> {
+    static MENU: std::sync::LazyLock<Vec<crate::menu::Row>> =
+        std::sync::LazyLock::new(|| crate::menu::help_rows(crate::menu::OS));
+    let own = (KEYS.iter())
+        .filter(|k| Some(k.0) == place)
+        .map(|k| (t(k.1).to_string(), k.2));
+    // macOS: the keys as the bar shows them, AppKit's localisation for the keyboard layout included
+    #[cfg(target_os = "macos")]
+    let shown = |r: &crate::menu::Row| crate::menu::mac::relabel(r.id, &r.keys);
+    #[cfg(not(target_os = "macos"))]
+    let shown = |_: &crate::menu::Row| None;
+    let menu = (MENU.iter())
+        .filter(|r| r.tag == place)
+        .map(|r| (shown(r).unwrap_or_else(|| r.keys.clone()), r.title));
+    own.chain(menu).collect()
 }
 
 /// `s` wrapped in a column `w` wide.
@@ -1366,10 +1499,11 @@ fn cell(ui: &mut Ui, w: f32, s: impl Into<egui::WidgetText>) {
     });
 }
 
-/// The design's keys card: `head` in small caps over `place`'s keys; `more`: the link to every place's keys, true
-/// when clicked.
-fn card(ui: &mut Ui, head: &str, place: &str, more: bool) -> bool {
+/// The design's keys card: `head` in small caps over `place`'s keys ([`rows`]; none: the menus' commands'); `more`: the
+/// link to every place's keys, true when clicked.
+fn card(ui: &mut Ui, head: &str, place: Option<&str>, more: bool) -> bool {
     let mut go = false;
+    let rows = rows(place);
     egui::Frame::new()
         .fill(SURFACE)
         .stroke((1.0, DIVIDER))
@@ -1382,10 +1516,10 @@ fn card(ui: &mut Ui, head: &str, place: &str, more: bool) -> bool {
             let w = ui.available_width();
             let mono = FontId::monospace(12.0);
             // the keys' column as wide as its widest, at most two fifths of the card
-            let kw = (KEYS.iter().filter(|k| k.0 == place))
+            let kw = (rows.iter())
                 .map(|k| {
                     ui.painter()
-                        .layout_no_wrap(t(k.1).into(), mono.clone(), TEXT)
+                        .layout_no_wrap(k.0.clone(), mono.clone(), TEXT)
                         .size()
                         .x
                 })
@@ -1394,17 +1528,24 @@ fn card(ui: &mut Ui, head: &str, place: &str, more: bool) -> bool {
                 .ceil();
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = vec2(14.0, 8.0);
-                for (_, k, d) in KEYS.iter().filter(|k| k.0 == place) {
+                for (k, d) in &rows {
                     ui.horizontal_top(|ui| {
-                        cell(ui, kw, RichText::new(t(k)).font(mono.clone()).color(TEXT));
+                        cell(ui, kw, RichText::new(k).font(mono.clone()).color(TEXT));
                         let s = RichText::new(t(d)).size(12.0).color(SECOND);
                         ui.add(Label::new(s).wrap());
                     });
                 }
             });
-            if place == "Edit" {
-                let s = "The editor's keys act while no text field has the focus.";
-                ui.add(Label::new(RichText::new(t(s)).size(12.0).color(QUIET)).wrap());
+            let note = match place {
+                Some("Viewer") => "The Viewer's keys act while no field or button has the focus and no menu is open.",
+                Some("Edit") => {
+                    "The keys without {cmd} act while no field or button has the focus and no menu is open; in a \
+                     text field {cmd}+Z and {cmd}+Shift+Z undo and redo the typing."
+                }
+                _ => "",
+            };
+            if !note.is_empty() {
+                ui.add(Label::new(RichText::new(para(note)).size(12.0).color(QUIET)).wrap());
             }
             if more {
                 let s = RichText::new(t("Every place's keys: Keyboard and mouse"))
@@ -1442,8 +1583,8 @@ fn small(ui: &mut Ui, s: &str, on: bool) -> egui::Response {
 mod tests {
     use super::*;
 
-    /// Every place of the rail has its page, every page its text, every hook name of before its page, every model its
-    /// licence text.
+    /// Every place of the rail has its page, every page its text, every hook name of before its page, every model, font
+    /// and library its licence text.
     #[test]
     fn pages() {
         assert_eq!(Page::parse("about"), Some(Page::About));
@@ -1505,20 +1646,90 @@ mod tests {
         for f in &FONTS {
             assert!(f.3.contains("SIL OPEN FONT LICENSE Version 1.1"), "{}", f.0);
         }
+        // Syphon's notice: its License.txt (3-clause) and the Metal files' header (2-clause), as the column says
+        #[cfg(target_os = "macos")]
+        for k in [
+            "Copyright 2010 bangnoise",
+            "Copyright 2020-2023 Maxime Touroute",
+            "in binary form",
+        ] {
+            assert!(LIBS[0].4.contains(k), "{k}");
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(LIBS[0].2, "BSD-3-Clause AND BSD-2-Clause");
+        // the OBS plugin x5desk.app carries: built from crate obs (the column names the crate), the GPL, its full
+        // text, where its source is
+        #[cfg(target_os = "macos")]
+        {
+            let p = &LIBS[1];
+            assert_eq!((p.0, p.2), ("x5desk-obs.plugin", "GPL-2.0-or-later"));
+            assert!(p.1.ends_with(" (obs)"), "{}", p.1);
+            assert!(
+                p.3.contains("github.com/anlumo/x5desk") && p.3.contains("crates/obs"),
+                "{}",
+                p.3
+            );
+            assert!(
+                p.4.contains("GNU GENERAL PUBLIC LICENSE") && p.4.contains("Version 2, June 1991")
+            );
+            assert!(p.4.contains("END OF TERMS AND CONDITIONS") && p.4.len() > 17000);
+        }
+        // the Stream page as this system has it: on macOS our plugin and Syphon, no Linux plugin, only the camera
+        // Linux only
+        let stream = guide(Page::Stream)
+            .2
+            .iter()
+            .map(|p| p.1)
+            .collect::<String>();
+        assert!(stream.contains("X5 Camera (x5desk)"));
+        let mac = [
+            "x5desk-obs.plugin",
+            "Install in OBS",
+            "on OBS's OpenGL or Metal renderer",
+            "Syphon Client",
+            "[x5desk] view",
+            "Allow Transparency",
+            "the PipeWire camera, which is Linux only",
+        ];
+        for k in mac {
+            assert_eq!(stream.contains(k), cfg!(target_os = "macos"), "{k}");
+        }
+        for k in ["x5desk-obs.so", "The PipeWire camera is Linux only."] {
+            assert_eq!(stream.contains(k), !cfg!(target_os = "macos"), "{k}");
+        }
+        for k in [
+            "macOS Audio Capture",
+            "OBS and the PipeWire camera are Linux only",
+        ] {
+            assert!(!stream.contains(k), "{k}");
+        }
         assert!(env!("X5_DEPS").contains("eframe 0.37"));
     }
 
-    /// The shortcuts name the modifier egui's `command` is on this system, the keys table and the texts alike.
+    /// The shortcuts name the modifier egui's `command` is on this system, the keys table and the texts alike, and the
+    /// menus' rows (`menu::help_rows`) the one of each OS.
     #[test]
     fn modifier() {
         let (on, off) = match cfg!(target_os = "macos") {
             true => ("Cmd+", "Ctrl+"),
             false => ("Ctrl+", "Cmd+"),
         };
+        // Undo's row is the menus' (their table's), on the Edit card
         assert!(
-            KEYS.iter()
-                .any(|k| k.1 == format!("{on}Z") && k.2 == "Undo")
+            rows(Some("Edit"))
+                .iter()
+                .any(|k| k.0 == format!("{on}Z") && k.1 == "Undo")
         );
+        use crate::menu::Os;
+        for (os, off) in [
+            (Os::Mac, "Ctrl+"),
+            (Os::Linux, "Cmd+"),
+            (Os::Windows, "Cmd+"),
+        ] {
+            for r in &crate::menu::help_rows(os) {
+                assert!(!r.keys.contains(off), "{os:?}: {r:?}");
+            }
+        }
         let texts: Vec<String> = (PAGES.iter())
             .flat_map(|p| {
                 let (a, b, c) = guide(p.0);
@@ -1539,11 +1750,150 @@ mod tests {
         assert!((guide(Page::Library).2.iter()).any(|t| para(t.1).contains(&format!("{on}click"))));
     }
 
+    /// The menus' commands on Help's cards (`menu::help_rows`), for each OS: exactly the table's items whose key there
+    /// has Cmd, Ctrl, Control or Alt, or is a function key, with its second keys (Shift alone, as Shift+←, is none of
+    /// them), on macOS AppKit's own items of the bar too (Hide, Hide Others, Minimize) and x5desk Help's row saying
+    /// what Cmd-? does there, elsewhere F10's row, which opens the logo's menu; no key of theirs on a card twice, nor
+    /// on a card beside a row of its own (`KEYS`); Undo and Redo on the Edit card, the rest on the Keys page's Menu
+    /// commands card.
+    #[test]
+    fn menu_card() {
+        use crate::menu::{Cmd, F10, HELP_MAC, Os, help_rows, items};
+        for os in [Os::Mac, Os::Linux, Os::Windows] {
+            let mut rows = help_rows(os);
+            let mac = os == Os::Mac;
+            // off macOS F10's, the logo's menu, last: no item's
+            if !mac {
+                let r = rows.pop().unwrap();
+                assert_eq!(
+                    (r.keys.as_str(), r.title, r.tag),
+                    ("F10", "Open the menu", None)
+                );
+            }
+            assert!(rows.iter().all(|r| r.id != F10.0), "{os:?}");
+            // the rows as a multiset: each such item's title once (macOS's Help row its own), with its key first
+            let title = |i: &crate::menu::Item| match i.cmd() {
+                Some(Cmd::Help) if mac => HELP_MAC,
+                _ => i.title,
+            };
+            let mut want: Vec<(&str, String)> = items()
+                .filter(|i| !i.mac_only || mac)
+                .filter_map(|i| Some((title(i), i.keys.on(os).filter(|k| !k.bare())?.text(os))))
+                .collect();
+            let mut got: Vec<(&str, String)> = (rows.iter())
+                .map(|r| (r.title, r.keys.split(", ").next().unwrap().to_string()))
+                .collect();
+            want.sort();
+            got.sort();
+            assert_eq!(got, want, "{os:?}: {rows:#?}");
+            let row = |t: &str| {
+                rows.iter()
+                    .find(|r| r.title == t)
+                    .unwrap_or_else(|| panic!("{t}"))
+            };
+            let (z, y) = if mac {
+                ("Cmd+Z", "Cmd+Shift+Z, Cmd+Y")
+            } else {
+                ("Ctrl+Z", "Ctrl+Shift+Z, Ctrl+Y")
+            };
+            assert_eq!(
+                (row("Undo").keys.as_str(), row("Undo").tag),
+                (z, Some("Edit"))
+            );
+            assert_eq!(
+                (row("Redo").keys.as_str(), row("Redo").tag),
+                (y, Some("Edit"))
+            );
+            let (full, help) = if mac {
+                ("Control+Cmd+F", "Cmd+?")
+            } else {
+                ("F11", "F1")
+            };
+            assert_eq!(row("Enter Full Screen").keys, full);
+            assert_eq!(row(if mac { HELP_MAC } else { "x5desk Help" }).keys, help);
+            let refresh = if mac { "Cmd+R" } else { "Ctrl+R, F5" };
+            assert_eq!(row("Refresh").keys, refresh);
+            // Find… on the Menu commands card
+            let find = if mac { "Cmd+F" } else { "Ctrl+F" };
+            assert_eq!((row("Find…").keys.as_str(), row("Find…").tag), (find, None));
+            assert_eq!(
+                row("Zoom In").keys,
+                if mac {
+                    "Cmd+Plus, Cmd+="
+                } else {
+                    "Ctrl+Plus, Ctrl+="
+                }
+            );
+            assert!(
+                rows.iter()
+                    .all(|r| r.tag.is_none() || r.tag == Some("Edit"))
+            );
+            // AppKit's rows on macOS alone (the bar's Hide, Hide Others, Minimize); no plain key (Delete, Space, ←,
+            // Shift+←)
+            let appkit = [
+                ("Hide x5desk", "Cmd+H"),
+                ("Hide Others", "Option+Cmd+H"),
+                ("Minimize", "Cmd+M"),
+            ];
+            for (t, k) in appkit {
+                match mac {
+                    true => assert_eq!((row(t).keys.as_str(), row(t).tag), (k, None)),
+                    false => assert!(rows.iter().all(|r| r.title != t), "{os:?}: {t}"),
+                }
+            }
+            for t in ["Delete", "Play", "Back One Second", "Take Photo"] {
+                assert!(rows.iter().all(|r| r.title != t), "{t}");
+            }
+            // each row names its item
+            for r in &rows {
+                assert!(crate::menu::find(r.id).is_some(), "{r:?}");
+            }
+        }
+        // per card on this OS: the menus' keys once, and none of a row of the card's own
+        let split = |k: &str| -> Vec<String> {
+            k.split(", ")
+                .flat_map(|x| x.split(" / "))
+                .map(String::from)
+                .collect()
+        };
+        let mut places: Vec<Option<&str>> = KEYS.iter().map(|k| Some(k.0)).collect();
+        places.push(None);
+        for p in places {
+            let own: Vec<String> = KEYS
+                .iter()
+                .filter(|k| Some(k.0) == p)
+                .flat_map(|k| split(k.1))
+                .collect();
+            let mut seen = std::collections::HashSet::new();
+            for r in crate::menu::help_rows(crate::menu::OS)
+                .iter()
+                .filter(|r| r.tag == p)
+            {
+                for k in split(&r.keys) {
+                    assert!(!own.contains(&k) && seen.insert(k.clone()), "{p:?}: {k}");
+                }
+            }
+        }
+        let edit: Vec<&str> = rows(Some("Edit")).iter().map(|r| r.1).collect();
+        assert!(edit.contains(&"Undo") && edit.contains(&"Redo"), "{edit:?}");
+        assert!(rows(None).iter().any(|r| r.1 == "Save Project"));
+    }
+
     /// The test hook's page names and About's rows: today's, the old ones mapped, a model or font by part of its name.
     #[test]
     fn hooks() {
         assert_eq!(hook("about:TinyCLIP"), (Page::About, Some(7)));
         assert_eq!(hook("about:inter"), (Page::About, Some(MODELS.len())));
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            hook("about:syphon"),
+            (Page::About, Some(MODELS.len() + FONTS.len()))
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            hook("about:x5desk-obs"),
+            (Page::About, Some(MODELS.len() + FONTS.len() + 1))
+        );
         assert_eq!(hook("viewer"), (Page::Viewer, None));
         assert_eq!(hook("lab"), (Page::Edit, None));
         assert_eq!(hook(""), (Page::Keys, None));

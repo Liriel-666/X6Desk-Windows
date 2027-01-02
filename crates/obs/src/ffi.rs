@@ -1,5 +1,6 @@
-//! Hand-written libobs 32.x declarations: only what the plugin uses. Every layout and constant here is checked
-//! against the installed headers by `tests::layout`, which compiles a C program with `offsetof` / `sizeof`.
+//! Hand-written libobs 32.x (Linux) and 33.x (macOS) declarations: only what the plugin uses. Every layout and constant
+//! here is checked against libobs's headers by `tests::layout`, which compiles a C program with `offsetof` / `sizeof`
+//! (Linux: the installed headers; macOS: obs-studio's source, `X5_OBS_SRC`).
 #![allow(non_camel_case_types)]
 use std::ffi::{c_char, c_int, c_void};
 
@@ -12,6 +13,7 @@ pub enum gs_texture_t {}
 pub enum gs_effect_t {}
 pub enum gs_eparam_t {}
 /// `typedef void gs_sync_t`
+#[cfg(target_os = "linux")]
 pub type gs_sync_t = c_void;
 
 pub type Cb = unsafe extern "C" fn(*mut c_void);
@@ -36,8 +38,13 @@ pub struct SourceInfo {
     pub hide: Option<Cb>,
     pub video_tick: Option<unsafe extern "C" fn(*mut c_void, f32)>,
     pub video_render: Option<unsafe extern "C" fn(*mut c_void, *mut gs_effect_t)>,
-    /// filter_video … audio_mix
-    pub _b: [Option<Cb>; 20],
+    /// filter_video … filter_remove
+    pub _b: [Option<Cb>; 11],
+    /// passed to `get_name`; `obs_shutdown` calls `free_type_data(type_data)` first, when both are set
+    pub type_data: *mut c_void,
+    pub free_type_data: Option<Cb>,
+    /// audio_render … audio_mix
+    pub _c: [Option<Cb>; 7],
     pub icon_type: c_int,
 }
 
@@ -53,6 +60,7 @@ pub struct Audio {
 }
 
 /// `struct vec4`
+#[cfg(target_os = "linux")]
 #[repr(C, align(16))]
 pub struct Vec4(pub [f32; 4]);
 
@@ -66,22 +74,38 @@ pub const OBS_COMBO_FORMAT_STRING: c_int = 3;
 pub const OBS_TEXT_DEFAULT: c_int = 0;
 pub const OBS_TEXT_INFO: c_int = 3;
 pub const OBS_EFFECT_DEFAULT: c_int = 0;
+#[cfg(target_os = "macos")]
+pub const OBS_EFFECT_DEFAULT_RECT: c_int = 1;
 pub const AUDIO_FORMAT_FLOAT: c_int = 4;
+#[cfg(target_os = "linux")]
 pub const GS_R8: c_int = 2;
+#[cfg(target_os = "linux")]
 pub const GS_RGBA: c_int = 3;
+#[cfg(target_os = "linux")]
 pub const GS_BGRA: c_int = 5;
+#[cfg(target_os = "linux")]
 pub const GS_R8G8: c_int = 18;
+#[cfg(target_os = "macos")]
+pub const GS_DEVICE_OPENGL: c_int = 1;
+#[cfg(target_os = "macos")]
+pub const GS_DEVICE_METAL: c_int = 3;
 pub const LOG_WARNING: c_int = 200;
 pub const LOG_INFO: c_int = 300;
 /// The libobs API the FFI is written against, which `obs_module_ver` declares: libobs refuses a module whose major.minor
-/// is newer than its own and loads older ones, so this is the oldest OBS the plugin loads in.
+/// is newer than its own and loads older ones, so this is the oldest OBS the plugin loads in (macOS: OBS 33, the oldest
+/// there).
+#[cfg(target_os = "linux")]
 pub const LIBOBS_API_VER: u32 = 32 << 24 | 2 << 16 | 2;
+#[cfg(target_os = "macos")]
+pub const LIBOBS_API_VER: u32 = 33 << 24;
 
-#[link(name = "obs")]
+// macOS: no libobs to link; its symbols resolve in OBS at load (build.rs)
+#[cfg_attr(target_os = "linux", link(name = "obs"))]
 unsafe extern "C" {
     pub fn obs_register_source_s(info: *const SourceInfo, size: usize);
+    // tests log and take the audio without libobs
+    #[cfg_attr(test, allow(dead_code))]
     pub fn blog(level: c_int, format: *const c_char, ...);
-    pub fn bfree(p: *mut c_void);
     pub fn os_gettime_ns() -> u64;
 
     pub fn obs_data_get_string(d: *mut obs_data_t, name: *const c_char) -> *const c_char;
@@ -112,26 +136,36 @@ unsafe extern "C" {
         cb: unsafe extern "C" fn(*mut obs_properties_t, *mut obs_property_t, *mut c_void) -> bool,
         data: *mut c_void,
     ) -> *mut obs_property_t;
+    // tests log and take the audio without libobs
+    #[cfg_attr(test, allow(dead_code))]
     pub fn obs_source_output_audio(s: *mut obs_source_t, a: *const Audio);
 
     pub fn obs_enter_graphics();
     pub fn obs_leave_graphics();
     pub fn obs_get_base_effect(e: c_int) -> *mut gs_effect_t;
+    pub fn gs_effect_get_param_by_name(
+        e: *const gs_effect_t,
+        name: *const c_char,
+    ) -> *mut gs_eparam_t;
+    pub fn gs_effect_set_texture(p: *mut gs_eparam_t, t: *mut gs_texture_t);
+    pub fn gs_effect_loop(e: *mut gs_effect_t, technique: *const c_char) -> bool;
+    pub fn gs_draw_sprite(t: *mut gs_texture_t, flip: u32, w: u32, h: u32);
+    pub fn gs_texture_destroy(t: *mut gs_texture_t);
+}
+
+// Linux only: the NV12 effect, the modifier lists, the DMA-BUF import and the sync objects (graphics.h has the last
+// three only under `__linux__` and the BSDs: OBS on macOS lacks them)
+#[cfg(target_os = "linux")]
+#[link(name = "obs")]
+unsafe extern "C" {
+    pub fn bfree(p: *mut c_void);
     pub fn gs_effect_create(
         src: *const c_char,
         file: *const c_char,
         err: *mut *mut c_char,
     ) -> *mut gs_effect_t;
     pub fn gs_effect_destroy(e: *mut gs_effect_t);
-    pub fn gs_effect_get_param_by_name(
-        e: *const gs_effect_t,
-        name: *const c_char,
-    ) -> *mut gs_eparam_t;
-    pub fn gs_effect_set_texture(p: *mut gs_eparam_t, t: *mut gs_texture_t);
     pub fn gs_effect_set_vec4(p: *mut gs_eparam_t, v: *const Vec4);
-    pub fn gs_effect_loop(e: *mut gs_effect_t, technique: *const c_char) -> bool;
-    pub fn gs_draw_sprite(t: *mut gs_texture_t, flip: u32, w: u32, h: u32);
-    pub fn gs_texture_destroy(t: *mut gs_texture_t);
     pub fn gs_flush();
     pub fn gs_texture_create_from_dmabuf(
         w: u32,
@@ -153,4 +187,11 @@ unsafe extern "C" {
     pub fn gs_sync_create() -> *mut gs_sync_t;
     pub fn gs_sync_destroy(s: *mut gs_sync_t);
     pub fn gs_sync_export_syncobj_timeline_point(s: *mut gs_sync_t, fd: c_int, point: u64) -> bool;
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    pub fn gs_get_device_type() -> c_int;
+    /// An IOSurfaceRef; the texture does not retain it.
+    pub fn gs_texture_create_from_iosurface(iosurf: *mut c_void) -> *mut gs_texture_t;
 }

@@ -16,9 +16,13 @@ use crate::{
     player::{Eye, FMT, Tgt},
 };
 use eframe::{egui, egui_wgpu::RenderState};
-use media::{aacenc, mjpeg::{self, Mjpeg}};
+use media::mjpeg::{self, Mjpeg};
+// V4L2 and the X5's microphone through ALSA: Linux only
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-use media::uvc::mic::{self, Mic};
+use media::{
+    aacenc,
+    uvc::mic::{self, Mic},
+};
 use std::{
     collections::VecDeque,
     fmt::Write,
@@ -40,6 +44,10 @@ pub enum Input {
     Uvc(u32, u32),
     File(PathBuf),
 }
+
+/// [`Input::Uvc`] opens here: V4L2 (64-bit Linux). Elsewhere the screens say so and don't start it.
+pub const UVC: bool = cfg!(all(target_os = "linux", target_pointer_width = "64"));
+pub const ONLY: &str = "Linux only: Webcam Mode's UVC capture goes through V4L2.";
 
 /// A decoded picture: RGBA, size, its number, when its JPEG arrived (CLOCK_MONOTONIC ns).
 struct Dec {
@@ -70,16 +78,17 @@ struct Sh {
     rep: u64,
     dec: Samples,
     err: Option<String>,
-    /// the microphone's AAC packets not handed out yet: per packet when its first frame came (CLOCK_MONOTONIC ns)
-    /// and its end in `ab`; their AudioSpecificConfig while it runs, why it does not; packets made, stretches lost
-    ai: Vec<(u64, usize)>,
+    /// the microphone's AAC packets not handed out yet: per packet when its first frame came (CLOCK_MONOTONIC ns;
+    /// None: the stream restarts, an empty one, `live::Source::audio`) and its end in `ab`; their AudioSpecificConfig
+    /// while it runs, why it does not; packets made, stretches lost
+    ai: Vec<(Option<u64>, usize)>,
     ab: Vec<u8>,
     asc: Option<[u8; 2]>,
     note: Option<String>,
     made: u64,
     lost: u64,
     /// every period it gave: when its first frame came, the samples
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
     raw: Vec<(u64, Vec<f32>)>,
 }
 
@@ -93,6 +102,27 @@ fn slack(s: &Sh) -> u64 {
         .iter()
         .max()
         .map_or(0, |&l| l.min(66_000_000))
+}
+
+/// A period's AAC packets of the microphone into `s`: `pi` per packet when its first frame came and its end in `pb`;
+/// `new`: the first period of a stream (its own encoder). A second nobody took (no output listens; 48 entries, a
+/// restart counted among them) goes. The outputs' decoder restarts before a new stream's packets and before those after
+/// a second gone: neither may decode on the overlap of the last packet it had.
+#[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
+fn put(s: &mut Sh, new: bool, pi: &[(u64, usize)], pb: &[u8]) {
+    let cut = s.ai.len() > 47;
+    if cut {
+        s.ai.clear();
+        s.ab.clear();
+    }
+    let o = s.ab.len();
+    if cut || new {
+        s.ai.push((None, o));
+    }
+    s.ab.extend_from_slice(pb);
+    s.ai.extend(pi.iter().map(|&(t, e)| (Some(t), o + e)));
+    s.lost += (new && s.made > 0) as u64;
+    s.made += pi.len() as u64;
 }
 
 /// AAC-LC of the microphone, kbit/s (stereo): the live outputs encode it again at their own rate.
@@ -123,16 +153,7 @@ fn mic(sh: &Arc<Mutex<Sh>>) -> Option<Mic> {
                     pi.push(((t0 as i64 + mic::ns(pts)) as u64, pb.len()));
                 });
                 let mut s = lock(&s2);
-                // a second nobody took (no output listens) is of no use
-                if s.ai.len() > 47 {
-                    s.ai.clear();
-                    s.ab.clear();
-                }
-                let o = s.ab.len();
-                s.ab.extend_from_slice(&pb);
-                s.ai.extend(pi.iter().map(|&(t, e)| (t, o + e)));
-                s.lost += (k == 0 && s.made > 0) as u64;
-                s.made += pi.len() as u64;
+                put(&mut s, k == 0, &pi, &pb);
                 #[cfg(test)]
                 s.raw.push((t0 + mic::ns(k as i64) as u64, x.to_vec()));
             },
@@ -643,7 +664,7 @@ impl Webcam {
     }
 
     /// Every period the microphone gave so far: when its first frame came, its samples (taken out).
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
     pub fn raw(&self) -> Vec<(u64, Vec<f32>)> {
         std::mem::take(&mut lock(&self.sh).raw)
     }
@@ -695,14 +716,15 @@ impl crate::live::Source for Webcam {
     }
 
     /// The microphone's packets, each heard [`Webcam::delay`] after its sound came, with the pictures that came with
-    /// it. None before the outputs took a picture: what came meanwhile follows with their first one, from before it.
-    fn audio(&mut self, f: &mut dyn FnMut(u64, &[u8])) {
+    /// it; a restart (an empty packet) where its stream does (`put`). None before the outputs took a picture: what
+    /// came meanwhile follows with their first one, from before it.
+    fn audio(&mut self, f: &mut dyn FnMut(Option<u64>, &[u8])) {
         let Some(d) = self.delay() else { return };
         let mut s = lock(&self.sh);
         let Sh { ai, ab, .. } = &mut *s;
         let mut at = 0;
         for &(t, end) in ai.iter() {
-            f(t + d, &ab[at..end]);
+            f(t.map(|t| t + d), &ab[at..end]);
             at = end;
         }
         ai.clear();
@@ -727,6 +749,15 @@ impl crate::live::Source for Webcam {
     }
 }
 
+/// Whether an X5 in Webcam Mode is on the bus (V4L2: never elsewhere).
+#[cfg(test)]
+fn present() -> bool {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    return media::uvc::Uvc::find().is_ok();
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    false
+}
+
 /// The camera is one device: the tests that stream from it take turns.
 #[cfg(test)]
 pub static CAM: Mutex<()> = Mutex::new(());
@@ -735,12 +766,15 @@ pub static CAM: Mutex<()> = Mutex::new(());
 pub(crate) mod tests {
     use super::*;
     use crate::live::Source;
+    use child::Only;
+    use std::ops::Range;
 
     /// `n` frames of ffmpeg's test picture at `w` × `h` as a raw MJPEG capture in `d` (ffmpeg CLI, test tool); None
     /// when it made none.
     pub(crate) fn synth(d: &std::path::Path, w: u32, h: u32, n: u32) -> Option<PathBuf> {
         let f = d.join(format!("{w}x{h}.mjpg"));
         let made = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-f", "lavfi", "-i"])
             .arg(format!("testsrc2=size={w}x{h}:rate=30"))
             .args(["-frames:v", &n.to_string(), "-c:v", "mjpeg", "-f", "mjpeg"])
@@ -770,6 +804,104 @@ pub(crate) mod tests {
         let r = c.report();
         println!("{r}");
         assert!(!r.contains("NaN") && r.contains("; outputs: ") && !r.contains("viewer"));
+    }
+
+    /// The microphone's packets reach the outputs' decoder (`live::hear`) as a fresh decoder decodes their stream: a
+    /// new encoder's (after lost input) and those after a second nobody took restart it (an empty packet first), so
+    /// none decodes on the overlap of a packet that did not come before it. The sound: the workspace encoder's tones.
+    #[test]
+    fn mic_restarts() {
+        use media::{aacenc::Enc, audio::Aac};
+        let t = crate::clip::tests::Tmp::new("webcam-mic");
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = Ctx::new(&g.device, &g.queue);
+        // no pictures (the file is missing): the outputs took their first one
+        let mut c = Webcam::new(&g, &cx, Input::File(t.0.join("none.mjpg")), true, || {});
+        c.od = Some(0);
+        let d = c.delay().unwrap();
+        // a stream: its packets' times start at `o`; the microphone's rate
+        let tone = |hz: f32, o: u64| {
+            let x: Vec<f32> = (0..80 * 2048)
+                .map(|i| (std::f32::consts::TAU * hz * (i / 2) as f32 / 48000.0).sin() * 0.3)
+                .collect();
+            let (mut e, mut p) = (Enc::new(48000, 2, 256_000).unwrap(), vec![]);
+            e.push(&x, |a, _, _| p.push(a.to_vec()));
+            (e.asc().to_vec(), (o, p))
+        };
+        let ((asc, a), (asc2, b)) = (tone(440.0, 0), tone(660.0, 1000));
+        assert_eq!(asc, asc2);
+        // a packet heard: its time and samples; a restart's bytes
+        type Heard = Result<(u64, Vec<u32>), Vec<u8>>;
+        let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let mut dec = Aac::new(&asc).unwrap();
+        // a period of the microphone with packets `r` of `p`, and what the outputs hear of it (`heard`)
+        let mut period =
+            |c: &mut Webcam, new, (o, p): &(u64, Vec<Vec<u8>>), r: Range<usize>, heard| {
+                let (mut pi, mut pb) = (vec![], vec![]);
+                for k in r {
+                    pb.extend_from_slice(&p[k]);
+                    pi.push((o + k as u64, pb.len()));
+                }
+                put(&mut lock(&c.sh), new, &pi, &pb);
+                let mut got = vec![];
+                if heard {
+                    c.audio(&mut |ns, x| {
+                        got.push(match crate::live::hear(&mut dec, ns, x) {
+                            Some((ns, y)) => Ok((ns - d, bits(y))),
+                            None => Err(x.to_vec()),
+                        })
+                    });
+                }
+                got
+            };
+        // a restart, then what a fresh decoder makes of packets `r` of `p`
+        let fresh = |(o, p): &(u64, Vec<Vec<u8>>), r: Range<usize>| {
+            let mut d = Aac::new(&asc).unwrap();
+            let x = r.map(|k| Ok((o + k as u64, bits(d.stereo(&p[k]).unwrap()))));
+            std::iter::once(Err(Vec::<u8>::new()))
+                .chain(x)
+                .collect::<Vec<_>>()
+        };
+        // what the outputs heard against `w`: the first entry that differs
+        let same = |got: Vec<Heard>, w: &[Heard], what: &str| {
+            let say = |x: Option<&Heard>| match x {
+                Some(Ok((t, _))) => format!("packet {t}"),
+                Some(Err(_)) => "a restart".into(),
+                None => "nothing".into(),
+            };
+            if let Some(i) = (0..got.len().max(w.len())).find(|&i| got.get(i) != w.get(i)) {
+                let (h, e) = (say(got.get(i)), say(w.get(i)));
+                match h == e {
+                    true => panic!("{what}: entry {i}, {h}, is not bit-exact"),
+                    false => panic!("{what}: entry {i} is {h}, not {e}"),
+                }
+            }
+        };
+        same(
+            period(&mut c, true, &a, 0..10, true),
+            &fresh(&a, 0..10),
+            "the first stream",
+        );
+        same(
+            period(&mut c, false, &a, 10..20, true),
+            &fresh(&a, 0..20)[11..],
+            "its next period",
+        );
+        same(
+            period(&mut c, true, &b, 0..10, true),
+            &fresh(&b, 0..10),
+            "a new encoder",
+        );
+        // nobody listens for a second: it goes at the next period
+        assert!(period(&mut c, false, &b, 10..40, false).is_empty());
+        assert!(period(&mut c, false, &b, 40..60, false).is_empty());
+        same(
+            period(&mut c, false, &b, 60..70, true),
+            &fresh(&b, 60..70),
+            "a second dropped",
+        );
+        let s = lock(&c.sh);
+        assert_eq!((s.made, s.lost), (90, 1));
     }
 
     /// The X5 in Webcam Mode with its microphone held by another stream (skipped without it; nothing of what it shows
@@ -811,7 +943,7 @@ pub(crate) mod tests {
     #[test]
     fn captures() {
         let d = std::env::var_os("X5_WEBCAM").map(PathBuf::from);
-        let cam = media::uvc::Uvc::find().is_ok();
+        let cam = present();
         if d.is_none() && !cam {
             eprintln!("X5_WEBCAM not set, no X5 in Webcam Mode: skipping");
             return;

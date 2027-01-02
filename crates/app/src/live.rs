@@ -4,17 +4,28 @@
 //!
 //! The outputs run on a thread of their own ([`Outs::step`]) on one frame clock at the output rate: at each tick the
 //! source takes the picture due ([`Source::tick`]) and draws it into each output's target at that output's size
-//! (`Rgba8Unorm`), timestamped with the tick's scheduled CLOCK_MONOTONIC time. The thread owns the outputs; it shares
+//! (`Rgba8Unorm`), timestamped with the tick's scheduled mono time. The thread owns the outputs; it shares
 //! with the UI only the settings and a copy of their state, and the source, which it locks just to draw (targets
 //! made ready before, the rest after). So neither waits for the other's work: a window the compositor throttles
 //! (hidden, minimised, display off) stalls no output, and an output waiting for the GPU or PipeWire stalls no UI.
 //! The one exception is a surface configure the UI retries (`crate::GATE`): it waits for a pass, the next pass for it.
 //! - RTMP: target → NV12 (`stitch::Yuv`) → copy into the encoder's input (acquire / release) → the encoder thread
 //!   (H.264 CBR, 100 ms rate control buffer) → `live::rtmp`; a tick without a picture (a seek) repeats the last one;
-//!   an IDR when a session goes live after lost video. Audio: the source's AAC decoded, laid on the same clock as it
-//!   is heard (silence where none comes: paused, seeking, no audio track) and encoded again (`media::aacenc`).
+//!   an IDR when a session goes live after lost video. Audio: the source's AAC decoded on two channels
+//!   (`media::audio::Aac::stereo`), laid on the same clock as it is heard (silence where none comes: paused, seeking,
+//!   no audio track, one the decoder refuses) and encoded again (`media::aacenc`).
 //! - OBS: `live::obs::Server` with sources `360` and `view`, each rendered only while a client watches it, into a
-//!   `live::dmabuf::Ring` in the modifiers its clients import; audio decoded to f32.
+//!   `live::dmabuf::Ring` in the modifiers its clients import; audio decoded to f32 on two channels. On macOS the
+//!   server is a Mach service and the ring `live::iosurf`'s BGRA IOSurfaces: the source draws into an RGBA scratch per
+//!   size, which a pass converts into the slot; the frame goes out once its GPU work is done (`iosurf::Done`, whose
+//!   completed handler wakes the thread). The OBS card also installs the plugin x5desk.app carries into OBS
+//!   ([`plugin`]).
+//! - Syphon (macOS): `live::syphon` servers `360` and `view` (OBS's Syphon Client source, other Syphon apps), off by
+//!   default; each published while live and a Syphon client is connected, from the same scratch as the plugin's (one
+//!   draw per size for both), on wgpu's queue after the draws; kept across Stop while the card is on (Stop clears
+//!   their pictures), retired once it is switched off or at the end; those without a client made again 7 s after the
+//!   start and 7 s after that (`REMAKE`: OBS on the servers of an x5desk that died); no audio (the OBS source carries
+//!   the sound).
 //! - PipeWire: `live::pw::Cam` at the clock's rate in the mode the consumer picked (flat 1920 × 1080 or the
 //!   3840 × 1920 equirect), NV12 / BGRx through a conversion pass.
 
@@ -28,18 +39,30 @@ use crate::{
     viewer,
 };
 use eframe::{egui, egui_wgpu::RenderState};
+#[cfg(not(target_os = "macos"))]
+use live::dmabuf::Ring;
+#[cfg(unix)]
+use live::obs::Frame;
 use live::{
-    dmabuf::{Fmt, Ring},
+    dmabuf::Fmt,
     flv,
-    obs::{self, Format, Frame, Server},
+    obs::{self, Format, Server},
     pw,
     rtmp::{self, Rtmp, State},
 };
+#[cfg(target_os = "macos")]
+use live::{iosurf, syphon};
 use media::{
     aacenc,
     audio::Aac,
     mp4::{Codec, Mp4},
 };
+#[cfg(target_os = "macos")]
+use std::collections::VecDeque;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsFd;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
     fmt::Write as _,
     io::Write,
@@ -54,18 +77,16 @@ use std::{
     time::{Duration, Instant},
 };
 use video::{Encoder, Gpu, Input, Packet, Rate};
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-#[cfg(target_os = "linux")]
-use std::os::fd::AsFd;
 
 mod follow;
+#[cfg(target_os = "macos")]
+mod plugin;
 
 /// What the outputs show.
 pub trait Source {
     /// For the UI: what is playing.
     fn name(&self) -> &str;
-    /// Takes the picture due at `at`, the tick's scheduled CLOCK_MONOTONIC ns. The output thread calls it before each
+    /// Takes the picture due at `at`, the tick's scheduled mono ns. The output thread calls it before each
     /// frame: the UI may not run.
     fn tick(&mut self, at: u64);
     /// Has a picture to draw.
@@ -75,8 +96,17 @@ pub trait Source {
     fn draw(&mut self, t: &wgpu::TextureView, size: [u32; 2], pano: bool);
     /// The AudioSpecificConfig of its AAC audio.
     fn asc(&mut self) -> Option<&[u8]>;
-    /// The AAC packets heard since the last call, each with the CLOCK_MONOTONIC ns it started playing at.
-    fn audio(&mut self, f: &mut dyn FnMut(u64, &[u8]));
+    /// The AAC packets heard since the last call, each with the mono ns it started playing at. None: the stream
+    /// restarts (a jump, [`Tap`]), and this packet is the one before the next heard, not heard itself: the decoder
+    /// restarts on it for the overlap the next one needs (empty: nothing before it to decode, at a track's start or
+    /// where a stream starts anew, `webcam::put`).
+    fn audio(&mut self, f: &mut dyn FnMut(Option<u64>, &[u8]));
+    /// Linux and macOS: the outputs are short of GPU time this tick (a frame for the plugin, or on Linux the PipeWire
+    /// camera, still waits for its GPU work a tick on, or RTMP's encoder is full while a frame waits for its GPU copy,
+    /// [`copy_bound`]): optional GPU work backs off (the player's RAFT seams). Not when OBS holds the slots or the
+    /// video encoder the frames: the GPU is not what they wait for.
+    #[cfg(unix)]
+    fn strained(&mut self) {}
     /// A live 360° source's own view (what the flat outputs show), the number of the picture it holds (each new one a
     /// new number, 0 before the first) and the picture's size: following a person draws that picture as an equirect
     /// and turns the view ([`follow`]). None where nothing follows: the player (the Viewer's tracking turns its view),
@@ -102,7 +132,8 @@ pub trait Source {
 /// A source shared with the output thread.
 pub type Src = Arc<Mutex<dyn Source + Send>>;
 
-/// CLOCK_MONOTONIC in ns (`cam`'s, the capture worker's camera clock offset goes by it too).
+/// The live clock in ns, CLOCK_MONOTONIC on Linux and CLOCK_UPTIME_RAW on macOS (`cam`'s; the capture worker's camera
+/// clock offset goes by it too).
 pub use cam::mono;
 
 /// A file's AAC track handed out packet by packet as the audio clock passes them.
@@ -112,10 +143,12 @@ pub struct Tap {
     pub asc: Vec<u8>,
     next: usize,
     last: f64,
-    /// CLOCK_MONOTONIC ns − clock, smoothed: the clock moves in steps of the device's buffers. NaN after a jump
+    /// mono ns − clock, smoothed: the clock moves in steps of the device's buffers. NaN after a jump
     /// until the clock moves past `c0`, where it jumped to.
     off: f64,
     c0: f64,
+    /// the next packet handed follows a jump (or one that failed to read): the one before goes first, unheard
+    prime: bool,
     buf: Vec<u8>,
 }
 
@@ -137,15 +170,17 @@ impl Tap {
             last: f64::NAN,
             off: f64::NAN,
             c0: 0.0,
+            prime: false,
             buf: vec![],
         })
     }
 
     /// Hands `f` every packet that started playing since the last call, by `clock` (seconds of the track heard, as
-    /// `media::audio::Clock`) read at `now` (CLOCK_MONOTONIC ns), with the time it started. A jump (seek, loop, a
+    /// `media::audio::Clock`) read at `now` (mono ns), with the time it started. A jump (seek, loop, a
     /// stall over 0.5 s) restarts at the clock once it moves again: a seek holds it until its frame shows, for less
-    /// time than the smoothing would take to follow.
-    pub fn take(&mut self, clock: f64, now: u64, f: &mut dyn FnMut(u64, &[u8])) {
+    /// time than the smoothing would take to follow. The first packet after it (or after one that failed to read)
+    /// comes after the one before it, unheard (time None, [`Source::audio`]), as `media::audio`'s player restarts.
+    pub fn take(&mut self, clock: f64, now: u64, f: &mut dyn FnMut(Option<u64>, &[u8])) {
         let Tap {
             m,
             t,
@@ -153,6 +188,7 @@ impl Tap {
             last,
             off,
             c0,
+            prime,
             buf,
             ..
         } = self;
@@ -161,7 +197,7 @@ impl Tap {
         let o = now as f64 - clock * 1e9;
         if !(clock >= *last && clock < *last + 0.5) {
             *next = tr.samples.partition_point(|s| (s.dts as f64) < clock * ts);
-            (*off, *c0) = (f64::NAN, clock);
+            (*off, *c0, *prime) = (f64::NAN, clock, true);
         }
         *last = clock;
         match o - *off {
@@ -174,9 +210,17 @@ impl Tap {
         while let Some(s) = tr.samples.get(*next)
             && s.dts as f64 <= clock * ts
         {
+            if std::mem::take(prime) {
+                // the decoder needs the previous MDCT half: none at the start, nor of one that fails to read
+                match next.checked_sub(1).map(|i| m.read(&tr.samples[i], buf)) {
+                    Some(Ok(())) => f(None, buf),
+                    _ => f(None, &[]),
+                }
+            }
             *next += 1;
-            if m.read(s, buf).is_ok() {
-                f((*off + s.dts as f64 / ts * 1e9).max(0.0) as u64, buf);
+            match m.read(s, buf) {
+                Ok(()) => f(Some((*off + s.dts as f64 / ts * 1e9).max(0.0) as u64), buf),
+                Err(_) => *prime = true,
             }
         }
     }
@@ -189,10 +233,51 @@ const RES: [(&str, u32, u32, bool); 3] = [
     ("3840 × 1920 (360°)", 3840, 1920, true),
 ];
 const FPS: [u32; 3] = [25, 30, 60];
-/// OBS sources: id, name, size, 360.
+/// OBS sources (and the Syphon servers, macOS): id, name, size, 360. Never translated: OBS finds a source again by
+/// its name (a Syphon one, listed as `[x5desk] <name>`, by app and name).
 const OBS: [(u32, &str, u32, u32, bool); 2] =
     [(1, "360", 3840, 1920, true), (2, "view", 1920, 1080, false)];
 const CAM: &str = "X5 Camera (x5desk)";
+/// The PipeWire camera runs here: Linux only (elsewhere `live`'s stub refuses it); its card then says why.
+const LINUX: bool = cfg!(target_os = "linux");
+const ONLY: &str = "Linux only (PipeWire)";
+/// OBS runs here: our plugin, Linux and macOS; elsewhere its card says why.
+const OBS_HERE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+const OBS_ONLY: &str = "Linux and macOS only";
+/// The OBS output's name, and the Syphon output's (macOS).
+const OBS_NAME: &str = "OBS source";
+const SY_NAME: &str = "Syphon";
+/// The pixels OBS gets: RGBA DMA-BUFs (Linux), BGRA IOSurfaces (macOS: what OBS imports on both its renderers).
+const OBS_FMT: Fmt = if cfg!(target_os = "macos") {
+    Fmt::Bgra
+} else {
+    Fmt::Rgba
+};
+/// OBS's state while live, by the sources watched (none, 360, view, both).
+const WATCH: [&str; 4] = [
+    "waiting for OBS to show it",
+    "OBS shows the 360° picture",
+    "OBS shows the view",
+    "OBS shows the 360° picture and the view",
+];
+/// Syphon's (macOS), the same way: a Syphon client is connected to them (Syphon can't tell an OBS source shown from
+/// one hidden).
+#[cfg(target_os = "macos")]
+const SYW: [&str; 4] = [
+    "waiting for a Syphon client",
+    "a client takes the 360° picture",
+    "a client takes the view",
+    "clients take the 360° picture and the view",
+];
+/// Syphon (macOS): this long (ns) after its servers start, then after that mark, each without a client is made again
+/// (a new UUID), and at the first every Syphon server is asked to announce itself. An OBS source still on a server of
+/// an x5desk that died takes an announce only once its directory retired that one, at the end of a ping round begun
+/// after the death (6 s), and only of a server it didn't know. The framework's load asks for a round, which one
+/// already running swallows; the first mark's request begins the next, which the second mark follows even when the
+/// first came late (a busy start).
+#[cfg(target_os = "macos")]
+const REMAKE: [u64; 2] = [7_000_000_000, 7_000_000_000];
+#[cfg(not(target_os = "macos"))]
 const RING: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
     .union(wgpu::TextureUsages::TEXTURE_BINDING)
     .union(wgpu::TextureUsages::COPY_SRC);
@@ -217,10 +302,11 @@ struct Set {
     res: usize,
     fps: u32,
     kbps: u32,
-    /// the outputs switched on: Go live starts these
+    /// the outputs switched on: Go live starts these (Syphon: macOS)
     rtmp: bool,
     obs: bool,
     cam: bool,
+    sy: bool,
     /// the background behind the followed person on OBS's view source, the blur's radius (the Gaussian's σ, % of the
     /// frame's height, as the exports')
     bg: Bg,
@@ -257,8 +343,9 @@ impl Default for Set {
             fps: 30,
             kbps: 6000,
             rtmp: false,
-            obs: true,
+            obs: OBS_HERE,
             cam: false,
+            sy: false,
             bg: Bg::Off,
             bgr: 1.5,
         }
@@ -283,6 +370,7 @@ impl Set {
                 "rtmp" => rtmp = Some(v == "1"),
                 "obs" => s.obs = v == "1",
                 "cam" => s.cam = v == "1",
+                "syphon" => s.sy = v == "1",
                 "bg" => s.bg = Bg::parse(v).unwrap_or(Bg::Off),
                 "bgr" => s.bgr = v.parse().map_or(s.bgr, |r: f32| r.clamp(BGR[0], BGR[1])),
                 _ => {}
@@ -292,9 +380,10 @@ impl Set {
         s
     }
 
+    /// Syphon's switch only on macOS: the file elsewhere stays as it was.
     fn text(&self) -> String {
         let l = |s: &str| s.replace(['\n', '\r'], "");
-        format!(
+        let mut t = format!(
             "url={}\nkey={}\nres={}\nfps={}\nkbps={}\nrtmp={}\nobs={}\ncam={}\nbg={}\nbgr={}\n",
             l(&self.url),
             l(&self.key),
@@ -306,7 +395,11 @@ impl Set {
             self.cam as u8,
             Bg::NAMES[self.bg as usize],
             self.bgr
-        )
+        );
+        if cfg!(target_os = "macos") {
+            t += &format!("syphon={}\n", self.sy as u8);
+        }
+        t
     }
 
     /// Writes `f` owner-only on Unix; on Windows the file inherits the profile directory's ACL.
@@ -315,12 +408,12 @@ impl Set {
         if let Some(d) = f.parent() {
             crate::private(d)?
         }
-        let mut o = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(f)?;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        o.mode(0o600);
+        let mut o = o.open(f)?;
+        #[cfg(unix)]
         o.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         o.write_all(self.text().as_bytes())
     }
@@ -380,8 +473,8 @@ pub enum Pick {
     Webcam,
 }
 
-/// What the test hook asks for (`X5DESK_TEST`): stream to `rtmp`, serve OBS, publish the camera (these switched on and
-/// live unless `wait`: then they wait for Go live), the source, the statistics shown.
+/// What the test hook asks for (`X5DESK_TEST`): stream to `rtmp`, serve OBS, serve Syphon (macOS), publish the camera
+/// (these switched on and live unless `wait`: then they wait for Go live), the source, the statistics shown.
 #[derive(Clone, Debug, Default)]
 pub struct Hook {
     pub pick: Pick,
@@ -389,17 +482,26 @@ pub struct Hook {
     pub res: Option<usize>,
     pub fps: Option<u32>,
     pub kbps: Option<u32>,
+    /// serve the OBS source (our plugin)
     pub obs: bool,
     pub cam: bool,
+    /// serve Syphon (macOS)
+    pub sy: bool,
     pub wait: bool,
     pub stats: bool,
-    /// the OBS socket instead of `live::obs::path` (tests)
+    /// the OBS socket (Linux) or Mach service name (macOS) instead of `live::obs::path`; on macOS a hook run without
+    /// it serves `io.github.anlumo.x5desk.test.hook.<pid>`, never the user's name ([`obs_sock`])
     pub sock: Option<PathBuf>,
     /// following on a live source: Pick someone once it shows (`arm`), then the most confident person found followed
     /// (`first`), until lost (`lost`), until another AI job holds the models (`wait`)
     pub follow: Option<String>,
     /// the background behind the followed person on OBS's view source, the blur's radius
     pub bg: Option<(Bg, Option<f32>)>,
+    /// macOS: what the Syphon servers' names and their lock end in (tests: runs side by side)
+    pub syname: Option<String>,
+    /// Stop, Go live again, then the OBS and Syphon cards switched off, these many seconds after the start (`lcycle`;
+    /// never: ∞)
+    pub cycle: Option<[f64; 3]>,
 }
 
 fn tex(g: &Gpu, w: u32, h: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
@@ -429,17 +531,23 @@ fn view(t: &wgpu::Texture, aspect: wgpu::TextureAspect) -> wgpu::TextureView {
     })
 }
 
-/// The Format of OBS source `w` × `h` exported with `modifier`, at `fps`, with the audio of `asc`.
+/// The Format of OBS source `w` × `h` exported with `modifier` (macOS: 0), at `fps`, with the audio of `asc`: two
+/// channels where the decoder takes it (`Outs::audio` sends `Aac::stereo`, a mono source's too), else as the ASC says
+/// (no audio is sent).
 fn format(modifier: u64, w: u32, h: u32, fps: u32, asc: Option<&[u8]>) -> Format {
     let (rate, ch) = asc
         .map(media::mp4::asc_info)
         .and_then(Result::ok)
         .unwrap_or((0, 0));
+    let ch = match asc.map(Aac::new) {
+        Some(Ok(_)) => 2,
+        _ => ch,
+    };
     Format {
         modifier,
         w,
         h,
-        fourcc: Fmt::Rgba.drm(),
+        fourcc: OBS_FMT.drm(),
         fps: [fps, 1],
         color: obs::BT709,
         rate,
@@ -465,7 +573,7 @@ struct Tx {
     done: Arc<AtomicU64>,
     skip: u64,
     rep: u64,
-    /// CLOCK_MONOTONIC ns of ms 0 and of audio sample 0
+    /// mono ns of ms 0 and of audio sample 0
     t0: u64,
     /// the audio: encoder (stereo at `rate`), samples fed, the last timestamp (ms), stereo scratch; whether the
     /// timeline ends in the source's audio (else silence, or nothing yet)
@@ -493,7 +601,7 @@ impl Drop for Tx {
 }
 
 impl Tx {
-    /// CLOCK_MONOTONIC ns of the next audio sample.
+    /// mono ns of the next audio sample.
     fn next(&self) -> u64 {
         self.t0 + self.fed * 1_000_000_000 / self.rate as u64
     }
@@ -524,23 +632,22 @@ impl Tx {
         *fed += n as u64;
     }
 
-    /// Lays `x` (`ch` channels at the stream's rate, starting to play at `ns`) on the stream's timeline: a gap before
-    /// it becomes silence, an overlap is cut off its start. Following the source's own audio, they have to exceed
-    /// `JUMP`; at the start of its audio they are exact (a packet cut off whole, heard before the stream started, is
-    /// none of it).
-    fn pcm(&mut self, ns: u64, x: &[f32], ch: usize) {
-        let (at, r, tol) = (self.next(), self.rate as u64, self.cont as u64 * JUMP);
-        if ns > at + tol {
-            self.put(((ns - at) * r / 1_000_000_000) as usize, true);
+    /// Lays `x` (stereo at the stream's rate, starting to play at `ns`) on the stream's timeline ([`lay`]).
+    /// Following the source's own audio, a gap or an overlap has to exceed `JUMP`; at the start of its audio they are
+    /// exact (a packet cut off whole, heard before the stream started, is none of it).
+    fn pcm(&mut self, ns: u64, x: &[f32]) {
+        let (gap, x) = lay(
+            self.next(),
+            ns,
+            self.rate as u64,
+            self.cont as u64 * JUMP,
+            x,
+        );
+        if gap > 0 {
+            self.put(gap, true);
         }
-        let cut = match at.saturating_sub(ns) {
-            d if d > tol => (d * r / 1_000_000_000) as usize,
-            _ => 0,
-        };
         self.buf.clear();
-        for f in x.chunks_exact(ch).skip(cut) {
-            self.buf.extend([f[0], f[(ch > 1) as usize]]);
-        }
+        self.buf.extend_from_slice(x);
         self.put(self.buf.len() / 2, false);
         self.cont |= !self.buf.is_empty();
     }
@@ -556,6 +663,34 @@ impl Tx {
             self.cont = false;
         }
     }
+}
+
+/// Stereo `x`, starting to play at `ns`, on a timeline of `r` Hz whose next sample plays at `at`, a gap or an overlap
+/// of up to `tol` ns let pass: the frames of silence a gap before it takes, and what of it follows (an overlap cut off
+/// its start, by whole frames).
+fn lay(at: u64, ns: u64, r: u64, tol: u64, x: &[f32]) -> (usize, &[f32]) {
+    let frames = |d: u64| match d {
+        d if d > tol => (d * r / 1_000_000_000) as usize,
+        _ => 0,
+    };
+    let cut = frames(at.saturating_sub(ns));
+    (
+        frames(ns.saturating_sub(at)),
+        x.get(2 * cut..).unwrap_or_default(),
+    )
+}
+
+/// A packet of [`Source::audio`] on `d`: heard from `ns`, on two channels (`Aac::stereo`); None for a restart's (`ns`
+/// None: `d` restarts on it, decoded only for the overlap of the next) and for one the decoder refuses.
+pub(crate) fn hear<'a>(d: &'a mut Aac, ns: Option<u64>, pkt: &[u8]) -> Option<(u64, &'a [f32])> {
+    let Some(ns) = ns else {
+        d.reset();
+        if !pkt.is_empty() {
+            let _ = d.decode(pkt);
+        }
+        return None;
+    };
+    Some((ns, d.stereo(pkt).ok()?))
 }
 
 /// The encoder thread: encodes each frame as soon as it arrives (the producer keeps at most `SLOTS` in flight),
@@ -613,10 +748,162 @@ fn encode(
 }
 
 /// An OBS source: its ring (and views, the modifiers asked for), its state.
+#[cfg(not(target_os = "macos"))]
 #[derive(Default)]
 struct Out {
     ring: Option<(Ring, Vec<wgpu::TextureView>, Vec<u64>)>,
     s: Os,
+}
+
+/// An OBS source (macOS): its ring while a client watches it, the frames converted whose GPU work isn't done yet
+/// (oldest first), its state.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Out {
+    ring: Option<iosurf::Ring>,
+    pend: VecDeque<Pend>,
+    s: Os,
+}
+
+/// A frame of the ring's slot `f.buf`, sent once `done` is ready (macOS); since when it waits.
+#[cfg(target_os = "macos")]
+struct Pend {
+    f: Frame,
+    done: iosurf::Done,
+    t: Instant,
+}
+
+/// macOS: the plugin's next slot of `ring` to render into, round robin: none a client holds (`held(buf)`) nor one whose
+/// frame waits in `pend` for its GPU work. None when every slot is either: the tick skips the plugin.
+#[cfg(target_os = "macos")]
+fn slot(
+    ring: &mut iosurf::Ring,
+    held: impl Fn(u32) -> bool,
+    pend: &VecDeque<Pend>,
+) -> Option<usize> {
+    ring.next(|i| held(i as u32) || pend.iter().any(|p| p.f.buf == i as u32))
+}
+
+/// macOS: whether a plugin source is short of GPU time, so [`Source::strained`]: a frame still waits for GPU work
+/// submitted at least half a frame `period` ago (about 1 ms when the GPU keeps up; on a catch-up tick right after the
+/// last one, that frame's work had no time yet). Such frames reach OBS late and bunched, which costs frames there
+/// (dropped from its queue, or the client at HOLD) before any tick finds every slot taken. A client holding every
+/// slot (OBS stalled) leaves the GPU idle.
+#[cfg(target_os = "macos")]
+fn gpu_bound(pend: &VecDeque<Pend>, period: Duration) -> bool {
+    pend.iter().any(|p| p.t.elapsed() >= period / 2)
+}
+
+/// Linux and macOS: whether RTMP's full encoder waits for the GPU, so [`Source::strained`]: of the `f` frames handed to
+/// it, one before the last (on a catch-up tick that one had no time yet) still waits for its GPU copy (`filled` of them
+/// have it). Else the video encoder (VideoToolbox, Vulkan's encode queue) holds them back, which the GPU can't help.
+#[cfg(unix)]
+fn copy_bound(filled: u64, f: u64) -> bool {
+    filled < f.saturating_sub(1)
+}
+
+/// A Syphon server (macOS) and its state; it publishes the size's scratch, which the plugin shares.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct SyOut {
+    srv: Option<syphon::Server>,
+    s: Ss,
+}
+
+/// What the Syphon servers share (macOS): the lock on their names, when they started or the last mark of `REMAKE`
+/// passed (mono ns), the marks passed.
+#[cfg(target_os = "macos")]
+struct Sy {
+    _lock: Lock,
+    t: u64,
+    marks: usize,
+}
+
+/// The lock on the Syphon names (macOS, [`sylock`]); a suffixed one's file (the test hook's) removed with it.
+#[cfg(target_os = "macos")]
+struct Lock {
+    _f: std::fs::File,
+    rm: Option<PathBuf>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // still held: unlinked before it goes
+        if let Some(p) = &self.rm {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// The dir of the Syphon names' lock (macOS): `x5desk` in the user's own temp dir (`confstr`'s
+/// `_CS_DARWIN_USER_TEMP_DIR`, 0700, which no other user can take first as one could `/tmp/x5desk-<uid>`; not
+/// `$TMPDIR`, so a hook run with a temp dir of its own still meets the app), made owner-only if missing.
+#[cfg(target_os = "macos")]
+fn sydir() -> Result<PathBuf, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut b = [0u8; 1024];
+    // SAFETY: the buffer is as long as said; confstr writes a NUL-terminated string into it, at most that long
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            b.as_mut_ptr().cast(),
+            b.len(),
+        )
+    };
+    if n == 0 || n > b.len() {
+        return Err(t("Syphon: no temp dir of this user's").into());
+    }
+    let d = Path::new(std::ffi::OsStr::from_bytes(&b[..n - 1])).join("x5desk");
+    cam::dirs::mine(d.clone()).ok_or_else(|| {
+        tr!(
+            "Syphon: {dir} is not a folder of this user's alone",
+            dir = d.display()
+        )
+    })
+}
+
+/// A Syphon server's name (macOS): the source's, and the hook's suffix.
+#[cfg(target_os = "macos")]
+fn named(name: &str, sfx: Option<&str>) -> String {
+    sfx.map_or(name.into(), |x| format!("{name} {x}"))
+}
+
+/// The lock on the Syphon names (macOS): `syphon[-<suffix>].lock` in [`sydir`]. One x5desk of the user's publishes
+/// them: OBS would take either of two `[x5desk] view`.
+#[cfg(target_os = "macos")]
+fn sylock(suffix: Option<&str>) -> Result<Lock, String> {
+    use std::fs::TryLockError;
+    let p = sydir()?.join(suffix.map_or("syphon.lock".into(), |s| format!("syphon-{s}.lock")));
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&p)
+        .map_err(|e| tr!("Syphon: {path}: {e}", path = p.display(), e))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Lock {
+            _f: f,
+            rm: suffix.map(|_| p),
+        }),
+        Err(TryLockError::WouldBlock) => {
+            Err(t("another x5desk publishes the Syphon sources").into())
+        }
+        Err(TryLockError::Error(e)) => Err(tr!("Syphon: {path}: {e}", path = p.display(), e)),
+    }
+}
+
+/// The Syphon card's line for `live::syphon::lib`'s error (macOS): short when no framework was found (the switch's tip
+/// says where it was looked for).
+#[cfg(target_os = "macos")]
+fn missing(e: &'static str) -> &'static str {
+    match e.starts_with(syphon::MISSING) {
+        true => "Syphon.framework missing: packaging/macos/syphon.sh builds it",
+        false => e,
+    }
 }
 
 /// RGBA → NV12 planes (BT.709 limited, chroma the 2 × 2 mean) and RGBA → BGRA, for the PipeWire camera; RGBA as it is
@@ -794,8 +1081,9 @@ struct Stat {
     /// the source's name, and whether it has a picture
     name: Option<Arc<str>>,
     ready: bool,
-    /// the source's audio rate
+    /// the source's audio rate; None without audio, or with audio the decoder refuses (`refused`: no sound goes out)
     rate: Option<u32>,
+    refused: bool,
     /// the frame clock: frames made, made more than a frame period late, the latest (ns); ticks without a picture
     /// (the thread stalled, the source had none: a seek)
     made: (u64, u64, u64),
@@ -803,8 +1091,10 @@ struct Stat {
     rtmp: Option<Rs>,
     obs: Option<[Os; 2]>,
     cam: Option<Cs>,
-    /// why RTMP, OBS or the camera failed to start (the camera: or a frame)
-    err: [Option<String>; 3],
+    #[cfg(target_os = "macos")]
+    sy: Option<[Ss; 2]>,
+    /// why RTMP, OBS, the camera or Syphon failed to start (the camera: or a frame)
+    err: [Option<String>; 4],
     /// the view follows someone (asked while a background is set), the background behind them on OBS's view source
     subj: bool,
     bg: Option<Bgs>,
@@ -824,7 +1114,9 @@ struct Bgs {
 /// The background behind the followed person on OBS's view source ([`Bg`]), while live, OBS shows the view and the
 /// view follows someone: a worker finds the person's mask on a recent output frame handed to it (`effects::Matte`, the
 /// network under `BURN`), and each frame fits the newest one to itself (`effects::Fit`): the output thread never
-/// waits for the worker. Dropping it ends the worker, which no one waits for either.
+/// waits for the worker. Dropping it ends the worker, which no one waits for either. Windows has no OBS output to draw
+/// it on.
+#[cfg_attr(windows, allow(dead_code))]
 struct Bgo {
     sh: Arc<Bsh>,
     th: thread::Thread,
@@ -904,6 +1196,7 @@ impl Bgo {
 
     /// Frame `img` (drawn; `iv` its view, which this draws into) with the newest mask's background `b`, submitted; the
     /// frame goes to the idle worker too, with the subject's box `bx` on it. Whether a mask was there to apply.
+    #[cfg_attr(windows, allow(dead_code))]
     fn frame(
         &mut self,
         g: &Gpu,
@@ -1007,7 +1300,7 @@ fn masks(g: &Gpu, sh: &Bsh, win: &wgpu::Texture) -> Result<(), String> {
 }
 
 /// An RTMP stream: the publisher's state, kbit/s, frames handed to the encoder, left out (encoder behind), ticks
-/// that repeated the last frame, when it started (CLOCK_MONOTONIC ns), the audio rate, the encoder's error.
+/// that repeated the last frame, when it started (mono ns), the audio rate, the encoder's error.
 #[derive(Clone)]
 struct Rs {
     st: rtmp::Stats,
@@ -1020,8 +1313,8 @@ struct Rs {
     err: Option<String>,
 }
 
-/// An OBS source: watched, its ring's modifier, frames sent, skipped (all buffers held), missed by its clients (each
-/// holds `obs::HOLD`), the ring's error.
+/// An OBS source: watched, its ring's modifier (none on macOS), frames sent, skipped (all buffers held), missed by its
+/// clients (each holds `obs::HOLD`), the ring's error (macOS: or the GPU's).
 #[derive(Clone, Default)]
 struct Os {
     on: bool,
@@ -1029,6 +1322,17 @@ struct Os {
     sent: u64,
     skip: u64,
     held: u64,
+    err: Option<String>,
+}
+
+/// A Syphon server (macOS): watched (a Syphon client connected), frames published, the server's description (its UUID;
+/// what a client is made from), the error.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Default)]
+struct Ss {
+    on: bool,
+    sent: u64,
+    desc: Option<syphon::Desc>,
     err: Option<String>,
 }
 
@@ -1057,6 +1361,8 @@ struct Sh {
     seen: Option<Instant>,
     pv: Option<(wgpu::TextureView, [u32; 2], bool)>,
     st: Stat,
+    /// the source picked, as the screen last had it
+    pick: Pick,
 }
 
 /// The Stream place's handle on the outputs. Their thread owns them ([`Outs`]); the screen edits its own copy of the
@@ -1067,13 +1373,19 @@ pub struct Live {
     th: Option<thread::JoinHandle<()>>,
     g: Arc<Gpu>,
     set: Set,
-    /// Go live pressed: the outputs switched on run; since when (CLOCK_MONOTONIC ns)
+    /// Go live pressed: the outputs switched on run; since when (mono ns)
     live: bool,
     since: u64,
     /// where settings go; None under the test hook
     file: Option<PathBuf>,
-    /// the OBS socket
+    /// the OBS socket (Linux) or service name (macOS); why OBS doesn't run here, on or off: not Linux nor macOS
     sock: Option<PathBuf>,
+    no: Option<&'static str>,
+    /// macOS: why Syphon doesn't run here (no Syphon.framework); the plugin x5desk carries and OBS's copy of it
+    #[cfg(target_os = "macos")]
+    syno: Option<&'static str>,
+    #[cfg(target_os = "macos")]
+    plug: plugin::Plug,
     show_key: bool,
     /// the statistics shown: the output clock over the preview, each output's counts on its card
     stats: bool,
@@ -1093,8 +1405,25 @@ pub struct Live {
     ctx: egui::Context,
     /// test hook: the following state `follow` asks for, its pick sent, the AI job it started (`wait`)
     hf: Option<String>,
+    /// test hook (`lcycle`): when to Stop, Go live again and switch the OBS and Syphon cards off (s after the start),
+    /// the steps taken
+    hcycle: Option<([f64; 3], Instant, u8)>,
     hsent: bool,
     hjob: Option<Arc<crate::ai::Track>>,
+}
+
+/// Where the OBS output serves: the hook's socket or service name, else `live::obs::path` (Linux: the runtime folder's
+/// socket, as a hook run's too; the Linux e2e's app relies on it). On macOS a hook run without one serves a name of
+/// its own, `io.github.anlumo.x5desk.test.hook.<pid>`: Mach names are per user session, not per HOME, so a test never
+/// takes the user's x5desk's name nor reaches the user's OBS.
+fn obs_sock(hook: Option<&Hook>) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if let Some(h) = hook {
+        let own = || format!("io.github.anlumo.x5desk.test.hook.{}", std::process::id()).into();
+        return Some(h.sock.clone().unwrap_or_else(own));
+    }
+    hook.and_then(|h| h.sock.clone())
+        .or_else(|| obs::path().ok())
 }
 
 impl Live {
@@ -1110,6 +1439,7 @@ impl Live {
                 rtmp: h.rtmp.is_some(),
                 obs: h.obs,
                 cam: h.cam,
+                sy: h.sy,
                 bg: h.bg.map_or(Bg::Off, |b| b.0),
                 bgr: h.bg.and_then(|b| b.1).unwrap_or(1.5).clamp(BGR[0], BGR[1]),
                 ..Set::default()
@@ -1119,19 +1449,24 @@ impl Live {
                 .and_then(|f| std::fs::read_to_string(f).ok())
                 .map_or_else(Set::default, |t| Set::parse(&t)),
         };
-        let sock = hook
-            .as_ref()
-            .and_then(|h| h.sock.clone())
-            .or_else(|| obs::path().ok());
+        let (sock, no) = (obs_sock(hook.as_ref()), (!OBS_HERE).then_some(OBS_ONLY));
+        // the framework, opened here once (the UI thread)
+        #[cfg(target_os = "macos")]
+        let syno = syphon::lib().err().map(missing);
         let pick = hook.as_ref().map_or(Pick::Player, |h| h.pick);
         let stats = hook.as_ref().is_some_and(|h| h.stats);
         let live = hook
             .as_ref()
-            .is_some_and(|h| !h.wait && (h.rtmp.is_some() || h.obs || h.cam));
+            .is_some_and(|h| !h.wait && (h.rtmp.is_some() || h.obs || h.cam || h.sy));
         let hf = hook.as_ref().and_then(|h| h.follow.clone());
+        let hcycle = hook
+            .as_ref()
+            .and_then(|h| h.cycle)
+            .map(|c| (c, Instant::now(), 0));
         let sh = Arc::new(Mutex::new(Sh {
             set: set.clone(),
             live,
+            pick,
             ..Default::default()
         }));
         let mut o = Outs::new(g, cx, ctx, &sh, set.clone(), sock.clone(), hook);
@@ -1160,6 +1495,11 @@ impl Live {
             since: mono(),
             file,
             sock,
+            no,
+            #[cfg(target_os = "macos")]
+            syno,
+            #[cfg(target_os = "macos")]
+            plug: plugin::Plug::new(),
             show_key: false,
             stats,
             pv: None,
@@ -1172,6 +1512,7 @@ impl Live {
             cx: cx.clone(),
             ctx: ctx.clone(),
             hf,
+            hcycle,
             hsent: false,
             hjob: None,
         }
@@ -1185,6 +1526,7 @@ impl Live {
             let mut s = self.sh.lock().unwrap();
             s.frames += 1;
             s.src = src.as_ref().map(Arc::downgrade);
+            s.pick = self.pick;
             if let Some(f) = self.grab.take() {
                 s.grab = Some(f);
             }
@@ -1258,6 +1600,40 @@ impl Live {
         }
     }
 
+    /// What the outputs do now, for other threads (the window's agents' host, `mcp::window`): whether one runs that
+    /// encodes (the RTMP stream), and whether one runs on the camera's live preview. As their thread handed it over
+    /// last, under its short lock: no UI frame waited for ([`now`]).
+    pub fn now(&self) -> impl Fn() -> (bool, bool) + Send + Sync + 'static {
+        let sh = self.sh.clone();
+        move || now(&sh.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// Go live is on (Stop not pressed since): the outputs switched on run, and a close of the window stops them (the
+    /// quit question asks first, `quit::Work::live`).
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    /// The outputs that stream the Viewer's player now, for other threads (agents' player tools, `library::agent`),
+    /// as [`Live::now`] under the short lock ([`streams`]).
+    pub fn streams(&self) -> impl Fn() -> Option<String> + Send + Sync + 'static {
+        let (sh, k) = (self.sh.clone(), self.kind());
+        move || {
+            let s = sh.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            streams(&s, k)
+        }
+    }
+
+    /// What [`states`] takes of this system besides the settings: whether OBS has its socket (or needs none), why OBS
+    /// doesn't run here, why Syphon doesn't.
+    fn kind(&self) -> Kind {
+        #[cfg(target_os = "macos")]
+        let syno = self.syno;
+        #[cfg(not(target_os = "macos"))]
+        let syno = None;
+        (self.sock.is_some() || !OBS_HERE, self.no, syno)
+    }
+
     /// Test hook: the following state `follow` asks for is reached (the people boxed, someone followed for 1.5 s and
     /// with a background a frame sent with it, lost, waiting for the models); always without it.
     pub fn idle(&self) -> bool {
@@ -1278,7 +1654,7 @@ impl Live {
                 // with a background (`lbg`) that applies, once a frame went out with it (or it failed)
                 let sh = self.sh.lock().unwrap();
                 let x = &sh.st;
-                let bg = match bg_line(&self.set, self.live, x) {
+                let bg = match bg_line(&self.set, self.live, x, self.no) {
                     Some((true, _)) => {
                         (x.bg.as_ref()).is_some_and(|b| b.n[0] > 0 || b.err.is_some())
                     }
@@ -1289,9 +1665,37 @@ impl Live {
         }
     }
 
-    /// Stop: every output, and following.
-    fn stop(&mut self) {
+    /// Go live, as its button: the outputs switched on start (the menus' Go Live too, [`Live::can_go`]).
+    pub fn go_live(&mut self) {
+        (self.live, self.since) = (true, mono());
+        self.hand_live()
+    }
+
+    /// Stop: every output, and following (its button, the menus' Stop Streaming).
+    pub(crate) fn stop(&mut self) {
         (self.live, self.fol) = (false, None);
+        self.hand_live()
+    }
+
+    /// Go live or Stop handed to the output thread at once, woken: the menus' run while the Stream place may not draw,
+    /// whose pass hands the rest over ([`Live::ui`]).
+    fn hand_live(&self) {
+        self.sh.lock().unwrap().live = self.live;
+        if let Some(t) = &self.th {
+            t.thread().unpark();
+        }
+    }
+
+    /// Whether Go live may be pressed: not live, and an output switched on ready for it (its button's condition, the
+    /// outputs' states as the thread handed them over last). The menus read it each UI pass: while live it takes no
+    /// lock, and not live the states make no text.
+    pub fn can_go(&self) -> bool {
+        if self.live {
+            return false;
+        }
+        let (sock, no, syno) = self.kind();
+        let s = self.sh.lock().unwrap();
+        states(&self.set, false, &s.st, sock, no, syno, LINUX).contains(&On::Ready)
     }
 
     /// The Stream place: the header (what is live, Go live or Stop), the source (its cards; the preview as sent, with
@@ -1303,7 +1707,27 @@ impl Live {
             s.st.clone()
         };
         let (was, live) = (self.set.clone(), self.live);
-        let ons = states(&self.set, self.live, &st, self.sock.is_some());
+        // test hook `lcycle`: Stop, Go live, the OBS and Syphon cards off
+        if let Some((c, t0, k)) = &mut self.hcycle {
+            let n = c
+                .iter()
+                .filter(|&&s| t0.elapsed().as_secs_f64() >= s)
+                .count() as u8;
+            if n > *k {
+                *k = n;
+                eprintln!(
+                    "x5desk: {}",
+                    ["Stop", "Go live", "OBS and Syphon cards off"][n as usize - 1]
+                );
+                match n {
+                    1 => self.stop(),
+                    2 => self.go_live(),
+                    _ => (self.set.obs, self.set.sy) = (false, false),
+                }
+            }
+        }
+        let (sock, no, syno) = self.kind();
+        let ons = states(&self.set, self.live, &st, sock, no, syno, LINUX);
         egui::Panel::top("stream head")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 14)))
             .show(ui, |ui| self.head(ui, &ons));
@@ -1373,7 +1797,7 @@ impl Live {
     }
 
     /// The header: the place's name and what is live for how long, or how many outputs are ready; Go live, or Stop.
-    fn head(&mut self, ui: &mut egui::Ui, ons: &[On; 3]) {
+    fn head(&mut self, ui: &mut egui::Ui, ons: &[On; 4]) {
         let ready = ons.iter().filter(|o| **o == On::Ready).count();
         let run: Vec<&str> = (NAMES.iter().zip(ons))
             .filter(|(_, o)| o.runs())
@@ -1413,7 +1837,7 @@ impl Live {
                     }))
                     .clicked()
                 {
-                    (self.live, self.since) = (true, mono());
+                    self.go_live();
                 }
             });
         });
@@ -1422,9 +1846,10 @@ impl Live {
         }
     }
 
-    /// The outputs' cards: RTMP with its server, key, size, rate and bitrate; the OBS source; the PipeWire camera.
-    /// Each with its switch, its state, its errors and (with the statistics) its counts.
-    fn outputs(&mut self, ui: &mut egui::Ui, st: &Stat, ons: &[On; 3]) {
+    /// The outputs' cards: RTMP with its server, key, size, rate and bitrate; the OBS source (macOS: with the plugin's
+    /// install); Syphon (macOS); the PipeWire camera. Each with its switch, its state, its errors and (with the
+    /// statistics) its counts.
+    fn outputs(&mut self, ui: &mut egui::Ui, st: &Stat, ons: &[On; 4]) {
         ui.spacing_mut().item_spacing.y = 12.0;
         caps(ui, "Outputs");
         let mono12 = egui::FontId::monospace(12.0);
@@ -1570,39 +1995,39 @@ impl Live {
             }
         });
         card(ui, |ui| {
-            let tip = match &self.sock {
-                Some(p) => tr!(
-                    "Our OBS plugin (x5desk-obs.so) shows it: the 360° picture or the view, through {path}",
-                    path = p.display()
-                ),
-                None => t("No runtime folder for its socket (XDG_RUNTIME_DIR)").into(),
-            };
-            let sub = tr!("Add \"{name}\" in OBS; frames stay on the GPU", name = CAM);
-            if top(ui, "OBS source", &sub, self.set.obs, true, &tip) {
+            let (sub, tip) = obs_texts(self.sock.as_deref());
+            // where it doesn't run it can be switched off (a settings file from before), not on
+            let ok = self.no.is_none() || self.set.obs;
+            if top(ui, OBS_NAME, &sub, self.set.obs, ok, &tip) {
                 self.set.obs = !self.set.obs;
             }
             state(ui, &ons[1]);
-            // the background behind the followed person, on the view source
-            label(ui, "Background behind the person");
-            let tips = [
-                "The view source as it is",
-                "The person alone: OBS shows what is below the source through the rest",
-                "The rest of the picture blurred behind the person",
-            ];
-            let cur = Bg::ALL.iter().position(|&b| b == self.set.bg);
-            let items = ["Off", "Transparent", "Blur"];
-            if let Some(i) = viewer::seg(ui, "obs bg", &items, cur, 3, 13.0, &tips) {
-                self.set.bg = Bg::ALL[i];
-            }
-            if self.set.bg == Bg::Blur {
-                let s = tr!("{r} %", r = format_args!("{:.2}", self.set.bgr));
-                let (lo, hi) = (BGR[0], BGR[1]);
-                crate::export::sheet::bar(ui, "obs bgr", "Radius", 64.0, &mut self.set.bgr, lo, hi, true, &s)
-                    .on_hover_text(t(
-                        "The blur's spread, as a share of the frame's height: the same look at every size",
-                    ));
-            }
-            if let Some((ok, l)) = bg_line(&self.set, self.live, st) {
+            // macOS: whether OBS has the plugin x5desk carries, and its install
+            #[cfg(target_os = "macos")]
+            self.plug.ui(ui);
+            // the background behind the followed person, on the view source (macOS: and Syphon's view)
+            ui.add_enabled_ui(OBS_HERE, |ui| {
+                label(ui, "Background behind the person");
+                let tips = [
+                    "The view source as it is",
+                    "The person alone: OBS shows what is below the source through the rest",
+                    "The rest of the picture blurred behind the person",
+                ];
+                let cur = Bg::ALL.iter().position(|&b| b == self.set.bg);
+                let items = ["Off", "Transparent", "Blur"];
+                if let Some(i) = viewer::seg(ui, "obs bg", &items, cur, 3, 13.0, &tips) {
+                    self.set.bg = Bg::ALL[i];
+                }
+                if self.set.bg == Bg::Blur {
+                    let s = tr!("{r} %", r = format_args!("{:.2}", self.set.bgr));
+                    let (lo, hi) = (BGR[0], BGR[1]);
+                    crate::export::sheet::bar(ui, "obs bgr", "Radius", 64.0, &mut self.set.bgr, lo, hi, true, &s)
+                        .on_hover_text(t(
+                            "The blur's spread, as a share of the frame's height: the same look at every size",
+                        ));
+                }
+            });
+            if OBS_HERE && let Some((ok, l)) = bg_line(&self.set, self.live, st, self.no) {
                 note(ui, &l, if ok { SECOND } else { QUIET });
             }
             if let Some(os) = &st.obs {
@@ -1610,32 +2035,34 @@ impl Live {
                     if let Some(e) = &o.err {
                         note(ui, &format!("{name}: {e}"), DANGER);
                     }
-                    if self.stats {
-                        let m = o.m.map_or(String::new(), |m| format!(", modifier {m:#x}"));
-                        stat(
-                            ui,
-                            &tr!(
-                                "{name} ({w} × {h}): {state}{m} · sent {sent} · skipped {skip} (all buffers held) · \
-                                 missed {held} (a client holds {hold} frames)",
-                                name,
-                                w,
-                                h,
-                                state = t(if o.on { "watched" } else { "not watched" }),
-                                m,
-                                sent = o.sent,
-                                skip = o.skip,
-                                held = o.held,
-                                hold = obs::HOLD
-                            ),
-                        );
+                    if !self.stats {
+                        continue;
                     }
+                    let state = t(if o.on { "watched" } else { "not watched" });
+                    let s = tr!(
+                        "{name} ({w} × {h}): {state}{m} · sent {sent} · skipped {skip} (all buffers held) · missed \
+                         {held} (a client holds {hold} frames)",
+                        name,
+                        w,
+                        h,
+                        state,
+                        m = o.m.map_or(String::new(), |m| format!(", modifier {m:#x}")),
+                        sent = o.sent,
+                        skip = o.skip,
+                        held = o.held,
+                        hold = obs::HOLD
+                    );
+                    stat(ui, &s);
                 }
             }
         });
+        #[cfg(target_os = "macos")]
+        card(ui, |ui| self.sycard(ui, st, &ons[3]));
         card(ui, |ui| {
             let sub = tr!("Video calls see \"{name}\" as a webcam", name = CAM);
             let tip = "A PipeWire video source: the view at 1920 × 1080, or the 3840 × 1920 equirect, as the app asks";
-            if top(ui, "PipeWire camera", &sub, self.set.cam, true, tip) {
+            let (tip, ok) = (if LINUX { tip } else { ONLY }, LINUX || self.set.cam);
+            if top(ui, "PipeWire camera", &sub, self.set.cam, ok, tip) {
                 self.set.cam = !self.set.cam;
             }
             state(ui, &ons[2]);
@@ -1669,6 +2096,69 @@ impl Live {
         });
     }
 
+    /// The Syphon card (macOS): its switch (off by default), its state, the notes while it is on (Allow Transparency
+    /// with the transparent background, its view taking the OBS card's background, no sound), its errors and counts.
+    #[cfg(target_os = "macos")]
+    fn sycard(&mut self, ui: &mut egui::Ui, st: &Stat, on: &On) {
+        let sub = "For OBS's Syphon Client and other Syphon apps: [x5desk] view or [x5desk] 360; frames stay on \
+                   the GPU";
+        let tip = match self.syno {
+            // where the framework was looked for
+            Some(_) => syphon::lib().err().unwrap_or_default().to_owned(),
+            None => t("Each renders while a Syphon client is connected: in OBS while a Syphon Client source on it \
+                       exists, shown or not. Set the same frame rate as OBS. Stop clears the picture in OBS.")
+            .to_owned(),
+        };
+        let ok = self.syno.is_none() || self.set.sy;
+        if top(ui, SY_NAME, t(sub), self.set.sy, ok, &tip) {
+            self.set.sy = !self.set.sy;
+        }
+        state(ui, on);
+        // Syphon carries straight alpha, which OBS draws opaque unless told otherwise; and no sound. Not while it
+        // can't run (the card's state says why) or is off
+        if self.syno.is_none() && self.set.sy {
+            if self.set.bg == Bg::Clear {
+                let s = "In OBS, check Allow Transparency on the Syphon Client source: without it OBS shows the \
+                         whole picture.";
+                note(ui, t(s), QUIET);
+            }
+            if self.set.bg != Bg::Off {
+                note(
+                    ui,
+                    t("Its view takes the OBS card's Background behind the person."),
+                    QUIET,
+                );
+            }
+            if self.pick == Pick::Player {
+                note(
+                    ui,
+                    t("Sound doesn't go through Syphon: the OBS source carries it."),
+                    QUIET,
+                );
+            }
+        }
+        let Some(ss) = &st.sy else { return };
+        for ((_, name, w, h, _), o) in OBS.iter().zip(ss) {
+            if let Some(e) = &o.err {
+                note(ui, &format!("{name}: {e}"), DANGER);
+            }
+            if !self.stats {
+                continue;
+            }
+            let state = t(if o.on { "watched" } else { "not watched" });
+            let s = tr!(
+                "{name} ({w} × {h}): {state} · sent {sent} · {uuid}",
+                name,
+                w,
+                h,
+                state,
+                sent = o.sent,
+                uuid = o.desc.as_ref().map_or(String::new(), syphon::Desc::uuid)
+            );
+            stat(ui, &s);
+        }
+    }
+
     /// The source: its cards, the preview as sent (`vh`: the column's height, which it fills when it can), following,
     /// the audio. Whether the preview's picture is new (for the output thread).
     fn source(
@@ -1696,6 +2186,7 @@ impl Live {
                 ),
                 _ => None,
             }),
+            uvc: cap.web_ok(),
         };
         // the source cards
         {
@@ -1721,16 +2212,19 @@ impl Live {
                     r.min + egui::vec2(i as f32 * (cw + gap), 0.0),
                     egui::vec2(cw, h),
                 );
-                let res = ui.interact(
-                    c,
-                    ui.make_persistent_id(("source", i)),
-                    egui::Sense::click(),
-                );
+                // Webcam Mode where it doesn't run: its line says why, it isn't picked
+                let can = p != Pick::Webcam || have.uvc;
+                let sense = if can {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                };
+                let res = ui.interact(c, ui.make_persistent_id(("source", i)), sense);
                 let on = self.pick == p;
                 res.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, t(NAME[i]))
+                    egui::WidgetInfo::selected(egui::Role::RadioButton, can, on, t(NAME[i]))
                 });
-                let hot = res.hovered() || res.has_focus();
+                let hot = can && (res.hovered() || res.has_focus());
                 let (fill, line) = match (on, hot) {
                     (true, _) => (AMBER.gamma_multiply(0.10), AMBER),
                     (_, true) => (RAISED, QUIET),
@@ -1742,9 +2236,10 @@ impl Live {
                 let ah = a.size().y;
                 pt.galley(egui::pos2(c.left() + 14.0, y), a, TEXT);
                 pt.galley(egui::pos2(c.left() + 14.0, y + ah + 4.0), b, TEXT);
-                if res
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
+                if can
+                    && res
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
                 {
                     self.pick = p;
                 }
@@ -1755,13 +2250,11 @@ impl Live {
         let (new, ph) = self.preview(ui, rs, src, st, &have, ok, vh - self.rest);
         self.follow(ui, src, ok);
         // the audio
-        let rate = st.rate.filter(|_| ok);
         let mic = match (self.pick, &src.cap.web) {
             (Pick::Webcam, Some(w)) => w.lock().unwrap().note(),
             _ => None,
         };
-        let stream = st.rtmp.as_ref().map(|r| r.rate);
-        let s = audio(self.pick, &have, ok, rate, mic.as_deref(), stream);
+        let s = audio_line(self.pick, &have, ok, st, mic.as_deref());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
@@ -1993,7 +2486,7 @@ impl Live {
             let lw = pills_w(ui, &names, 12.0);
             let lr = egui::Rect::from_min_size(egui::pos2(x, b - 34.0), egui::vec2(lw, 34.0));
             let cur = (!e.sphere).then_some(e.lens as usize);
-            if let Some(i) = pills(ui, lr, "stream lens", &names, cur, true, &[], 12.0) {
+            if let Some(i) = pills(ui, lr, "stream lens", &names, cur, true, &[], &[], 12.0) {
                 self.turn(
                     src,
                     Eye {
@@ -2087,6 +2580,7 @@ impl Live {
                 "Connect the X5 in the Camera place, then start its live preview.",
                 "Open the Camera place",
             ),
+            (Pick::Webcam, _) if !have.uvc => ("Webcam Mode off", crate::webcam::ONLY, ""),
             (Pick::Webcam, _) => (
                 "Webcam Mode off",
                 "Start Webcam Mode in the Camera place.",
@@ -2111,6 +2605,9 @@ impl Live {
             egui::FontId::proportional(12.0),
             QUIET,
         );
+        if b.is_empty() {
+            return;
+        }
         let w = p.layout_no_wrap(t(b).into(), medium(13.0), TEXT).size().x + 28.0;
         let r = egui::Rect::from_center_size(
             rect.center() + egui::vec2(0.0, 22.0),
@@ -2301,8 +2798,8 @@ pub struct Srcs<'a> {
 
 /// The sources' names on their cards, in [`Pick`]'s order.
 const NAME: [&str; 3] = ["Player", "Camera live preview", "Webcam Mode"];
-/// The outputs' names: RTMP, OBS, the camera.
-const NAMES: [&str; 3] = ["RTMP", "OBS source", "PipeWire camera"];
+/// The outputs' names: RTMP, OBS, the camera, Syphon (never on outside macOS).
+const NAMES: [&str; 4] = ["RTMP", OBS_NAME, "PipeWire camera", SY_NAME];
 /// Go live's icon (the rail's Stream), Stop's, the audio line's microphone.
 const GO: &str = "M12 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z M8.2 8.2a5.4 5.4 0 0 0 0 7.6 M15.8 8.2a5.4 5.4 0 0 1 0 7.6 \
                   M5.4 5.4a9.3 9.3 0 0 0 0 13.2 M18.6 5.4a9.3 9.3 0 0 1 0 13.2";
@@ -2330,14 +2827,63 @@ impl On {
     }
 }
 
-/// The outputs Go live starts (RTMP, OBS, the camera): those switched on; none while not live.
-fn outs(s: &Set, live: bool) -> [bool; 3] {
-    [s.rtmp, s.obs, s.cam].map(|o| o && live)
+/// The outputs Go live starts (RTMP, OBS, the camera, Syphon): those switched on; none while not live. Syphon only
+/// on macOS: a `syphon=1` elsewhere stays off.
+fn outs(s: &Set, live: bool) -> [bool; 4] {
+    [s.rtmp, s.obs, s.cam, s.sy && cfg!(target_os = "macos")].map(|o| o && live)
 }
 
-/// The outputs' states (RTMP, OBS, the camera) from the settings, Go live and the output thread's last state; `sock`:
-/// the OBS socket has a path.
-fn states(s: &Set, live: bool, st: &Stat, sock: bool) -> [On; 3] {
+/// [`states`]' view of this system ([`Live::kind`]): OBS's socket there (or none needed), why OBS doesn't run here,
+/// why Syphon doesn't.
+type Kind = (bool, Option<&'static str>, Option<&'static str>);
+
+/// The outputs running now (RTMP, OBS, the camera, Syphon) as agents' player tools read them ([`Live::streams`]):
+/// those the header names ([`states`]' running ones, from Go live as the screen handed it over, so from the pass that
+/// pressed it on, before the thread started any), and RTMP, OBS or the camera the thread still ran at its last pass
+/// (one stopping). Syphon's servers, kept across Stop, run only while live.
+fn running(s: &Sh, (sock, no, syno): Kind) -> [bool; 4] {
+    let o = states(&s.set, s.live, &s.st, sock, no, syno, LINUX);
+    let st = &s.st;
+    let had = [st.rtmp.is_some(), st.obs.is_some(), st.cam.is_some(), false];
+    std::array::from_fn(|i| o[i].runs() || had[i])
+}
+
+/// [`Live::now`]: whether an output encodes (the RTMP stream) and whether one runs on the camera's live preview, which
+/// the window's host counts as the window using the camera (`main::uses`), as the output thread handed them over last
+/// (stage 5's reading, kept: not from Go live as [`running`] counts, and Syphon's servers kept across Stop too).
+fn now(s: &Sh) -> (bool, bool) {
+    let x = &s.st;
+    #[cfg(target_os = "macos")]
+    let sy = x.sy.is_some();
+    #[cfg(not(target_os = "macos"))]
+    let sy = false;
+    let on = x.rtmp.is_some() || x.obs.is_some() || x.cam.is_some() || sy;
+    (x.rtmp.is_some(), on && s.pick == Pick::Preview)
+}
+
+/// [`Live::streams`]: the outputs running ([`running`]) while the source picked is the player ([`NAMES`], joined; with
+/// nothing open too: an open would go out); none: none runs, or another source (the preview, Webcam Mode) is picked.
+fn streams(s: &Sh, k: Kind) -> Option<String> {
+    let n: Vec<&str> = (NAMES.iter().zip(running(s, k)))
+        .filter(|x| x.1)
+        .map(|x| *x.0)
+        .collect();
+    (s.pick == Pick::Player && !n.is_empty()).then(|| n.join(", "))
+}
+
+/// The outputs' states (RTMP, OBS, the camera, Syphon) from the settings, Go live and the output thread's last state;
+/// `sock`: the OBS socket has a path, or none is needed (macOS's service name always has one; where OBS doesn't run
+/// `no` says why); `no`: why OBS doesn't run on this system, `syno`: why Syphon doesn't (macOS), `pw`: the camera runs
+/// on it (else they say why, on or off).
+fn states(
+    s: &Set,
+    live: bool,
+    st: &Stat,
+    sock: bool,
+    no: Option<&'static str>,
+    syno: Option<&'static str>,
+    pw: bool,
+) -> [On; 4] {
     let rtmp = match (&st.rtmp, &st.err[0]) {
         _ if !s.rtmp => On::Off,
         (None, Some(e)) if live => On::Failed(e.clone()),
@@ -2368,23 +2914,17 @@ fn states(s: &Set, live: bool, st: &Stat, sock: bool) -> [On; 3] {
             State::Stopped => On::Starting(t("Stopping…").into()),
         },
     };
-    let obs = match (&st.err[1], &st.obs) {
+    let obs = match (no, &st.err[1], &st.obs) {
+        (Some(w), ..) => On::Needs(w),
         _ if !s.obs => On::Off,
         _ if !sock => On::Needs("No runtime folder for its socket (XDG_RUNTIME_DIR)"),
         _ if !live => On::Ready,
-        (Some(e), _) => On::Failed(e.clone()),
-        (_, None) => On::Starting(t("Starting…").into()),
-        (_, Some(o)) => On::Live(
-            t(match (o[0].on, o[1].on) {
-                (false, false) => "waiting for OBS to show it",
-                (true, false) => "OBS shows the 360° picture",
-                (false, true) => "OBS shows the view",
-                (true, true) => "OBS shows the 360° picture and the view",
-            })
-            .into(),
-        ),
+        (_, Some(e), _) => On::Failed(e.clone()),
+        (.., None) => On::Starting(t("Starting…").into()),
+        (.., Some(o)) => On::Live(t(WATCH[o[0].on as usize | (o[1].on as usize) << 1]).into()),
     };
     let cam = match (&st.err[2], &st.cam) {
+        _ if !pw => On::Needs(ONLY),
         _ if !s.cam => On::Off,
         _ if !live => On::Ready,
         (Some(e), _) => On::Failed(e.clone()),
@@ -2395,7 +2935,18 @@ fn states(s: &Set, live: bool, st: &Stat, sock: bool) -> [On; 3] {
             (_, Some(m)) => On::Live(tr!("an app takes {w} × {h}", w = m.w, h = m.h)),
         },
     };
-    [rtmp, obs, cam]
+    #[cfg(target_os = "macos")]
+    let sy = match (syno, &st.err[3], &st.sy) {
+        (Some(w), ..) => On::Needs(w),
+        _ if !s.sy => On::Off,
+        _ if !live => On::Ready,
+        (_, Some(e), _) => On::Failed(e.clone()),
+        (.., None) => On::Starting(t("Starting…").into()),
+        (.., Some(o)) => On::Live(t(SYW[o[0].on as usize | (o[1].on as usize) << 1]).into()),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let sy = syno.map_or(On::Off, On::Needs);
+    [rtmp, obs, cam, sy]
 }
 
 /// The header's line: live for `up` s and the outputs that `run`, else not live and how many are `ready`.
@@ -2414,13 +2965,15 @@ fn line(up: Option<u64>, ready: usize, run: &[&str]) -> String {
 }
 
 /// What the Stream place knows of the sources: the file the Viewer plays, a camera connected, the live preview
-/// running (its size and rate once known), Webcam Mode running (the capture it replays, if one).
+/// running (its size and rate once known), Webcam Mode running (the capture it replays, if one), Webcam Mode able to
+/// run here (`Capture::web_ok`).
 #[derive(Clone, Debug, Default)]
 struct Have {
     file: Option<String>,
     cam: bool,
     preview: Option<Option<[u32; 3]>>,
     webcam: Option<Option<String>>,
+    uvc: bool,
 }
 
 /// A source's card: usable now, and its line (what it gives; else why not and where to start it).
@@ -2448,6 +3001,7 @@ fn usable(p: Pick, h: &Have) -> (bool, String) {
                 true,
                 t("The X5 as a USB webcam, with its microphone").into(),
             ),
+            None if !h.uvc => (false, t(crate::webcam::ONLY).into()),
             None => (false, t("Off: start it in the Camera place").into()),
         },
     }
@@ -2503,49 +3057,109 @@ fn lead(s: &Set, live: bool, st: &Stat) -> &'static str {
     }
 }
 
+/// The background line's reasons that name the outputs with a view (off, starting, the 360° picture watched alone,
+/// the view not watched): the OBS source; on macOS it or Syphon.
+#[cfg(not(target_os = "macos"))]
+const BGW: [&str; 4] = [
+    "Switch the OBS source on: the background goes with its view source.",
+    "Waiting for the OBS source to start.",
+    "OBS shows the 360° picture: the background is for the view source only.",
+    "Waiting for OBS to show the view source.",
+];
+#[cfg(target_os = "macos")]
+const BGW: [&str; 4] = [
+    "Switch the OBS source or Syphon on: the background goes with their view.",
+    "Waiting for the OBS source or Syphon to start.",
+    "Only the 360° picture is taken: the background is for the view only.",
+    "Waiting for OBS or a Syphon client to take the view.",
+];
+
 /// The OBS card's line under its background (`s.bg`): whether it applies now and what the view source then shows, else
-/// why not (the OBS source off, not live, nobody followed, OBS showing the 360° picture alone or nothing yet, the
-/// worker's failure); nothing while it is off.
-fn bg_line(s: &Set, live: bool, st: &Stat) -> Option<(bool, String)> {
+/// why not (the outputs with a view off, not live, nobody followed, only the 360° picture watched or nothing yet, the
+/// worker's failure); nothing while it is off, nor while OBS can't run here (`why`, the card's `no`) or failed to start
+/// (the card's state says why). On macOS the outputs with a view are the OBS source and Syphon: either on, either
+/// watching the view.
+fn bg_line(s: &Set, live: bool, st: &Stat, why: Option<&str>) -> Option<(bool, String)> {
     let what = match s.bg {
         Bg::Off => return None,
         Bg::Clear => "Live: the view source shows the person, transparent around them",
         Bg::Blur => "Live: the view source shows the person, the rest blurred",
     };
     let no = |w: &str| Some((false, t(w).into()));
-    match (st.obs.as_ref().map(|o| [o[0].on, o[1].on]), &st.bg) {
-        _ if !s.obs => no("Switch the OBS source on: the background goes with its view source."),
+    let pair = |o: &[Os; 2]| [o[0].on, o[1].on];
+    #[cfg(not(target_os = "macos"))]
+    let (on, watch, failed) = (s.obs, st.obs.as_ref().map(pair), st.err[1].is_some());
+    #[cfg(target_os = "macos")]
+    let (on, watch, failed) = {
+        let sy = st.sy.as_ref().map(|o| [o[0].on, o[1].on]);
+        let w = match (st.obs.as_ref().map(pair), sy) {
+            (None, None) => None,
+            (a, b) => {
+                let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+                Some([a[0] || b[0], a[1] || b[1]])
+            }
+        };
+        (s.obs || s.sy, w, st.err[1].is_some() || st.err[3].is_some())
+    };
+    match (watch, &st.bg) {
+        // its switch is disabled while OBS can't run: no "switch it on"
+        _ if why.is_some() => None,
+        _ if !on => no(BGW[0]),
         _ if !live => no("Applies once live, to the view source, while the view follows someone."),
-        (None, _) => no("Waiting for the OBS source to start."),
+        (None, _) if failed => None,
+        (None, _) => no(BGW[1]),
         _ if !st.subj => no(
             "Nobody followed: the view source goes as it is. Follow a person on the preview first.",
         ),
-        (Some([true, false]), _) => {
-            no("OBS shows the 360° picture: the background is for the view source only.")
-        }
-        (Some([_, false]), _) => no("Waiting for OBS to show the view source."),
+        (Some([true, false]), _) => no(BGW[2]),
+        (Some([_, false]), _) => no(BGW[3]),
         (_, Some(Bgs { err: Some(e), .. })) => Some((false, tr!("Background failed: {e}", e))),
         (_, Some(b)) if b.masks > 0 => Some((true, t(what).into())),
         _ => Some((true, t("Starting: the person network loads…").into())),
     }
 }
 
-/// The audio line: what the source brings (`rate`: its audio's, Hz), or silent and why (`mic`: why the microphone
-/// is silent); a stream at another rate (`stream`, Hz) says so.
+/// The OBS card's sub line and its switch's tip: `sock` is `Live.sock` (Linux: the socket, macOS: the service name).
+fn obs_texts(sock: Option<&Path>) -> (String, String) {
+    let sub = tr!("Add \"{name}\" in OBS; frames stay on the GPU", name = CAM);
+    let tip = match sock {
+        _ if !OBS_HERE => t(OBS_ONLY).into(),
+        #[cfg(target_os = "macos")]
+        Some(p) => tr!(
+            "Our OBS plugin (x5desk-obs.plugin) shows it: the 360° picture or the view, through {name}",
+            name = p.display()
+        ),
+        #[cfg(not(target_os = "macos"))]
+        Some(p) => tr!(
+            "Our OBS plugin (x5desk-obs.so) shows it: the 360° picture or the view, through {path}",
+            path = p.display()
+        ),
+        // never on macOS
+        None => t("No runtime folder for its socket (XDG_RUNTIME_DIR)").into(),
+    };
+    (sub, tip)
+}
+
+/// The audio line: what the source brings (`rate`: its audio's, Hz), or silent and why (`refused`: the video's sound
+/// is in a format the decoder refuses; `mic`: why the microphone is silent); a stream at another rate (`stream`, Hz)
+/// says so.
 fn audio(
     p: Pick,
     h: &Have,
     ok: bool,
     rate: Option<u32>,
+    refused: bool,
     mic: Option<&str>,
     stream: Option<u32>,
 ) -> String {
     let mut s = match (p, rate) {
         _ if !ok => t("Audio: none until the source runs.").into(),
+        (Pick::Preview, _) if !h.uvc => t("Audio: silent for this source.").into(),
         (Pick::Preview, _) => {
             t("Audio: silent for this source. The X5's microphone comes with Webcam Mode.").into()
         }
         (Pick::Player, Some(r)) => tr!("Audio: the video's sound, {r} Hz.", r),
+        (Pick::Player, None) if refused => t("Audio: no sound (format not supported).").into(),
         (Pick::Player, None) => t("Audio: silent, the video has no sound.").into(),
         (Pick::Webcam, Some(r)) => tr!("Audio: the X5's microphone, {r} Hz.", r),
         (Pick::Webcam, None) => match (mic, &h.webcam) {
@@ -2564,6 +3178,14 @@ fn audio(
         );
     }
     s
+}
+
+/// The Stream place's audio line ([`audio`]) for the outputs' state `st`: its source's rate while the source runs
+/// (`ok`), whether the decoder refused its sound, the stream's rate.
+fn audio_line(p: Pick, h: &Have, ok: bool, st: &Stat, mic: Option<&str>) -> String {
+    let rate = st.rate.filter(|_| ok);
+    let stream = st.rtmp.as_ref().map(|r| r.rate);
+    audio(p, h, ok, rate, st.refused, mic, stream)
 }
 
 /// `0:42`, `1:02:03`: a running time, s.
@@ -2712,21 +3334,32 @@ struct Outs {
     cx: stitch::Ctx,
     ctx: egui::Context,
     sh: Arc<Mutex<Sh>>,
-    /// the settings applied; live (Go live pressed), and the outputs started for it: RTMP, OBS, the camera
+    /// the settings applied; live (Go live pressed), and the outputs started for it: RTMP, OBS, the camera, Syphon
     set: Set,
     live: bool,
-    on: [bool; 3],
+    on: [bool; 4],
+    /// the OBS socket (Linux) or service name (macOS); what the Syphon servers' names end in (macOS, the test hook's
+    /// `syname`)
     sock: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    syname: Option<String>,
     src: Option<Weak<Mutex<dyn Source + Send>>>,
     /// the source `step` upgraded, dropped after GATE: dropping a source's last Arc joins its media thread, whose
     /// decoders take GATE around their copies (macOS)
     held: Option<Arc<Mutex<dyn Source + Send>>>,
     asc: Option<Vec<u8>>,
-    /// the frame clock: the next tick (CLOCK_MONOTONIC ns), 0 = stopped
+    /// the frame clock: the next tick (mono ns), 0 = stopped
     next: u64,
     tx: Option<Tx>,
     obs: Option<(Server, [Out; 2])>,
+    /// macOS: the Syphon servers; per size the RGBA scratch the source draws into for the plugin and Syphon both
+    #[cfg(target_os = "macos")]
+    sy: Option<(Sy, [SyOut; 2])>,
+    #[cfg(target_os = "macos")]
+    scr: [Option<(wgpu::Texture, wgpu::TextureView)>; 2],
     dec: Option<Aac>,
+    /// the source whose packets `dec` decoded last: another one's restart it
+    from: Option<Weak<Mutex<dyn Source + Send>>>,
     cam: Option<Cam>,
     conv: Option<Conv>,
     /// the Stream place shows (drawn within `SEEN`): its preview renders
@@ -2737,15 +3370,17 @@ struct Outs {
     pending: bool,
     ready: bool,
     grab: Option<PathBuf>,
-    /// the audio heard since the last pass: per packet its start (ns) and end in `ab`; their bytes
-    ai: Vec<(u64, usize)>,
+    /// the audio heard since the last pass: per packet its start (ns; None: a restart's, `Source::audio`) and end in
+    /// `ab`; their bytes
+    ai: Vec<(Option<u64>, usize)>,
     ab: Vec<u8>,
     st: Stat,
     /// test hook: the state on stderr every 5 s (the window may not draw); UI frames so far
     hook: bool,
     told: Instant,
     frames: u64,
-    /// held while an output runs: App Nap (macOS) would stretch the frame clock while the window is hidden
+    /// held while an output runs, and on macOS while the OBS server or the Syphon servers exist live: App Nap would
+    /// stretch the frame clock while the window is hidden (behind OBS, say), and the idle pass that sees a client come
     awake: Option<crate::awake::Hold>,
     /// the background behind the followed person on OBS's view source
     bgo: Option<Bgo>,
@@ -2769,15 +3404,22 @@ impl Outs {
             sh: sh.clone(),
             set,
             live,
-            on: [false; 3],
+            on: [false; 4],
             sock,
+            #[cfg(target_os = "macos")]
+            syname: hook.as_ref().and_then(|h| h.syname.clone()),
             src: None,
             held: None,
             asc: None,
             next: 0,
             tx: None,
             obs: None,
+            #[cfg(target_os = "macos")]
+            sy: None,
+            #[cfg(target_os = "macos")]
+            scr: Default::default(),
             dec: None,
+            from: None,
             cam: None,
             conv: None,
             vis: false,
@@ -2805,6 +3447,16 @@ impl Outs {
         if w[1] != self.on[1] {
             self.obs(w[1]);
         }
+        // macOS: Syphon; its servers kept across Stop retire once the card is switched off
+        #[cfg(target_os = "macos")]
+        {
+            if w[3] != self.on[3] {
+                self.sy(w[3]);
+            }
+            if !self.set.sy && self.sy.is_some() {
+                self.syretire();
+            }
+        }
         if w[2] != self.on[2] {
             self.cam(w[2]);
         }
@@ -2814,6 +3466,8 @@ impl Outs {
         }
     }
 
+    /// The OBS server (Linux: a socket, macOS: a Mach service) with sources `360` and `view`, while live with the card
+    /// on. Dropped, it says bye to its clients; their frames (macOS: pending ones too) go with it.
     fn obs(&mut self, on: bool) {
         self.on[1] = on;
         self.st.err[1] = None;
@@ -2832,7 +3486,76 @@ impl Outs {
                 }
                 self.obs = Some((s, Default::default()));
             }
+            #[cfg(not(target_os = "macos"))]
             Err(e) => self.st.err[1] = Some(tr!("OBS socket: {e}", e)),
+            // the name is checked in by another x5desk, or by this one (a second Live)
+            #[cfg(target_os = "macos")]
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                self.st.err[1] = Some(t("OBS: another x5desk serves OBS").into())
+            }
+            #[cfg(target_os = "macos")]
+            Err(e) => self.st.err[1] = Some(tr!("OBS: {e}", e)),
+        }
+    }
+
+    /// macOS: the Syphon servers `360` and `view` (and `syname`'s suffix), under the lock on their names. Made at Go
+    /// live with the card on and kept across Stop, which clears their pictures (`syclear`) instead of retiring them:
+    /// an OBS source keeps its server. Retired when the card is switched off and at the end (`syretire`). Under GATE:
+    /// the cleared frames' submits.
+    #[cfg(target_os = "macos")]
+    fn sy(&mut self, on: bool) {
+        self.on[3] = on;
+        self.st.err[3] = None;
+        match on {
+            false if self.set.sy => return self.syclear(),
+            false => return self.syretire(),
+            true if self.sy.is_some() => return,
+            true => {}
+        }
+        let g = &self.g;
+        let sfx = self.syname.as_deref();
+        let r = sylock(sfx).and_then(|lock| {
+            let mut outs: [SyOut; 2] = Default::default();
+            for (o, (_, name, ..)) in outs.iter_mut().zip(OBS) {
+                let s = syphon::Server::new(g, &named(name, sfx))?;
+                o.s.desc = Some(s.description());
+                o.srv = Some(s);
+            }
+            let sy = Sy {
+                _lock: lock,
+                t: mono(),
+                marks: 0,
+            };
+            Ok((sy, outs))
+        });
+        match r {
+            Ok(x) => self.sy = Some(x),
+            Err(e) => self.st.err[3] = Some(e),
+        }
+    }
+
+    /// macOS, Stop with the card on: each Syphon server's picture cleared (a client keeps drawing the surface, one
+    /// connecting later reads it); the servers and their lock kept. The scratch goes at the next pass unless the
+    /// plugin draws into it.
+    #[cfg(target_os = "macos")]
+    fn syclear(&mut self) {
+        let g = &self.g;
+        for o in self.sy.iter_mut().flat_map(|(_, o)| o.iter_mut()) {
+            if let Some(s) = &mut o.srv {
+                s.clear(g);
+            }
+        }
+    }
+
+    /// macOS: the Syphon servers retired, each with a client connected after a cleared frame (OBS keeps drawing a
+    /// retired server's surface), then the lock goes.
+    #[cfg(target_os = "macos")]
+    fn syretire(&mut self) {
+        if let Some((sy, outs)) = self.sy.take() {
+            for s in outs.into_iter().filter_map(|o| o.srv) {
+                s.retire(&self.g);
+            }
+            drop(sy);
         }
     }
 
@@ -2859,14 +3582,18 @@ impl Outs {
         }
     }
 
-    /// Tells OBS clients each exported source's format again (its audio or rate changed).
+    /// Tells OBS clients each exported source's format again (its audio or rate changed). A Syphon client has no
+    /// format but the surface's.
     fn formats(&mut self) {
         let Some((s, outs)) = &mut self.obs else {
             return;
         };
         for ((id, _, w, h, _), o) in OBS.iter().zip(outs.iter()) {
-            if let Some(r) = &o.ring {
-                let m = r.0.imgs[0].modifier;
+            #[cfg(not(target_os = "macos"))]
+            let m = o.ring.as_ref().map(|r| r.0.imgs[0].modifier);
+            #[cfg(target_os = "macos")]
+            let m = o.ring.as_ref().map(|_| 0);
+            if let Some(m) = m {
                 s.format(*id, format(m, *w, *h, self.set.fps, self.asc.as_deref()));
             }
         }
@@ -3003,11 +3730,13 @@ impl Outs {
     ///
     /// The source stays locked only while it is asked (the UI locks it every frame): for its name and audio and, at
     /// a tick, to draw its next picture into the outputs' targets, all made ready before (DMA-BUFs acquired, a
-    /// PipeWire buffer dequeued). What follows the draws runs after: conversion, encoding, sending.
+    /// PipeWire buffer dequeued). What follows the draws runs after: conversion, encoding, sending. On macOS a frame
+    /// for OBS goes out at the first pass that sees its GPU work done: the work's completed handler wakes the thread.
     fn step(&mut self) -> Duration {
         self.sync();
         let g = &*self.g;
         let mut watched = false;
+        #[cfg(not(target_os = "macos"))]
         if let Some((s, outs)) = &mut self.obs {
             let changed = s.poll();
             for ((id, _, w, h, _), o) in OBS.iter().zip(outs.iter_mut()) {
@@ -3038,8 +3767,89 @@ impl Outs {
                 }
             }
         }
-        // the background: while OBS shows the view (live) and the view follows someone (as of the last pass)
-        let shown = (self.obs.as_ref()).is_some_and(|(_, o)| o[1].s.on);
+        // macOS: the frames whose GPU work is done sent (oldest first: they complete in commit order), those failed or
+        // over 2 s dropped; a ring while a client watches the source. Per size: the plugin watches, Syphon does (live)
+        #[cfg(target_os = "macos")]
+        let (pw, sw) = {
+            let (mut pw, mut sw) = ([false; 2], [false; 2]);
+            if let Some((s, outs)) = &mut self.obs {
+                s.poll();
+                for (k, ((id, _, w, h, _), o)) in OBS.iter().zip(outs.iter_mut()).enumerate() {
+                    while let Some(p) = o.pend.front() {
+                        match p.done.ready() {
+                            Ok(false) if p.t.elapsed() < Duration::from_secs(2) => break,
+                            Ok(false) => o.s.err = Some(t("GPU: a frame took over 2 s").into()),
+                            Err(e) => o.s.err = Some(e),
+                            Ok(true) => {
+                                if let Some(r) = &o.ring {
+                                    let c = s.clients(*id);
+                                    let port = r.imgs[p.f.buf as usize].port.as_ref();
+                                    let n = s.frame(*id, &p.f, &[port], None);
+                                    o.s.sent += (n > 0) as u64;
+                                    o.s.held += c.saturating_sub(n) as u64;
+                                }
+                            }
+                        }
+                        o.pend.pop_front();
+                    }
+                    o.s.on = s.watched(*id);
+                    // clients that still read its surfaces hold them
+                    if !o.s.on {
+                        (o.ring, o.pend) = (None, VecDeque::new());
+                        continue;
+                    }
+                    pw[k] = true;
+                    if o.ring.is_none() {
+                        // a client holding obs::HOLD leaves one to render into
+                        match iosurf::Ring::new(g, *w, *h, obs::HOLD + 1) {
+                            Ok(r) => {
+                                s.format(*id, format(0, *w, *h, self.set.fps, self.asc.as_deref()));
+                                (o.ring, o.s.err) = (Some(r), None);
+                            }
+                            Err(e) => o.s.err = Some(e),
+                        }
+                    }
+                }
+            }
+            // Syphon: kept across Stop, when nothing renders; at the marks the servers without a client made again
+            if let Some((sy, outs)) = &mut self.sy {
+                for (k, o) in outs.iter_mut().enumerate() {
+                    o.s.on = o.srv.as_ref().is_some_and(syphon::Server::clients);
+                    sw[k] = o.s.on && self.on[3];
+                }
+                if REMAKE.get(sy.marks).is_some_and(|&d| mono() >= sy.t + d) {
+                    if sy.marks == 0 {
+                        syphon::announce_request();
+                    }
+                    (sy.marks, sy.t) = (sy.marks + 1, mono());
+                    for ((_, name, ..), o) in OBS.iter().zip(outs.iter_mut()) {
+                        if o.s.on {
+                            continue;
+                        }
+                        // the old one retires first: no two of a name
+                        o.srv = None;
+                        match syphon::Server::new(g, &named(name, self.syname.as_deref())) {
+                            Ok(s) => (o.s.desc, o.srv) = (Some(s.description()), Some(s)),
+                            Err(e) => (o.s.desc, o.s.err) = (None, Some(e)),
+                        }
+                    }
+                }
+            }
+            // a size's scratch while either takes it
+            for (k, x) in self.scr.iter_mut().enumerate() {
+                if !pw[k] && !sw[k] {
+                    *x = None;
+                }
+            }
+            watched |= pw.iter().chain(&sw).any(|&x| x);
+            (pw, sw)
+        };
+        // the background: while OBS shows the view (live) and the view follows someone (as of the last pass); on macOS
+        // also while a Syphon client takes it
+        #[cfg(not(target_os = "macos"))]
+        let shown = self.on[1] && (self.obs.as_ref()).is_some_and(|(_, o)| o[1].s.on);
+        #[cfg(target_os = "macos")]
+        let shown = self.on[1] && pw[1] || self.on[3] && sw[1];
         if (self.set.bg != Bg::Off && shown && self.st.subj) != self.bgo.is_some() {
             self.bgo = self.bgo.is_none().then(|| Bgo::new(&self.g));
         }
@@ -3062,8 +3872,13 @@ impl Outs {
             }
         }
         let out = self.tx.is_some() || watched || self.cam.is_some();
-        if out != self.awake.is_some() {
-            self.awake = out.then(crate::awake::hold);
+        // macOS: also while the OBS server or the Syphon servers are live, unwatched, for the client that connects
+        #[cfg(not(target_os = "macos"))]
+        let nap = out;
+        #[cfg(target_os = "macos")]
+        let nap = out || self.obs.is_some() || self.on[3] && self.sy.is_some();
+        if nap != self.awake.is_some() {
+            self.awake = nap.then(crate::awake::hold);
         }
         let on = out || self.vis;
         let (now, period) = (mono(), 1_000_000_000 / self.set.fps as u64);
@@ -3082,12 +3897,20 @@ impl Outs {
             self.next += period;
             self.next - period
         });
+        // Syphon carries no sound: a source only it takes decodes none
+        #[cfg(not(target_os = "macos"))]
         let aud = self.tx.is_some() || watched;
+        #[cfg(target_os = "macos")]
+        let aud = self.tx.is_some() || pw.iter().any(|&x| x);
         let src = self.src.as_ref().and_then(Weak::upgrade);
         self.held = src.clone();
         let Outs {
             tx,
             obs,
+            #[cfg(target_os = "macos")]
+            sy,
+            #[cfg(target_os = "macos")]
+            scr,
             cam,
             conv,
             vis,
@@ -3095,6 +3918,7 @@ impl Outs {
             grab,
             ready: was,
             asc,
+            from,
             ai,
             ab,
             st,
@@ -3102,23 +3926,44 @@ impl Outs {
             bgo,
             ..
         } = self;
-        // the targets (view, size, 360): RTMP, OBS 360 and view, the camera, the preview, the test hook's grabs
+        // the targets (view, size, 360): RTMP, OBS 360 and view (macOS: the scratch, Syphon's too), the camera, the
+        // preview, the test hook's grabs
         let mut tg: [Option<(wgpu::TextureView, [u32; 2], bool)>; 7] = Default::default();
         let (mut rt, mut ob, mut cf) = (None, [None; 2], None);
+        // macOS: per size, Syphon publishes the scratch this tick
+        #[cfg(target_os = "macos")]
+        let mut sk = [false; 2];
+        // an output short of GPU time this tick (`Source::strained`)
+        #[cfg(unix)]
+        let mut strained = false;
+        // Linux: how long after its submit a frame still in flight counts as late, as macOS's `gpu_bound`
+        #[cfg(target_os = "linux")]
+        let half = Duration::from_nanos(period / 2);
         if due.is_some() {
             if let Some(t) = tx.as_mut() {
                 match t.f - t.done.load(Relaxed) < video::encode::SLOTS as u64 {
                     true => (tg[0], rt) = (Some((t.pv.clone(), [t.w, t.h], t.pano)), Some(t)),
-                    false => t.skip += 1,
+                    false => {
+                        t.skip += 1;
+                        #[cfg(unix)]
+                        {
+                            strained |= copy_bound(t.input.filled(), t.f);
+                        }
+                    }
                 }
             }
             // DMA-BUFs and PipeWire buffers only while the source has a picture (it had one at the last pass): without
             // one they go back unused, and their acquire submits would only keep the queue busy
+            #[cfg(not(target_os = "macos"))]
             if let Some((s, outs)) = obs.as_mut().filter(|_| *was) {
                 for (k, ((id, _, w, h, pano), o)) in OBS.iter().zip(outs.iter_mut()).enumerate() {
                     let Some((r, v, _)) = &mut o.ring else {
                         continue;
                     };
+                    #[cfg(target_os = "linux")]
+                    {
+                        strained |= r.imgs.iter().any(|i| i.late(half));
+                    }
                     let Some(i) = r.next(|i| s.busy(*id, i as u32)) else {
                         o.s.skip += 1;
                         continue;
@@ -3131,6 +3976,30 @@ impl Outs {
                     }
                 }
             }
+            // macOS: the plugin's next free slot (none held by a client nor pending), and the size's scratch, which
+            // the source draws once for the plugin and Syphon both. No acquire: an IOSurface carries no fence, and a
+            // client's done means OBS is past it
+            #[cfg(target_os = "macos")]
+            if *was {
+                for (k, &(id, _, w, h, pano)) in OBS.iter().enumerate() {
+                    let plug = obs.as_mut().and_then(|(s, outs)| {
+                        let o = &mut outs[k];
+                        let i = slot(o.ring.as_mut()?, |b| s.busy(id, b), &o.pend);
+                        // every slot held or pending, as Linux's skip
+                        o.s.skip += i.is_none() as u64;
+                        strained |= gpu_bound(&o.pend, Duration::from_nanos(period));
+                        i
+                    });
+                    if plug.is_some() || sw[k] {
+                        let (_, v) = scr[k].get_or_insert_with(|| {
+                            let t = tex(g, w, h, wgpu::TextureFormat::Rgba8Unorm);
+                            let v = t.create_view(&Default::default());
+                            (t, v)
+                        });
+                        (ob[k], sk[k], tg[1 + k]) = (plug, sw[k], Some((v.clone(), [w, h], pano)));
+                    }
+                }
+            }
             if let Some(Cam {
                 cam: c,
                 mode,
@@ -3140,6 +4009,10 @@ impl Outs {
                 ..
             }) = cam.as_mut().filter(|_| *was)
             {
+                #[cfg(target_os = "linux")]
+                {
+                    strained |= c.late(half);
+                }
                 match c.dequeue() {
                     Ok(Some(fr)) => {
                         let m = fr.mode;
@@ -3179,8 +4052,12 @@ impl Outs {
                 }
             }
             // the preview shows the view (RTMP off) as OBS's view source gets it once a mask applies: drawn below from
-            // that frame, not by the source; a frame OBS skipped leaves the last one
-            if *vis && (set.rtmp || ob[1].is_none() || !bgo.as_ref().is_some_and(Bgo::on)) {
+            // that frame, not by the source; a frame OBS skipped leaves the last one (macOS: the view's scratch)
+            #[cfg(not(target_os = "macos"))]
+            let drawn = ob[1].is_some();
+            #[cfg(target_os = "macos")]
+            let drawn = tg[2].is_some();
+            if *vis && (set.rtmp || !drawn || !bgo.as_ref().is_some_and(Bgo::on)) {
                 tg[4] = pv.clone();
             }
         }
@@ -3190,8 +4067,9 @@ impl Outs {
             let v = t.create_view(&Default::default());
             tg[5 + k] = Some((v, [t.width(), t.height()], OBS[k].4));
         }
-        // the followed subject's box on the view drawn (asked only for the background)
-        let (mut ready, mut ac, mut sb) = (false, false, None);
+        // the followed subject's box on the view drawn (asked only for the background); `re`: another source's packets
+        // follow
+        let (mut ready, mut ac, mut sb, mut re) = (false, false, None, false);
         match &src {
             None => st.name = None,
             Some(m) => {
@@ -3205,6 +4083,10 @@ impl Outs {
                     *asc = a.map(<[u8]>::to_vec);
                     ac = true;
                 }
+                #[cfg(unix)]
+                if strained {
+                    s.strained();
+                }
                 if let Some(d) = due {
                     s.tick(d);
                 }
@@ -3216,6 +4098,12 @@ impl Outs {
                     sb = s.subject([OBS[1].2, OBS[1].3]);
                 }
                 if aud {
+                    // a source that does not restart there (the webcam, a player paused meanwhile) must not have its
+                    // first packet decoded on the overlap of another's last
+                    let w = Arc::downgrade(m);
+                    if from.as_ref().is_none_or(|f| !Weak::ptr_eq(f, &w)) {
+                        (*from, re) = (Some(w), true);
+                    }
                     s.audio(&mut |ns, p| {
                         ab.extend_from_slice(p);
                         ai.push((ns, ab.len()));
@@ -3226,10 +4114,13 @@ impl Outs {
         // the last reference to a player the UI closed may be this one
         drop(src);
         st.subj = sb.is_some();
+        // the OBS view's background (`Bgo`): Linux and macOS
+        #[cfg(unix)]
         let back = match set.bg {
             Bg::Blur => effects::Back::Blur(set.bgr / 100.0),
             _ => effects::Back::Clear,
         };
+        #[cfg_attr(windows, allow(unused_mut))]
         let mut bga = false;
         if let Some(d) = due {
             match ready {
@@ -3264,6 +4155,7 @@ impl Outs {
                     Err(e) => *t.err.lock().unwrap() = Some(tr!("encoder input: {e}", e)),
                 }
             }
+            // DMA-BUFs: Linux (OBS never starts on Windows)
             #[cfg(target_os = "linux")]
             if let Some((s, outs)) = obs.as_mut().filter(|_| ready) {
                 for (k, ((id, _, w, h, _), o)) in OBS.iter().zip(outs.iter_mut()).enumerate() {
@@ -3299,6 +4191,58 @@ impl Outs {
                     let n = s.frame(*id, &f, &fd[..img.planes.len()], Some(sf.as_fd()));
                     o.s.sent += (n > 0) as u64;
                     o.s.held += c.saturating_sub(n) as u64;
+                }
+            }
+            // macOS, per size drawn: the view's background on its scratch, once for both; the plugin's slot converted
+            // from it ("rgb" into Bgra8Unorm, alpha kept), its frame pending until that GPU work is done; Syphon
+            // published from it. All on wgpu's queue after the draws' submits, which they follow there
+            #[cfg(target_os = "macos")]
+            if ready {
+                for (k, &(_, _, w, h, _)) in OBS.iter().enumerate() {
+                    let Some((t, v)) = scr[k].as_ref().filter(|_| ob[k].is_some() || sk[k]) else {
+                        continue;
+                    };
+                    if let Some(b) = bgo.as_mut().filter(|_| k == 1 && sb.is_some()) {
+                        bga = b.frame(g, conv, t, v, sb.flatten(), &back);
+                    }
+                    if let (Some(i), Some((_, outs))) = (ob[k], obs.as_mut())
+                        && let Some(r) = outs[k].ring.as_ref()
+                    {
+                        let img = &r.imgs[i];
+                        let mut e = g.device.create_command_encoder(&Default::default());
+                        let c = conv.get_or_insert_with(|| Conv::new(g));
+                        c.encode(g, &mut e, v, std::slice::from_ref(&img.view), 0);
+                        g.queue.submit([e.finish()]);
+                        match img.release(g, &thread::current()) {
+                            Ok(done) => {
+                                let f = Frame {
+                                    ts: d,
+                                    modifier: 0,
+                                    w,
+                                    h,
+                                    fourcc: OBS_FMT.drm(),
+                                    buf: i as u32,
+                                    stride: [img.stride, 0, 0, 0],
+                                    ..Default::default()
+                                };
+                                outs[k].pend.push_back(Pend {
+                                    f,
+                                    done,
+                                    t: Instant::now(),
+                                });
+                            }
+                            Err(e) => outs[k].s.err = Some(e),
+                        }
+                    }
+                    if sk[k]
+                        && let Some((_, so)) = sy.as_mut()
+                        && let Some(srv) = &mut so[k].srv
+                    {
+                        match srv.publish(g, t) {
+                            Ok(()) => so[k].s.sent += 1,
+                            Err(e) => so[k].s.err = Some(e),
+                        }
+                    }
                 }
             }
             if let (Some(b), Some((v, ..))) = (
@@ -3347,10 +4291,15 @@ impl Outs {
             }
         }
         if ac {
-            let a = self.asc.as_deref();
-            self.st.rate = a.and_then(|a| media::mp4::asc_info(a).ok()).map(|a| a.0);
-            self.dec = None;
+            // the audio's decoder, its rate for the screen: a track it refuses is no sound, and the screen says so
+            let d = self.asc.as_deref().map(Aac::new);
+            self.st.rate = d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rate);
+            self.st.refused = matches!(d, Some(Err(_)));
+            self.dec = d.and_then(Result::ok);
             self.formats();
+        }
+        if re && let Some(d) = &mut self.dec {
+            d.reset();
         }
         (self.ready, self.st.ready) = (ready, ready);
         if aud {
@@ -3367,14 +4316,14 @@ impl Outs {
         }
     }
 
-    /// The audio heard since the last pass (`ai`, `ab`), decoded once: to the RTMP stream on its timeline (silence
-    /// where none came, at `now`), f32 to OBS.
+    /// The audio heard since the last pass (`ai`, `ab`), decoded once on two channels ([`hear`], the decoder made
+    /// when the source's ASC changed, restarted where the source's packets do and where another source's follow): to
+    /// the RTMP stream on its timeline (silence where none came, at `now`), f32 to OBS.
     fn audio(&mut self, now: u64) {
         let Outs {
             tx,
             obs,
             dec,
-            asc,
             ai,
             ab,
             ..
@@ -3382,23 +4331,22 @@ impl Outs {
         let mut ob = obs
             .as_mut()
             .filter(|(s, _)| OBS.iter().any(|o| s.watched(o.0)));
-        if dec.is_none() {
-            *dec = asc.as_deref().and_then(|a| Aac::new(a).ok());
-        }
         let mut rt = tx.as_mut();
         if let Some(d) = dec.as_mut() {
             let mut at = 0;
             for &(ns, end) in ai.iter() {
-                let (pkt, rate, ch) = (&ab[at..end], d.rate, d.ch as u32);
+                let (pkt, rate) = (&ab[at..end], d.rate);
                 at = end;
-                let Ok(x) = d.decode(pkt) else { continue };
+                let Some((ns, x)) = hear(d, ns, pkt) else {
+                    continue;
+                };
                 if let Some(t) = rt.as_deref_mut().filter(|t| t.rate == rate) {
-                    t.pcm(ns, x, ch as usize);
+                    t.pcm(ns, x);
                 }
                 if let Some((s, _)) = ob.as_deref_mut() {
                     for (id, ..) in OBS {
                         if s.watched(id) {
-                            s.audio(id, ns, rate, ch, x);
+                            s.audio(id, ns, rate, 2, x);
                         }
                     }
                 }
@@ -3443,6 +4391,10 @@ impl Outs {
             .obs
             .as_ref()
             .map(|(_, o)| [o[0].s.clone(), o[1].s.clone()]);
+        #[cfg(target_os = "macos")]
+        {
+            st.sy = (self.sy.as_ref()).map(|(_, o)| [o[0].s.clone(), o[1].s.clone()]);
+        }
         st.bg = self.bgo.as_ref().map(Bgo::stat);
         st.cam = self.cam.as_ref().map(|c| Cs {
             node: c.cam.node(),
@@ -3487,6 +4439,18 @@ impl Outs {
                 );
             }
         }
+        #[cfg(target_os = "macos")]
+        if let Some((_, outs)) = &self.sy {
+            for ((_, name, ..), o) in OBS.iter().zip(outs) {
+                let _ = write!(
+                    s,
+                    "; Syphon {name} {} sent {} {}",
+                    if o.s.on { "watched" } else { "not watched" },
+                    o.s.sent,
+                    o.s.desc.as_ref().map_or(String::new(), syphon::Desc::uuid)
+                );
+            }
+        }
         if let Some(c) = &self.cam {
             let _ = write!(s, "; camera sent {}", c.sent);
         }
@@ -3510,9 +4474,21 @@ impl Outs {
     }
 }
 
+/// macOS: at the end (Live dropped, also by Cmd-Q: eframe drops the app on exit) the Syphon servers clear their
+/// pictures and retire, as when the card is switched off. Their submits under GATE, as `step`'s. The plugin's pending
+/// frames go with `obs` (a completed handler that later wakes the ended thread does nothing).
+#[cfg(target_os = "macos")]
+impl Drop for Outs {
+    fn drop(&mut self) {
+        let _g = crate::GATE.read();
+        self.syretire();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use child::Only;
     #[cfg(target_os = "linux")]
     use std::os::fd::AsRawFd;
 
@@ -3527,6 +4503,8 @@ mod tests {
             rtmp: false,
             obs: false,
             cam: true,
+            // Syphon's switch is kept on macOS only
+            sy: cfg!(target_os = "macos"),
             bg: Bg::Blur,
             bgr: 2.25,
         };
@@ -3538,6 +4516,14 @@ mod tests {
                 ..s.clone()
             }
         );
+        // elsewhere the file is as before Syphon, and a `syphon=1` in it starts nothing
+        assert_eq!(s.text().contains("\nsyphon=1\n"), cfg!(target_os = "macos"));
+        if !cfg!(target_os = "macos") {
+            assert!(!s.text().contains("syphon") && s.text().ends_with("\nbgr=2.25\n"));
+        }
+        let sy = Set::parse("syphon=1\n");
+        assert!(sy.sy && !Set::default().sy);
+        assert_eq!(outs(&sy, true)[3], cfg!(target_os = "macos"));
         // out of range values fall back; a file from before the background has it off
         let t = Set::parse("res=9\nfps=31\nkbps=1\nobs=0\nbg=green\nbgr=9\n");
         assert_eq!(
@@ -3557,12 +4543,19 @@ mod tests {
         // an existing directory and file with looser permissions end up owner-only too
         std::fs::create_dir_all(&d.0).unwrap();
         std::fs::write(&f, "").unwrap();
-        let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
-        mode(&d.0, 0o755).unwrap();
-        mode(&f, 0o644).unwrap();
+        #[cfg(unix)]
+        {
+            let mode =
+                |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+            mode(&d.0, 0o755).unwrap();
+            mode(&f, 0o644).unwrap();
+        }
         s.save(&f).unwrap();
-        let got = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!((got(&d.0), got(&f)), (0o700, 0o600));
+        #[cfg(unix)]
+        {
+            let got = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((got(&d.0), got(&f)), (0o700, 0o600));
+        }
         assert_eq!(
             Set::parse(&std::fs::read_to_string(&f).unwrap()).key,
             "abcdef"
@@ -3715,8 +4708,9 @@ mod tests {
     struct Kid(std::process::Child, PathBuf);
 
     impl Kid {
-        /// Spawns `c`. On Linux the child also gets SIGKILL if its parent dies without unwinding;
-        /// the drop guard kills and reaps it on ordinary test completion on every platform.
+        /// Spawns `c`. The child also gets SIGKILL when this thread ends, so a test process that dies without
+        /// unwinding (killed, aborted) leaves no listener behind.
+        #[cfg(unix)]
         fn new(c: &mut std::process::Command, f: &Path) -> Kid {
             #[cfg(unix)]
             {
@@ -3736,6 +4730,12 @@ mod tests {
             }
             Kid(c.spawn().unwrap(), f.into())
         }
+
+        /// Spawns `c`; with no fork to hook, a test process that dies without unwinding can leave its listener.
+        #[cfg(not(unix))]
+        fn new(c: &mut std::process::Command, f: &Path) -> Kid {
+            Kid(c.spawn().unwrap(), f.into())
+        }
     }
 
     impl Drop for Kid {
@@ -3746,8 +4746,8 @@ mod tests {
         }
     }
 
-    /// Every packet once, in order, each when the clock passes its start and timed by it; a seek or a jump
-    /// restarts at the clock.
+    /// Every packet heard once, in order, each when the clock passes its start and timed by it; a seek or a jump
+    /// restarts at the clock (the unheard packets before: `tap_restarts`).
     #[test]
     fn tap() {
         let Some(d) = samples() else { return };
@@ -3761,7 +4761,9 @@ mod tests {
             let mut c = a;
             while c < b {
                 let now = base + (c * 1e9) as u64;
-                t.take(c, now, &mut |ns, p| got.push((ns, c, p.len())));
+                t.take(c, now, &mut |ns, p| {
+                    got.extend(ns.map(|ns| (ns, c, p.len())))
+                });
                 c += 0.016;
             }
         };
@@ -3797,7 +4799,7 @@ mod tests {
         got.clear();
         for i in 0..3 {
             t.take(1.0, base + 3_100_000_000 + i * 16_000_000, &mut |ns, p| {
-                got.push((ns, 1.0, p.len()))
+                got.extend(ns.map(|ns| (ns, 1.0, p.len())))
             });
         }
         assert!(got.is_empty());
@@ -3805,7 +4807,7 @@ mod tests {
         let mut c = 1.016;
         while c < 1.1 {
             t.take(c, (resume + (c - 1.0) * 1e9) as u64, &mut |ns, p| {
-                got.push((ns, c, p.len()))
+                got.extend(ns.map(|ns| (ns, c, p.len())))
             });
             c += 0.016;
         }
@@ -3819,7 +4821,7 @@ mod tests {
         while c < 2.0 {
             let k = (c / 0.02f64).floor() * 0.02;
             t.take(k, base + (c * 1e9) as u64, &mut |ns, _| {
-                got.push((ns, c, 0))
+                got.extend(ns.map(|ns| (ns, c, 0)))
             });
             c += 0.016;
         }
@@ -3838,8 +4840,117 @@ mod tests {
         assert!(dev < 2e6);
     }
 
+    /// After every jump (the first call, a seek back, a jump forward over 0.5 s, a loop to the start) the tap hands the
+    /// packet before the first heard, unheard (before the track's first: an empty one), and nowhere else; on the
+    /// outputs' decoder ([`hear`]) every packet heard is bit-exact with a decode from the track's start, so none
+    /// decodes on the overlap of a packet from elsewhere. The sound: the workspace encoder's stereo.
+    #[test]
+    fn tap_restarts() {
+        let p = out("tap-restarts.m4a");
+        let asc = media::synth::m4a(&p, &[500.0, 700.0]);
+        let mut t = Tap::open(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        let tr = t.m.tracks[t.t].clone();
+        let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let (mut d, mut b) = (Aac::new(&asc).unwrap(), vec![]);
+        let pkts: Vec<Vec<u8>> = (tr.samples.iter())
+            .map(|s| t.m.read(s, &mut b).map(|_| b.clone()).unwrap())
+            .collect();
+        let want: Vec<_> = pkts.iter().map(|x| bits(d.stereo(x).unwrap())).collect();
+        let base = 1_000_000_000_000u64;
+        let mut d = Aac::new(&asc).unwrap();
+        // the clock from `a` to `b` s in 16 ms steps: the packets heard (by their time) and the unheard ones' bytes
+        let mut play = |t: &mut Tap, a: f64, b: f64| {
+            let (mut got, mut c) = (vec![], a);
+            while c < b {
+                t.take(
+                    c,
+                    base + (c * 1e9) as u64,
+                    &mut |ns, x| match hear(&mut d, ns, x) {
+                        Some((at, y)) => {
+                            let k = ((at - base) as f64 * 48e-6 / 1024.0).round() as usize;
+                            assert_eq!(bits(y), want[k], "packet {k} heard at {c} s");
+                            got.push(Ok(k));
+                        }
+                        None => {
+                            assert_eq!(ns, None, "a packet refused");
+                            got.push(Err(x.to_vec()));
+                        }
+                    },
+                );
+                c += 0.016;
+            }
+            got
+        };
+        for (a, b) in [(0.0, 0.6), (0.3, 0.5), (1.2, 1.4), (0.0, 0.2)] {
+            let got = play(&mut t, a, b);
+            let k = tr.samples.partition_point(|s| (s.dts as f64) < a * 48000.0);
+            let before = k.checked_sub(1).map_or(vec![], |i| pkts[i].clone());
+            assert!(got.len() > 5, "{a} s: {} packets", got.len());
+            assert_eq!(got[0], Err(before), "{a} s: the restart's packet");
+            assert_eq!(
+                got[1..],
+                (k..k + got.len() - 1).map(Ok).collect::<Vec<_>>(),
+                "{a} s"
+            );
+        }
+    }
+
+    /// A packet that fails to read is never heard, and the tap restarts after it: an empty packet before the next
+    /// heard (the one before that, the failed one, fails again), so the next decodes on no overlap, as a fresh
+    /// decoder's ([`hear`]), not on that of the packet before the failed one. The sound: the workspace encoder's
+    /// stereo.
+    #[test]
+    fn tap_unread() {
+        let p = out("tap-unread.m4a");
+        let asc = media::synth::m4a(&p, &[500.0, 700.0]);
+        let mut t = Tap::open(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let b = &mut vec![];
+        let pkts: Vec<Vec<u8>> = (t.m.tracks[t.t].samples.iter())
+            .map(|s| t.m.read(s, b).map(|_| b.clone()).unwrap())
+            .collect();
+        // a decode from packet `k` on
+        let from = |k: usize| {
+            let mut d = Aac::new(&asc).unwrap();
+            pkts[k..]
+                .iter()
+                .map(|x| bits(d.stereo(x).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let (want, k) = (from(0), 20);
+        let after = from(k + 1);
+        assert_ne!(after[0], want[k + 1], "the overlap changes nothing");
+        // packet k (0.43 s) lies past the file's end now
+        t.m.tracks[t.t].samples[k].off = u64::MAX / 4;
+        let (mut d, mut got, mut c) = (Aac::new(&asc).unwrap(), vec![], 0.0);
+        let base = 1_000_000_000_000u64;
+        while c < 0.6 {
+            t.take(c, base + (c * 1e9) as u64, &mut |ns, x| {
+                got.push(match hear(&mut d, ns, x) {
+                    Some((at, y)) => {
+                        let j = ((at - base) as f64 * 48e-6 / 1024.0).round() as usize;
+                        let w = if j > k { &after[j - k - 1] } else { &want[j] };
+                        assert!(&bits(y) == w, "packet {j} heard at {c} s: not bit-exact");
+                        Ok(j)
+                    }
+                    None => Err(x.to_vec()),
+                })
+            });
+            c += 0.016;
+        }
+        let n = got.len() - 2;
+        assert!(n > k + 3, "{n} packets heard");
+        let mut w: Vec<_> = (0..k).map(Ok).collect();
+        w.push(Err(vec![]));
+        w.extend((k + 1..n + 1).map(Ok));
+        assert_eq!(got[1..], w);
+        assert_eq!(got[0], Err(vec![]), "the start's restart");
+    }
+
     /// Frame n is the flat colour `col(n)`; audio is a file's AAC on a wall clock from `back` ns before the first
-    /// call (`t0`, and its CLOCK_MONOTONIC ns): what it heard before comes at once with that call. `subj`: the
+    /// call (`t0`, and its mono ns): what it heard before comes at once with that call. `subj`: the
     /// followed subject's box it reports.
     struct Pat {
         g: Arc<Gpu>,
@@ -3900,7 +5011,7 @@ mod tests {
             self.tap.as_ref().map(|t| &t.asc[..])
         }
 
-        fn audio(&mut self, f: &mut dyn FnMut(u64, &[u8])) {
+        fn audio(&mut self, f: &mut dyn FnMut(Option<u64>, &[u8])) {
             let (b, first) = (self.back, self.t0.is_none());
             let (t0, a0) = *self
                 .t0
@@ -3919,7 +5030,11 @@ mod tests {
     }
 
     fn tool(cmd: &str, args: &[&str]) -> Option<String> {
-        let o = std::process::Command::new(cmd).args(args).output().ok()?;
+        let o = std::process::Command::new(cmd)
+            .stdio_only()
+            .args(args)
+            .output()
+            .ok()?;
         assert!(
             o.status.success(),
             "{cmd}: {}",
@@ -3942,6 +5057,7 @@ mod tests {
     /// The audio of a file decoded to mono f32 at 8 kHz (ffmpeg, test tool).
     fn pcm8k(f: &Path) -> Vec<f32> {
         let o = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-i"])
             .arg(f)
             .args(["-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "f32le", "-"])
@@ -4110,6 +5226,7 @@ mod tests {
         assert!(c > 0.8 && off.abs() < 5.0, "{off} ms, {c}");
         // the colours, in order
         let raw = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-i", f, "-map", "0:v"])
             // one picture per packet, none repeated into the gaps
             .args(["-fps_mode", "passthrough"])
@@ -4141,6 +5258,152 @@ mod tests {
         assert!(worst <= if fps > 30 { 10 } else { 4 });
     }
 
+    /// RTMP hears a source on two channels: a mono file's sound on both sides (the stream's AAC as ffmpeg decodes it
+    /// has the left as the right, their difference 40 dB under their sum), a stereo one's as it is (its 500 Hz on the
+    /// left, its 700 Hz on the right), 360° audio's omni channel (500 Hz, the first of its four, none of the others) on
+    /// both sides, one the decoder refuses (a layout in a PCE) not at all: the stream's audio is silence, and the
+    /// screen's state says it was refused; every time it is 48 kHz stereo AAC-LC. The sound: the workspace encoder's
+    /// (ffmpeg and ffprobe: test tools).
+    // `listen` finds ffmpeg's socket through `/proc` or `lsof`: neither on Windows
+    #[cfg(unix)]
+    #[test]
+    fn rtmp_on_two() {
+        if tool("ffprobe", &["-version"]).is_none() {
+            eprintln!("no ffprobe: skipping");
+            return;
+        }
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        for f in [
+            &[300.0][..],
+            &[500.0, 700.0],
+            &[500.0, 700.0, 900.0, 1100.0],
+            &[],
+        ] {
+            let c = f.len();
+            let (sf, file) = (
+                out(&format!("rtmp-two-{c}.m4a")),
+                out(&format!("rtmp-two-{c}.flv")),
+            );
+            media::synth::m4a(&sf, f);
+            let (mut ff, url, _) = serve(&file);
+            let hook = Hook {
+                rtmp: Some(url),
+                fps: Some(30),
+                kbps: Some(2000),
+                ..Default::default()
+            };
+            let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+            let p = Arc::new(Mutex::new(Pat {
+                g: g.clone(),
+                n: 0,
+                tap: Tap::open(&sf),
+                t0: None,
+                back: 0,
+                subj: None,
+            }));
+            run(&mut l, &p, 2.5, |_| {});
+            let stat = l.sh.lock().unwrap().st.clone();
+            drop(l);
+            reap(&mut ff.0);
+            let fs = file.to_str().unwrap();
+            let st = tool(
+                "ffprobe",
+                &[
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_name,profile,sample_rate,channels",
+                    "-of",
+                    "csv=p=0",
+                    fs,
+                ],
+            )
+            .unwrap();
+            let o = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i", fs, "-map", "0:a", "-f", "f32le", "-"])
+                .stdio_only()
+                .output()
+                .unwrap();
+            std::fs::remove_file(&sf).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            // the decoder took the source, or refused it, and the screen's audio line says so
+            assert_eq!(
+                (stat.rate, stat.refused),
+                [(Some(48000), false), (None, true)][(c == 0) as usize],
+                "{c} channel(s)"
+            );
+            let have = Have {
+                file: Some("x".into()),
+                ..Have::default()
+            };
+            assert_eq!(
+                audio_line(Pick::Player, &have, true, &stat, None),
+                [
+                    "Audio: the video's sound, 48000 Hz.",
+                    "Audio: no sound (format not supported)."
+                ][(c == 0) as usize],
+                "{c} channel(s)"
+            );
+            let x: Vec<f32> = (o.stdout.as_chunks::<4>().0.iter())
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            let side = |k: usize| x.iter().skip(k).step_by(2).copied().collect::<Vec<f32>>();
+            let (l, r) = (side(0), side(1));
+            // Goertzel amplitude of `hz` over the first 1.5 s
+            let amp = |y: &[f32], hz: f64| {
+                let w = std::f64::consts::TAU * hz / 48000.0;
+                let (mut a, mut b) = (0.0, 0.0);
+                let n = y.len().min(72000);
+                for &v in &y[..n] {
+                    let s = v as f64 + 2.0 * w.cos() * a - b;
+                    (b, a) = (a, s);
+                }
+                (a * a + b * b - 2.0 * w.cos() * a * b).sqrt() * 2.0 / n as f64
+            };
+            // the sides' difference against their sum, dB (the encoder codes dual mono nearly, not exactly, as such)
+            let e = |s: f32| {
+                l.iter()
+                    .zip(&r)
+                    .map(|(a, b)| ((a + s * b) as f64).powi(2))
+                    .sum::<f64>()
+            };
+            let diff = 10.0 * (e(-1.0) / e(1.0).max(1e-300)).log10();
+            let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+            println!(
+                "{c} channel(s): {} | {} frames, peak {peak:.2e}; left − right at {diff:.1} dB; 300 Hz {:.3} / {:.3}, \
+                 500 Hz {:.3} / {:.3}, 700 Hz {:.3} / {:.3}",
+                st.trim().replace('\n', " | "),
+                l.len(),
+                amp(&l, 300.0),
+                amp(&r, 300.0),
+                amp(&l, 500.0),
+                amp(&r, 500.0),
+                amp(&l, 700.0),
+                amp(&r, 700.0)
+            );
+            assert!(st.lines().any(|l| l.starts_with("aac,LC,48000,2")), "{st}");
+            assert!(l.len() > 48000, "{} frames", l.len());
+            match c {
+                1 => assert!(diff < -40.0 && amp(&l, 300.0) > 0.05, "mono"),
+                4 => {
+                    let w = amp(&l, 500.0);
+                    let rest = [700.0, 900.0, 1100.0].map(|f| amp(&l, f));
+                    assert!(diff < -40.0 && w > 0.05, "360° audio");
+                    assert!(rest.iter().all(|&x| x < 0.01 * w), "{rest:?} of {w}");
+                }
+                // −90 dBFS
+                0 => assert!(peak < 3.2e-5, "a PCE: not silent"),
+                _ => assert!(
+                    diff > -10.0
+                        && amp(&l, 500.0) > 10.0 * amp(&r, 500.0)
+                        && amp(&r, 700.0) > 10.0 * amp(&l, 700.0),
+                    "stereo"
+                ),
+            }
+        }
+    }
+
     /// `ffmpeg -listen` (test tool) on `port` into `file` once it listens, and its URL; None when it ends before it
     /// listens (the port is taken). Forked before `go` runs, ffmpeg started after it: a fork of this process took up
     /// to 0.6 s in the suite (its threads and GPU mappings; 1 ms in a process of its own, 2026-12-01), so a listener
@@ -4149,6 +5412,7 @@ mod tests {
         let url = format!("rtmp://127.0.0.1:{port}/live/test");
         let mut ff = Kid::new(
             std::process::Command::new("sh")
+                .stdio_only()
                 .args(["-c", "read _ && exec \"$0\" \"$@\" </dev/null", "ffmpeg"])
                 .args([
                     "-hide_banner",
@@ -4204,6 +5468,7 @@ mod tests {
                 .any(|l| l.len() > 9 && l[1] == hex && l[3] == "0A" && own(l[9]));
         }
         std::process::Command::new("lsof")
+            .stdio_only()
             .args(["-nP", "-a", "-p", &pid.to_string()])
             .args([
                 format!("-iTCP@127.0.0.1:{port}"),
@@ -4339,6 +5604,7 @@ mod tests {
     /// 30 fps grid, the duration, the publisher's and the source's counts; the microphone's sound in it from the first
     /// picture on, far above silence, and heard as long after it came as the pictures are shown after theirs, within a
     /// frame 1 s in and 1 s before the end.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[test]
     fn rtmp_webcam() {
         use crate::webcam::{CAM, Input, Webcam};
@@ -4466,6 +5732,7 @@ mod tests {
             // the encoder's priming frame (1024 samples before sample 0); both differenced (the room's rumble left
             // out of the match)
             let o = std::process::Command::new("ffmpeg")
+                .stdio_only()
                 .args([
                     "-v", "error", "-i", f, "-map", "0:a", "-ac", "1", "-f", "f32le", "-",
                 ])
@@ -4558,17 +5825,16 @@ mod tests {
     /// far from the subject's box, in the frame's own colour (straight alpha); blurred, alpha 255 in the frame's
     /// colour (a flat picture blurred); nobody followed, as drawn again, the worker gone. The Stream place's preview
     /// with it: over the checkerboard where transparent, blurred as blurred; with RTMP on, RTMP's picture (the view
-    /// as drawn) while OBS keeps the background.
-    #[cfg(target_os = "linux")]
+    /// as drawn) while OBS keeps the background. On macOS through the IOSurface the frame's port names, on a test's
+    /// own service name, with the pattern's sound left out.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn obs_bg() {
+        #[cfg(target_os = "linux")]
         let Some(d) = samples() else { return };
         let g = Arc::new(Gpu::new().unwrap());
         let cx = stitch::Ctx::new(&g.device, &g.queue);
-        let run_dir =
-            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let dir = Rm(run_dir.join(format!("x5desk-live-obsbg-{}", std::process::id())));
-        let sock = dir.0.join("obs.sock");
+        let (_dir, sock) = obs_addr("obsbg");
         let hook = Hook {
             obs: true,
             sock: Some(sock.clone()),
@@ -4576,7 +5842,10 @@ mod tests {
             ..Default::default()
         };
         let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+        #[cfg(target_os = "linux")]
         let p = pat(&g, &d);
+        #[cfg(target_os = "macos")]
+        let p = silent(&g);
         p.lock().unwrap().subj = Some(Some([800.0, 200.0, 1100.0, 1000.0]));
         l.tick(Some(p.clone() as Src));
         // the Stream place's preview at 1024 × 576 (RTMP off: the view), shown; two pixels of its top left, a square
@@ -4605,6 +5874,7 @@ mod tests {
                         c.select(2).unwrap();
                         sel = true;
                     }
+                    #[cfg(target_os = "linux")]
                     obs::Msg::Frame {
                         src: 2,
                         f,
@@ -4635,6 +5905,14 @@ mod tests {
                             libc::munmap(m, n);
                             px
                         });
+                        c.done(2, f.buf).unwrap();
+                    }
+                    // sent once written: no fence to wait for
+                    #[cfg(target_os = "macos")]
+                    obs::Msg::Frame {
+                        src: 2, f, planes, ..
+                    } => {
+                        v.push(surf_px(&planes, &[(0, 0)])[0]);
                         c.done(2, f.buf).unwrap();
                     }
                     _ => {}
@@ -4733,17 +6011,19 @@ mod tests {
 
     /// An OBS client on our socket: the source list, the `view` source's frames (DMA-BUF, LINEAR, read through a
     /// mapping after their sync_file) in order and paced at 30 fps, its audio as f32; nothing is rendered once it
-    /// selects no source.
-    #[cfg(target_os = "linux")]
+    /// selects no source. The client runs on a thread of its own, blocked in `recv`, and reads each frame the moment
+    /// it comes. macOS: on a test's own service name, BGRA IOSurfaces (read through the surface the frame's port
+    /// names: a frame goes out once its GPU work is done, one sent before reads stale), the 10th frame kept to the end
+    /// as OBS keeps the one it shows (its surface unchanged then: no slot a client holds is drawn into), the sound
+    /// from a generated tone (no samples needed), its timestamps on mono's clock.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn obs() {
+        #[cfg(target_os = "linux")]
         let Some(d) = samples() else { return };
         let g = Arc::new(Gpu::new().unwrap());
         let cx = stitch::Ctx::new(&g.device, &g.queue);
-        let run_dir =
-            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let dir = Rm(run_dir.join(format!("x5desk-live-obs-{}", std::process::id())));
-        let sock = dir.0.join("obs.sock");
+        let (dir, sock) = obs_addr("obs");
         let hook = Hook {
             obs: true,
             sock: Some(sock.clone()),
@@ -4751,70 +6031,126 @@ mod tests {
         };
         let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
         assert_eq!(l.sh.lock().unwrap().st.err[1], None);
+        #[cfg(target_os = "linux")]
         let p = pat(&g, &d);
-        let mut c = obs::Client::connect(&sock, 0, &[]).unwrap();
-        let (mut list, mut fmt, mut frames, mut pcm) = (vec![], None, vec![], (0usize, 0u32, 0u32));
-        let mut sel = false;
-        run(&mut l, &p, 2.5, |_| {
-            while let Ok(m) = c.recv(Some(Duration::ZERO)) {
-                match m {
-                    obs::Msg::Hello(v) => list = v,
-                    obs::Msg::Format(2, f) => fmt = Some(f),
-                    obs::Msg::Frame {
-                        src: 2,
-                        f,
-                        planes,
-                        sync,
-                    } => {
-                        let fd = planes[0].as_ref().unwrap().as_fd();
-                        let mut pf = libc::pollfd {
-                            fd: sync.as_ref().unwrap().as_fd().as_raw_fd(),
-                            events: libc::POLLIN,
-                            revents: 0,
-                        };
-                        assert_eq!(unsafe { libc::poll(&mut pf, 1, 1000) }, 1, "sync_file");
-                        let n = (f.stride[0] * f.h) as usize;
-                        let px = unsafe {
-                            let m = libc::mmap(
-                                std::ptr::null_mut(),
-                                n,
-                                libc::PROT_READ,
-                                libc::MAP_SHARED,
-                                fd.as_raw_fd(),
-                                0,
-                            );
-                            assert_ne!(m, libc::MAP_FAILED);
-                            let b = std::slice::from_raw_parts(m.cast::<u8>(), n);
-                            let o = (f.off[0] + f.stride[0] * (f.h / 2) + 4 * (f.w / 2)) as usize;
-                            let px = [b[0], b[1], b[2], b[o], b[o + 1], b[o + 2]];
-                            libc::munmap(m, n);
-                            px
-                        };
-                        frames.push((f.ts, px));
-                        c.done(2, f.buf).unwrap();
+        #[cfg(target_os = "macos")]
+        let p = toned(&g);
+        let c = obs::Client::connect(&sock, 0, &[]).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        // the client until `stop`: what it got, and on macOS whether the kept frame's surface changed meanwhile
+        let th = thread::spawn({
+            let stop = stop.clone();
+            move || {
+                use std::io::ErrorKind::{Interrupted, TimedOut};
+                let mut c = c;
+                let (mut list, mut fmt, mut frames, mut pcm) =
+                    (vec![], None, vec![], (0usize, 0u32, 0u32));
+                // the audio's timestamps: one went back, the last, how far behind mono() each came (least, most)
+                let (mut back, mut ats, mut lag) = (false, 0u64, (i64::MAX, i64::MIN));
+                let mut sel = false;
+                #[cfg(target_os = "macos")]
+                let mut kept = None;
+                while !stop.load(Relaxed) {
+                    let m = match c.recv(Some(Duration::from_millis(5))) {
+                        Ok(m) => m,
+                        Err(e) if matches!(e.kind(), TimedOut | Interrupted) => continue,
+                        Err(e) => panic!("recv: {e}"),
+                    };
+                    match m {
+                        obs::Msg::Hello(v) => list = v,
+                        obs::Msg::Format(2, f) => fmt = Some(f),
+                        #[cfg(target_os = "macos")]
+                        obs::Msg::Frame {
+                            src: 2, f, planes, ..
+                        } => {
+                            let at = [(0, 0), (f.w / 2, f.h / 2)];
+                            let [a, b] = surf_px(&planes, &at)[..] else {
+                                unreachable!()
+                            };
+                            frames.push((f.ts, [a[0], a[1], a[2], b[0], b[1], b[2]]));
+                            match frames.len() {
+                                10 => kept = Some((f.buf, planes, at, [a, b])),
+                                _ => c.done(2, f.buf).unwrap(),
+                            }
+                        }
+                        #[cfg(target_os = "linux")]
+                        obs::Msg::Frame {
+                            src: 2,
+                            f,
+                            planes,
+                            sync,
+                        } => {
+                            let fd = planes[0].as_ref().unwrap().as_fd();
+                            let mut pf = libc::pollfd {
+                                fd: sync.as_ref().unwrap().as_fd().as_raw_fd(),
+                                events: libc::POLLIN,
+                                revents: 0,
+                            };
+                            assert_eq!(unsafe { libc::poll(&mut pf, 1, 1000) }, 1, "sync_file");
+                            let n = (f.stride[0] * f.h) as usize;
+                            let px = unsafe {
+                                let m = libc::mmap(
+                                    std::ptr::null_mut(),
+                                    n,
+                                    libc::PROT_READ,
+                                    libc::MAP_SHARED,
+                                    fd.as_raw_fd(),
+                                    0,
+                                );
+                                assert_ne!(m, libc::MAP_FAILED);
+                                let b = std::slice::from_raw_parts(m.cast::<u8>(), n);
+                                let o =
+                                    (f.off[0] + f.stride[0] * (f.h / 2) + 4 * (f.w / 2)) as usize;
+                                let px = [b[0], b[1], b[2], b[o], b[o + 1], b[o + 2]];
+                                libc::munmap(m, n);
+                                px
+                            };
+                            frames.push((f.ts, px));
+                            c.done(2, f.buf).unwrap();
+                        }
+                        obs::Msg::Audio {
+                            src: 2,
+                            ts,
+                            rate,
+                            ch,
+                            pcm: x,
+                        } => {
+                            pcm = (pcm.0 + x.len(), rate, ch);
+                            let d = mono() as i64 - ts as i64;
+                            (back, ats, lag) = (back || ts < ats, ts, (lag.0.min(d), lag.1.max(d)));
+                        }
+                        _ => {}
                     }
-                    obs::Msg::Audio {
-                        src: 2,
-                        rate,
-                        ch,
-                        pcm: x,
-                        ..
-                    } => pcm = (pcm.0 + x.len(), rate, ch),
-                    _ => {}
+                    if !list.is_empty() && !sel {
+                        c.select(2).unwrap();
+                        sel = true;
+                    }
                 }
-            }
-            if !list.is_empty() && !sel {
-                c.select(2).unwrap();
-                sel = true;
+                // the kept frame's surface as it came, then given back
+                #[cfg(target_os = "macos")]
+                let kept = kept.map(|(buf, planes, at, was)| {
+                    let now = surf_px(&planes, &at);
+                    c.done(2, buf).unwrap();
+                    (was, [now[0], now[1]])
+                });
+                #[cfg(target_os = "linux")]
+                let kept: Option<([[u8; 4]; 2], [[u8; 4]; 2])> = None;
+                (c, list, fmt, frames, pcm, (back, lag), kept)
             }
         });
+        run(&mut l, &p, 2.5, |_| {});
+        stop.store(true, Relaxed);
+        let (mut c, list, fmt, frames, pcm, (back, lag), kept) = th.join().unwrap();
         let names: Vec<&str> = list.iter().map(|x| x.1.as_str()).collect();
         assert_eq!(names, ["360", "view"]);
         let f = fmt.unwrap();
         assert_eq!(
             (f.w, f.h, f.fourcc, f.modifier, f.rate, f.ch),
-            (1920, 1080, Fmt::Rgba.drm(), obs::MOD_LINEAR, 48000, 2)
+            (1920, 1080, OBS_FMT.drm(), obs::MOD_LINEAR, 48000, 2)
         );
+        if cfg!(target_os = "macos") {
+            assert_eq!(f.fourcc, Fmt::Bgra.drm());
+        }
         let gaps: Vec<u64> = frames.windows(2).map(|w| w[1].0 - w[0].0).collect();
         // frames drawn while the client held obs::HOLD never reached it (the output thread doesn't wait for it)
         let held = l.sh.lock().unwrap().st.obs.as_ref().unwrap()[1].held as u32;
@@ -4840,6 +6176,11 @@ mod tests {
             pcm.2
         );
         assert!(frames.len() >= 40 && bad == 0);
+        // macOS: the frame the client kept, as it came until it gave it back
+        assert_eq!(kept.is_some(), cfg!(target_os = "macos"));
+        if let Some((was, now)) = kept {
+            assert_eq!(was, now, "the kept frame's surface was drawn into");
+        }
         // on the clock's grid; a longer gap only where the clock missed ticks or every buffer was held
         let per = 1_000_000_000 / 30;
         let extra: u64 = gaps.iter().map(|g| g / per - 1).sum();
@@ -4849,6 +6190,18 @@ mod tests {
         assert!(extra <= s.missed + v.skip + v.held);
         assert_eq!((pcm.1, pcm.2), (48000, 2));
         assert!(pcm.0 > 48000 * 2 * 3 / 2, "{} samples", pcm.0);
+        // macOS: heard a moment before they came (a pass, the decode), on the clock OBS's own goes by, rising
+        println!(
+            "audio: timestamps {:.1} to {:.1} ms behind mono",
+            lag.0 as f64 / 1e6,
+            lag.1 as f64 / 1e6
+        );
+        if cfg!(target_os = "macos") {
+            assert!(
+                !back && lag.0 > -5_000_000 && lag.1 < 1_000_000_000,
+                "{lag:?}"
+            );
+        }
         // no source selected: nothing renders
         c.select(0).unwrap();
         run(&mut l, &p, 0.2, |_| {
@@ -4860,7 +6213,1301 @@ mod tests {
         });
         assert_eq!(p.lock().unwrap().n, n, "rendered without a watcher");
         drop((c, l));
-        std::fs::remove_dir(&dir.0).unwrap();
+        // the socket gone with the server
+        if let Some(d) = &dir {
+            std::fs::remove_dir(&d.0).unwrap();
+        }
+    }
+
+    /// A source whose every draw keeps the GPU busy by `spin` rounds a pixel; how often the outputs called it strained.
+    #[cfg(target_os = "linux")]
+    struct Load {
+        g: Arc<Gpu>,
+        pipe: wgpu::RenderPipeline,
+        bg: wgpu::BindGroup,
+        u: wgpu::Buffer,
+        spin: u32,
+        strained: u32,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Load {
+        fn new(g: &Arc<Gpu>) -> Load {
+            const S: &str = r#"
+@group(0) @binding(0) var<uniform> spin: vec4u;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) q: vec4f) -> @location(0) vec4f {
+    var h = (u32(q.x) * 65599u + u32(q.y)) | 1u;
+    for (var k = 0u; k < spin.x; k++) { h *= 747796405u; }
+    return vec4f(select(1.0, 0.0, h == 0u));
+}"#;
+            let d = &g.device;
+            let m = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(S.into()),
+            });
+            let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &m,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &m,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            let u = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: u.as_entire_binding(),
+                }],
+            });
+            Load {
+                g: g.clone(),
+                pipe,
+                bg,
+                u,
+                spin: 0,
+                strained: 0,
+            }
+        }
+
+        /// The `spin` whose 1080p draw takes the GPU 50 ms or more, longer than a tick at 30 fps: the quickest of 8 in a
+        /// row, as an idle GPU clocks up first.
+        fn slow(&mut self) -> u32 {
+            let t = tex(&self.g, 1920, 1080, wgpu::TextureFormat::Rgba8Unorm);
+            let v = t.create_view(&Default::default());
+            self.spin = 1000;
+            loop {
+                let dt = (0..8)
+                    .map(|_| {
+                        let t = Instant::now();
+                        self.draw(&v, [1920, 1080], false);
+                        let w = wgpu::PollType::wait_indefinitely();
+                        self.g.device.poll(w).unwrap();
+                        t.elapsed()
+                    })
+                    .min()
+                    .unwrap();
+                if dt >= Duration::from_millis(50) {
+                    println!("spin {}: {dt:?} a draw", self.spin);
+                    return std::mem::take(&mut self.spin);
+                }
+                self.spin = self.spin * 3 / 2;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Source for Load {
+        fn name(&self) -> &str {
+            "load"
+        }
+
+        fn tick(&mut self, _: u64) {}
+
+        fn ready(&self) -> bool {
+            true
+        }
+
+        fn draw(&mut self, t: &wgpu::TextureView, _: [u32; 2], _: bool) {
+            let g = &self.g;
+            let b = [self.spin, 0, 0, 0].map(u32::to_ne_bytes).concat();
+            g.queue.write_buffer(&self.u, 0, &b);
+            let mut e = g.device.create_command_encoder(&Default::default());
+            {
+                let mut p = e.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: t,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                p.set_pipeline(&self.pipe);
+                p.set_bind_group(0, &self.bg, &[]);
+                p.draw(0..3, 0..1);
+            }
+            g.queue.submit([e.finish()]);
+        }
+
+        fn asc(&mut self) -> Option<&[u8]> {
+            None
+        }
+
+        fn audio(&mut self, _: &mut dyn FnMut(Option<u64>, &[u8])) {}
+
+        fn strained(&mut self) {
+            self.strained += 1;
+        }
+    }
+
+    /// Linux: each output alone (RTMP, the OBS plugin, the PipeWire camera) calls its source strained
+    /// ([`Source::strained`]) while the GPU takes longer than a tick for a frame, often enough for a RAFT back-off (a
+    /// tenth of the ticks), and not while it keeps up, before or after.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn strained() {
+        // timed, and it starves the GPU: not beside the footage tests
+        let _e = crate::gpu::Engine::alone();
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let spin = Load::new(&g).slow();
+        for what in ["rtmp", "obs", "camera"] {
+            let need = match what {
+                "rtmp" => Some(("ffmpeg", "-version")),
+                "camera" => Some(("gst-launch-1.0", "--version")),
+                _ => None,
+            };
+            if let Some((c, _)) = need.filter(|(c, v)| tool(c, &[v]).is_none()) {
+                eprintln!("no {c}: {what} skipped");
+                continue;
+            }
+            let mut hook = Hook::default();
+            let (mut _kid, mut _dir) = (None, None);
+            let sock = match what {
+                "rtmp" => {
+                    let (k, url, _) = serve(&out("live-strained.flv"));
+                    (_kid, hook.rtmp, hook.kbps) = (Some(k), Some(url), Some(4000));
+                    None
+                }
+                "obs" => {
+                    let (d, s) = obs_addr("strained");
+                    (_dir, hook.obs, hook.sock) = (d, true, Some(s.clone()));
+                    Some(s)
+                }
+                _ => {
+                    hook.cam = true;
+                    None
+                }
+            };
+            let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+            let p = Arc::new(Mutex::new(Load::new(&g)));
+            l.tick(Some(p.clone() as Src));
+            if what == "camera" {
+                let t = Instant::now();
+                while last(&l).cam.is_none_or(|c| c.node.is_none()) {
+                    assert!(t.elapsed() < Duration::from_secs(5), "no camera node");
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let mut c = std::process::Command::new("gst-launch-1.0");
+                c.stdio_only().args([
+                    "-q",
+                    "pipewiresrc",
+                    "target-object=x5desk.x5-camera--x5desk-",
+                    "!",
+                    "video/x-raw,format=NV12,width=1920,height=1080",
+                    "!",
+                    "fakesink",
+                ]);
+                _kid = Some(Kid::new(&mut c, &out("live-strained-camera")));
+            }
+            let mut c = sock.map(|s| obs::Client::connect(&s, 0, &[]).unwrap());
+            let sent = |l: &Live| {
+                let s = l.sh.lock().unwrap();
+                match what {
+                    "rtmp" => s.st.rtmp.as_ref().map_or(0, |t| t.f),
+                    "obs" => s.st.obs.as_ref().map_or(0, |o| o[1].sent),
+                    _ => s.st.cam.as_ref().map_or(0, |c| c.sent),
+                }
+            };
+            // the OBS client takes the view and gives each frame back at once
+            let mut run = |secs: f64| {
+                let t = Instant::now();
+                while t.elapsed().as_secs_f64() < secs {
+                    while let Some(c) = &mut c {
+                        match c.recv(Some(Duration::ZERO)) {
+                            Ok(obs::Msg::Hello(_)) => c.select(2).unwrap(),
+                            Ok(obs::Msg::Frame { src, f, .. }) => c.done(src, f.buf).unwrap(),
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            };
+            let t = Instant::now();
+            while sent(&l) < 10 {
+                assert!(t.elapsed() < Duration::from_secs(10), "{what}: no frames");
+                run(0.05);
+            }
+            // strained calls and frames sent over 2 s of 60 ticks: the GPU keeping up, not, again
+            let n = [0, spin, 0].map(|spin| {
+                p.lock().unwrap().spin = spin;
+                run(1.0);
+                let a = (p.lock().unwrap().strained, sent(&l));
+                run(2.0);
+                (p.lock().unwrap().strained - a.0, sent(&l) - a.1)
+            });
+            println!("{what}: strained calls, frames sent in 2 s: {n:?}");
+            assert!(n[0].0 < 6 && n[1].0 >= 12 && n[2].0 < 6, "{what}: {n:?}");
+        }
+    }
+
+    /// macOS: the plugin's slot ([`slot`]) in a ring for a client holding HOLD: never one the client holds nor one
+    /// whose frame is pending (a frame's GPU work takes about 1 ms, so `obs` can't catch this), round robin over the
+    /// rest; none when each is one or the other (the tick skips). A strain on the GPU ([`gpu_bound`]) when a frame's
+    /// work is still pending a period on, whether a slot is free or not; not right after its submit, nor when the
+    /// client holds them all.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn slots() {
+        let g = Gpu::new().unwrap();
+        let mut r = iosurf::Ring::new(&g, 16, 16, obs::HOLD + 1).unwrap();
+        let n = r.imgs.len();
+        // frames of slots `bufs` pending as step leaves them: converted, their completion committed a period ago
+        let per = Duration::from_millis(33);
+        let pend = |r: &iosurf::Ring, bufs: &[usize]| -> VecDeque<Pend> {
+            (bufs.iter())
+                .map(|&b| Pend {
+                    f: Frame {
+                        buf: b as u32,
+                        ..Default::default()
+                    },
+                    done: r.imgs[b].release(&g, &thread::current()).unwrap(),
+                    t: Instant::now() - per,
+                })
+                .collect()
+        };
+        let none = |_| false;
+        let all: Vec<_> = (0..n)
+            .map(|_| slot(&mut r, none, &VecDeque::new()))
+            .collect();
+        assert_eq!(all, (0..n).map(Some).collect::<Vec<_>>());
+        // slot 1 held, 2 pending: neither, over two rounds
+        let p = pend(&r, &[2]);
+        let got: Vec<_> = (0..2 * n).map(|_| slot(&mut r, |b| b == 1, &p)).collect();
+        assert!(
+            got.iter().all(|i| i.is_some_and(|i| i != 1 && i != 2)),
+            "{got:?}"
+        );
+        let free: Vec<_> = (0..n).filter(|&i| i != 1 && i != 2).map(Some).collect();
+        assert_eq!(got[..n - 2], free);
+        // all but one held, that one pending a period on: none, and the GPU is to blame (RAFT backs off)
+        let p = pend(&r, &[n - 1]);
+        let i = slot(&mut r, |b| (b as usize) < n - 1, &p);
+        assert_eq!((i, gpu_bound(&p, per)), (None, true));
+        // the same on a catch-up tick right after the one that submitted it: not yet the GPU's doing
+        let mut q = pend(&r, &[n - 1]);
+        q[0].t = Instant::now();
+        let i = slot(&mut r, |b| (b as usize) < n - 1, &q);
+        assert_eq!((i, gpu_bound(&q, per)), (None, false));
+        // all held by the client (OBS stalled), none pending: none, but not the GPU's doing
+        let i = slot(&mut r, |_| true, &VecDeque::new());
+        assert_eq!((i, gpu_bound(&VecDeque::new(), per)), (None, false));
+        // a free slot: the GPU still to blame for a frame pending a period on, not for one just submitted
+        let i = slot(&mut r, |b| b != 0, &p);
+        assert_eq!(
+            (i, gpu_bound(&p, per), gpu_bound(&q, per)),
+            (Some(0), true, false)
+        );
+        // every slot pending: none; its GPU work done (the frame sent, out of `pend`): free again
+        let p = pend(&r, &(0..n).collect::<Vec<_>>());
+        let i = slot(&mut r, none, &p);
+        assert_eq!((i, gpu_bound(&p, per)), (None, true));
+        // RTMP's full encoder: the GPU's doing while a frame before the last lacks its copy, not VideoToolbox's
+        // backlog (all copied) nor the frame of the tick just before
+        assert!(copy_bound(5, 8) && copy_bound(0, 2));
+        assert!(!copy_bound(8, 8) && !copy_bound(7, 8));
+        let t = Instant::now();
+        while !p.iter().all(|x| x.done.ready().unwrap()) {
+            assert!(t.elapsed() < Duration::from_secs(5), "GPU work not done");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(slot(&mut r, none, &VecDeque::new()).is_some());
+    }
+
+    /// macOS: a second x5desk on the service name one serves (here a second Live in this process) fails to serve OBS,
+    /// its card saying another x5desk does (§9); the first keeps serving: a client still connects to it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn obs_taken() {
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let (_, sock) = obs_addr("taken");
+        let hook = Hook {
+            obs: true,
+            sock: Some(sock.clone()),
+            ..Default::default()
+        };
+        let l = Live::new(&g, &cx, &egui::Context::default(), Some(hook.clone()));
+        let s = last(&l);
+        assert!(s.err[1].is_none() && s.obs.is_some(), "{:?}", s.err);
+        let l2 = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+        let s2 = last(&l2);
+        let e = "OBS: another x5desk serves OBS";
+        assert!(
+            s2.obs.is_none() && s2.err[1].as_deref() == Some(e),
+            "{:?}",
+            s2.err
+        );
+        assert_eq!(
+            states(&l2.set, true, &s2, true, None, None, false)[1],
+            On::Failed(e.into())
+        );
+        drop(l2);
+        assert!(last(&l).obs.is_some());
+        let c = obs::Client::connect(&sock, 0, &[]).unwrap();
+        drop((c, l));
+    }
+
+    /// Where a test's OBS server listens: Linux a socket in a dir of its own (removed with it), macOS a Mach service
+    /// name of its own (`io.github.anlumo.x5desk.test.live-<what>.<pid>`), never the user's.
+    #[cfg(target_os = "linux")]
+    fn obs_addr(what: &str) -> (Option<Rm>, PathBuf) {
+        let run_dir =
+            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = Rm(run_dir.join(format!("x5desk-live-{what}-{}", std::process::id())));
+        let sock = dir.0.join("obs.sock");
+        (Some(dir), sock)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn obs_addr(what: &str) -> (Option<Rm>, PathBuf) {
+        let n = format!(
+            "io.github.anlumo.x5desk.test.live-{what}.{}",
+            std::process::id()
+        );
+        (None, n.into())
+    }
+
+    /// macOS: the pixels `at` (RGBA) of a frame's IOSurface, which its first plane's port names. The app sent it once
+    /// its GPU work was done, so the read-only lock has nothing to wait for in this process.
+    #[cfg(target_os = "macos")]
+    fn surf_px(planes: &[Option<obs::Handle>; 4], at: &[(u32, u32)]) -> Vec<[u8; 4]> {
+        let s = iosurf::lookup(planes[0].as_ref().expect("no plane").raw()).expect("no IOSurface");
+        iosurf::read(&s, |b, stride| {
+            (at.iter())
+                .map(|&(x, y)| {
+                    let o = y as usize * stride + x as usize * 4;
+                    [b[o + 2], b[o + 1], b[o], b[o + 3]]
+                })
+                .collect()
+        })
+    }
+
+    /// macOS: a 3 s 48 kHz stereo sine as AAC in an .m4a, made once per process in the temp dir (a WAV written here,
+    /// `afconvert`): the pattern's sound for the OBS tests, which then need no samples.
+    #[cfg(target_os = "macos")]
+    fn tone() -> &'static Path {
+        static T: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        T.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!("x5desk-tone-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            let (wav, m4a) = (d.join("tone.wav"), d.join("tone.m4a"));
+            let (rate, n) = (48000u32, 3 * 48000u32);
+            let mut b = Vec::with_capacity(44 + n as usize * 4);
+            let u32le = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+            b.extend_from_slice(b"RIFF");
+            u32le(&mut b, 36 + n * 4);
+            b.extend_from_slice(b"WAVEfmt ");
+            u32le(&mut b, 16);
+            b.extend_from_slice(&[1, 0, 2, 0]);
+            u32le(&mut b, rate);
+            u32le(&mut b, rate * 4);
+            b.extend_from_slice(&[4, 0, 16, 0]);
+            b.extend_from_slice(b"data");
+            u32le(&mut b, n * 4);
+            for i in 0..n {
+                let v = (0.3
+                    * (i as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin()
+                    * 32767.0) as i16;
+                b.extend_from_slice(&[v.to_le_bytes(), v.to_le_bytes()].concat());
+            }
+            std::fs::write(&wav, b).unwrap();
+            tool(
+                "/usr/bin/afconvert",
+                &[
+                    "-f",
+                    "m4af",
+                    "-d",
+                    "aac",
+                    wav.to_str().unwrap(),
+                    m4a.to_str().unwrap(),
+                ],
+            )
+            .expect("afconvert");
+            let _ = std::fs::remove_file(&wav);
+            m4a
+        })
+    }
+
+    /// macOS: the pattern with the tone's sound.
+    #[cfg(target_os = "macos")]
+    fn toned(g: &Arc<Gpu>) -> Arc<Mutex<Pat>> {
+        let p = silent(g);
+        let tap = Tap::open(tone());
+        assert!(tap.is_some(), "{}: no AAC track", tone().display());
+        p.lock().unwrap().tap = tap;
+        p
+    }
+
+    /// macOS: Syphon.framework, which the Syphon tests need: they fail without it, naming the script that builds it.
+    #[cfg(target_os = "macos")]
+    fn framework() {
+        if let Err(e) = syphon::lib() {
+            panic!("{e}")
+        }
+    }
+
+    /// macOS: what the hook's Syphon names end in, a test's own (`syname`); dropping it removes their lock's file (the
+    /// app removes it too when it gives the lock back).
+    #[cfg(target_os = "macos")]
+    struct Sfx(String);
+
+    #[cfg(target_os = "macos")]
+    impl Sfx {
+        fn new(test: &str) -> Sfx {
+            Sfx(format!("{test}-{}", std::process::id()))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Sfx {
+        fn lock(&self) -> PathBuf {
+            sydir().unwrap().join(format!("syphon-{}.lock", self.0))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Sfx {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.lock());
+        }
+    }
+
+    /// macOS: the pattern without sound (Syphon carries none).
+    #[cfg(target_os = "macos")]
+    fn silent(g: &Arc<Gpu>) -> Arc<Mutex<Pat>> {
+        Arc::new(Mutex::new(Pat {
+            g: g.clone(),
+            n: 0,
+            tap: None,
+            t0: None,
+            back: 0,
+            subj: None,
+        }))
+    }
+
+    /// Linux and macOS: the outputs' state as the thread's last pass handed it over.
+    #[cfg(unix)]
+    fn last(l: &Live) -> Stat {
+        l.sh.lock().unwrap().st.clone()
+    }
+
+    /// macOS: pixel `(x, y)` (RGBA) of a Syphon surface's bytes (BGRA) `w` wide.
+    #[cfg(target_os = "macos")]
+    fn rgba(b: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+        let o = ((y * w + x) * 4) as usize;
+        [b[o + 2], b[o + 1], b[o], b[o + 3]]
+    }
+
+    /// macOS: the Syphon servers through the hook, a client of the framework in this process standing in for OBS's
+    /// Syphon Client: named `360 <sfx>` and `view <sfx>`; nothing rendered or published without a client; the view's
+    /// frames in order (the pattern's flat colours, the same at the top left and the centre, opaque), one new-frame
+    /// call per frame published, at the clock's rate; nothing rendered once the client left; a second x5desk with
+    /// the same names fails to start them; Stop clears the surface a client kept and keeps the servers, which Go live
+    /// publishes on again; the card switched off retires them (live or stopped), the lock's file removed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn syphon() {
+        framework();
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let sfx = Sfx::new("syphon");
+        let hook = Hook {
+            sy: true,
+            syname: Some(sfx.0.clone()),
+            ..Default::default()
+        };
+        let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook.clone()));
+        let s = last(&l);
+        assert_eq!(s.err[3], None);
+        assert!(s.obs.is_none(), "the OBS source started too");
+        let desc = s.sy.unwrap().map(|o| o.desc.unwrap());
+        for (d, (_, name, ..)) in desc.iter().zip(OBS) {
+            let (n, app) = syphon::names(d).unwrap();
+            assert_eq!(n, format!("{name} {}", sfx.0));
+            assert!(!app.is_empty() && d.uuid().starts_with("info.v002.Syphon."));
+        }
+        let p = silent(&g);
+        run(&mut l, &p, 0.3, |_| {});
+        let s = last(&l);
+        assert_eq!(p.lock().unwrap().n, 0, "rendered without a client");
+        assert!(s.sy.unwrap().iter().all(|o| !o.on && o.sent == 0));
+
+        // a client of the view: the top left and the centre of each frame it read, the pattern's index there
+        let c = syphon::Client::new(&g, &desc[1]).unwrap();
+        let (_, _, w, h, _) = OBS[1];
+        let (mut seen, mut read, mut k) = (vec![], 0, None);
+        let mut f0 = None;
+        // 2.5 s, longer until 20 frames were read (a read takes long in a loaded debug run)
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(2500)
+            || seen.len() < 20 && t.elapsed() < Duration::from_secs(10)
+        {
+            run(&mut l, &p, 0.5, |l| {
+                let n = c.frames();
+                if n == read {
+                    return;
+                }
+                read = n;
+                f0 = f0.or(Some((n, Instant::now(), last(l).missed)));
+                let (b, _) = syphon::read(&g, &c.image().unwrap()).unwrap();
+                let px = [rgba(&b, w, 0, 0), rgba(&b, w, w / 2, h / 2)];
+                let drawn = p.lock().unwrap().n;
+                let j = (k.map_or(0, |k| k + 1)..drawn).find(|&j| px[0][..3] == col(j));
+                seen.push((px, j));
+                k = j.or(k);
+            });
+        }
+        let (frames, t1, s) = (c.frames(), Instant::now(), last(&l));
+        let (n0, t0, m0) = f0.expect("no frame");
+        let v = &s.sy.as_ref().unwrap()[1];
+        let (dt, missed) = ((t1 - t0).as_secs_f64(), s.missed - m0);
+        let bad: Vec<_> = (seen.iter())
+            .filter(|(px, j)| j.is_none() || px[0] != px[1] || px[0][3] != 255)
+            .collect();
+        println!(
+            "Syphon view: {} frames heard, {} read, sent {}; {:.1} fps over {dt:.2} s, {missed} ticks missed; {} not \
+             in order: {:?}",
+            frames,
+            seen.len(),
+            v.sent,
+            (frames - n0) as f64 / dt,
+            bad.len(),
+            bad.first()
+        );
+        assert!(seen.len() >= 20 && bad.is_empty());
+        assert!(v.on && frames.abs_diff(v.sent as usize) <= 2);
+        // the clock's rate, where it missed no ticks (a stalled thread)
+        assert!(
+            (frames - n0) as f64 + missed as f64 >= 27.0 * dt,
+            "{frames} frames"
+        );
+        assert!(!s.sy.as_ref().unwrap()[0].on && s.sy.as_ref().unwrap()[0].sent == 0);
+
+        // the client leaves: nothing renders
+        c.stop();
+        run(&mut l, &p, 0.3, |_| {});
+        let n = p.lock().unwrap().n;
+        run(&mut l, &p, 0.3, |_| {});
+        assert_eq!(p.lock().unwrap().n, n, "rendered without a client");
+        assert!(!last(&l).sy.unwrap()[1].on);
+
+        // another x5desk with the same names
+        let l2 = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+        let s2 = last(&l2);
+        let e = "another x5desk publishes the Syphon sources";
+        assert!(
+            s2.sy.is_none() && s2.err[3].as_deref() == Some(e),
+            "{:?}",
+            s2.err
+        );
+        assert_eq!(
+            states(&l2.set, true, &s2, true, None, None, false)[3],
+            On::Failed(e.into())
+        );
+        drop(l2);
+        assert!(last(&l).sy.is_some());
+
+        // Stop: the surface a client keeps (as OBS does) cleared, the servers kept (the UUIDs OBS saved stay theirs),
+        // nothing rendered. The view as it is now: without a client it may have been made again at a mark (`REMAKE`)
+        let view = last(&l).sy.unwrap()[1].desc.clone().unwrap();
+        let c = syphon::Client::new(&g, &view).unwrap();
+        run(&mut l, &p, 0.5, |_| {});
+        let kept = c.image().expect("no frame");
+        let nz = || {
+            (syphon::read(&g, &kept).unwrap().0.iter())
+                .filter(|&&x| x != 0)
+                .count()
+        };
+        assert!(nz() > 0);
+        let go = |l: &Live, live: bool, sy: bool| {
+            let mut s = l.sh.lock().unwrap();
+            (s.live, s.set.sy) = (live, sy);
+            drop(s);
+            l.th.as_ref().unwrap().thread().unpark();
+        };
+        // the view's UUID (the 360's, unwatched, changes at the marks)
+        let ids = |l: &Live| {
+            last(l)
+                .sy
+                .map(|o| o[1].desc.as_ref().map(syphon::Desc::uuid))
+        };
+        let wait = |what: &str, f: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !f() {
+                assert!(t.elapsed() < Duration::from_secs(3), "{what}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let ids0 = ids(&l);
+        assert!(ids0.is_some());
+        assert_eq!(l.streams()().as_deref(), Some(SY_NAME), "live");
+        go(&l, false, true);
+        // stopped, its servers kept: nothing streams the player (agents' player tools may change it)
+        assert_eq!(l.streams()(), None, "Stop: kept servers stream nothing");
+        wait("not cleared at Stop", &|| nz() == 0);
+        let n = p.lock().unwrap().n;
+        run(&mut l, &p, 0.3, |_| {});
+        assert_eq!(p.lock().unwrap().n, n, "rendered while stopped");
+        assert!(c.valid() && ids(&l) == ids0, "Stop retired the servers");
+        assert_eq!(nz(), 0);
+        assert_eq!(l.streams()(), None, "Stop: kept servers stream nothing");
+        // Go live: the same servers, the client hears of frames again
+        let f = c.frames();
+        go(&l, true, true);
+        assert_eq!(l.streams()().as_deref(), Some(SY_NAME), "Go live");
+        run(&mut l, &p, 0.5, |_| {});
+        assert!(
+            c.frames() > f + 5,
+            "{} frames after Go live",
+            c.frames() - f
+        );
+        assert!(c.valid() && ids(&l) == ids0 && nz() > 0);
+        // the card switched off: cleared, then retired, the lock's file gone
+        go(&l, true, false);
+        wait("not retired at the switch", &|| {
+            last(&l).sy.is_none() && !c.valid()
+        });
+        assert_eq!(nz(), 0, "retired, the kept surface not cleared");
+        assert!(!sfx.lock().exists());
+        // on again: new servers; Stop keeps them, the card off then retires them
+        go(&l, true, true);
+        wait("not started again", &|| last(&l).sy.is_some());
+        assert!(ids(&l).is_some_and(|v| v != ids0.clone().unwrap()));
+        go(&l, false, true);
+        run(&mut l, &p, 0.2, |_| {});
+        assert!(last(&l).sy.is_some() && sfx.lock().exists());
+        go(&l, false, false);
+        wait("not retired at the switch, stopped", &|| {
+            last(&l).sy.is_none()
+        });
+        assert!(!sfx.lock().exists());
+        drop(l);
+    }
+
+    /// macOS: the Syphon view source with a background behind the followed person, read as a Syphon client reads it
+    /// (its top left pixel; Allow Transparency in OBS shows the alpha): transparent, frames go as drawn (alpha 255)
+    /// until the worker published its first mask, then with alpha 0 there, far from the subject's box, in the frame's
+    /// own colour (straight alpha); blurred, alpha 255 in the frame's colour; nobody followed, as drawn again, the
+    /// worker gone. The Stream place's preview with it (RTMP's picture while RTMP is on), as `obs_bg` checks it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn syphon_bg() {
+        framework();
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let sfx = Sfx::new("syphon-bg");
+        let hook = Hook {
+            sy: true,
+            syname: Some(sfx.0.clone()),
+            bg: Some((Bg::Clear, None)),
+            ..Default::default()
+        };
+        let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+        let p = silent(&g);
+        p.lock().unwrap().subj = Some(Some([800.0, 200.0, 1100.0, 1000.0]));
+        l.tick(Some(p.clone() as Src));
+        let pvt = tex(&g, 1024, 576, wgpu::TextureFormat::Rgba8Unorm);
+        l.sh.lock().unwrap().pv = Some((pvt.create_view(&Default::default()), [1024, 576], false));
+        let pvpx = || {
+            let px = stitch::read_texture(&g.device, &g.queue, &pvt);
+            [10, 32].map(|x| {
+                let o = (10 * 1024 + x) * 4;
+                [px[o], px[o + 1], px[o + 2], px[o + 3]]
+            })
+        };
+        let checker = |p: [[u8; 4]; 2]| {
+            let grey = |q: [u8; 4], v: u8| q[..3].iter().all(|c| c.abs_diff(v) <= 2) && q[3] == 255;
+            (grey(p[0], 153) && grey(p[1], 102)) || (grey(p[0], 102) && grey(p[1], 153))
+        };
+        let desc = last(&l).sy.unwrap()[1].desc.clone().unwrap();
+        let c = syphon::Client::new(&g, &desc).unwrap();
+        let w = OBS[1].2;
+        // the top left pixel of the frame the client heard of last, if new since the last call; the background's state
+        let mut read = 0;
+        let mut frame = |l: &Live| {
+            let n = c.frames();
+            let px = (n > read).then(|| {
+                read = n;
+                rgba(&syphon::read(&g, &c.image().unwrap()).unwrap().0, w, 0, 0)
+            });
+            let mut s = l.sh.lock().unwrap();
+            s.seen = Some(Instant::now());
+            (px, s.st.bg.clone())
+        };
+        let mut until =
+            |what: &str, secs: u64, f: &mut dyn FnMut([u8; 4], Option<&Bgs>) -> bool| {
+                let t = Instant::now();
+                let (mut n, mut last) = (0, None);
+                loop {
+                    let (px, b) = frame(&l);
+                    if let Some(px) = px {
+                        n += 1;
+                        if f(px, b.as_ref()) {
+                            println!(
+                                "{what}: after {:.1} s, {n} frames: {px:?}, {b:?}",
+                                t.elapsed().as_secs_f64()
+                            );
+                            return px;
+                        }
+                        last = Some(px);
+                    }
+                    assert!(
+                        t.elapsed() < Duration::from_secs(secs),
+                        "{what}: {n} frames, the last {last:?}, {b:?}"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+            };
+        let flat = |px: [u8; 4]| (0..200).any(|n| err(px[..3].try_into().unwrap(), col(n)) <= 2);
+        let px = until("as drawn first", 30, &mut |px, b| {
+            px[3] == 255 && b.is_none_or(|b| b.n[0] == 0)
+        });
+        assert!(flat(px));
+        let px = until("transparent", 300, &mut |px, _| px[3] == 0);
+        assert!(flat(px), "straight alpha: the frame's own colour {px:?}");
+        until("the preview over the checkerboard", 10, &mut |_, _| {
+            checker(pvpx())
+        });
+        let s = last(&l);
+        assert!(s.subj && (s.bg.as_ref()).is_some_and(|b| b.masks > 0 && b.err.is_none()));
+        let th = l.th.as_ref().unwrap().thread().clone();
+        l.sh.lock().unwrap().set.bg = Bg::Blur;
+        th.unpark();
+        let px = until("blurred", 10, &mut |px, _| px[3] == 255);
+        assert!(flat(px), "{px:?}");
+        until("the preview blurred", 10, &mut |_, _| {
+            pvpx().iter().all(|q| q[3] == 255 && flat(*q))
+        });
+        l.sh.lock().unwrap().set.bg = Bg::Clear;
+        th.unpark();
+        until("transparent again", 10, &mut |px, _| px[3] == 0);
+        until(
+            "the preview over the checkerboard again",
+            10,
+            &mut |_, _| checker(pvpx()),
+        );
+        // RTMP on (it fails: no URL): the preview shows its picture, the view without the background, which OBS keeps
+        l.sh.lock().unwrap().set.rtmp = true;
+        th.unpark();
+        until("RTMP's picture in the preview", 10, &mut |px, _| {
+            px[3] == 0 && pvpx().iter().all(|q| q[3] == 255 && flat(*q))
+        });
+        l.sh.lock().unwrap().set.rtmp = false;
+        th.unpark();
+        until(
+            "the preview over the checkerboard, RTMP off",
+            10,
+            &mut |_, _| checker(pvpx()),
+        );
+        p.lock().unwrap().subj = None;
+        until("nobody followed", 10, &mut |px, b| {
+            px[3] == 255 && b.is_none()
+        });
+        let s = last(&l);
+        let v = &s.sy.as_ref().unwrap()[1];
+        println!(
+            "clock: {} made, {} late (max {:.1} ms), {} missed; view: sent {}",
+            s.made.0,
+            s.made.1,
+            s.made.2 as f64 / 1e6,
+            s.missed,
+            v.sent
+        );
+    }
+
+    /// A frame of the Stream place, 1600 × 2000, with the events `ev`: its AccessKit tree (AccessKit on in `ctx`).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn screen(
+        ctx: &egui::Context,
+        rs: &RenderState,
+        cap: &mut Capture,
+        l: &mut Live,
+        t: &mut f64,
+        ev: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        *t += 1.0 / 60.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 2000.0),
+            )),
+            time: Some(*t),
+            events: ev,
+            ..Default::default()
+        };
+        let mut o = ctx.run_ui(raw, |ui| l.ui(ui, rs, Srcs { player: None, cap }));
+        o.textures_delta.clear();
+        o.platform_output.accesskit_update.expect("AccessKit is on")
+    }
+
+    /// A frame's texts: its nodes' values and labels.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn texts(u: &egui::accesskit::TreeUpdate) -> Vec<String> {
+        (u.nodes.iter())
+            .flat_map(|(_, x)| [x.value(), x.label()])
+            .flatten()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// macOS: the Syphon card's lines beside the OBS source's card: its name and what it is, ready (Syphon.framework
+    /// there) or why it can't run (missing), its switch's setting; with it on, Allow Transparency with the transparent
+    /// background, its view taking that background, the sound note with the Player as the source; none with it off,
+    /// nor with the background off and the live preview as the source. Nothing names the Linux plugin.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn syphon_card() {
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rs = crate::capture::tests::render(&g);
+        let mut cap = Capture::new(&g, &cx, &ctx, Default::default(), None);
+        let hook = Hook {
+            sy: true,
+            wait: true,
+            bg: Some((Bg::Clear, None)),
+            ..Default::default()
+        };
+        let mut l = Live::new(&g, &cx, &ctx, Some(hook));
+        let mut t = 0.0;
+        let mut texts = |l: &mut Live| texts(&screen(&ctx, &rs, &mut cap, l, &mut t, vec![]));
+        let x = texts(&mut l);
+        let has = |x: &[String], s: &str| x.iter().any(|v| v.starts_with(s));
+        let ready = match syphon::lib() {
+            Ok(_) => "Ready: starts with Go live",
+            Err(_) => "Syphon.framework missing: packaging/macos/syphon.sh builds it",
+        };
+        for s in [
+            "Syphon",
+            "OBS source",
+            "For OBS's Syphon Client and other Syphon apps: [x5desk] view or [x5desk] 360",
+            ready,
+            "In OBS, check Allow Transparency on the Syphon Client source",
+            "Its view takes the OBS card's Background behind the person.",
+            "Sound doesn't go through Syphon: the OBS source carries it.",
+        ] {
+            assert!(has(&x, s), "no {s:?} in {x:#?}");
+        }
+        // the card's old name had OBS in brackets after Syphon
+        assert!(!has(&x, "Syphon (") && !x.iter().any(|v| v.contains("x5desk-obs.so")));
+        // the PipeWire camera's card: Linux only
+        assert!(has(&x, "Linux only (PipeWire)"));
+        let quiet = |x: &[String]| {
+            !has(x, "In OBS, check Allow Transparency")
+                && !has(x, "Sound doesn't go")
+                && !has(x, "Its view takes")
+        };
+        // switched off: no note
+        l.set.sy = false;
+        let x = texts(&mut l);
+        assert!(quiet(&x), "{x:#?}");
+        (l.set.sy, l.set.bg, l.pick) = (true, Bg::Off, Pick::Preview);
+        let x = texts(&mut l);
+        assert!(quiet(&x));
+        assert_eq!(
+            missing(
+                "Syphon.framework missing (app frameworks: none): packaging/macos/syphon.sh builds it"
+            ),
+            "Syphon.framework missing: packaging/macos/syphon.sh builds it"
+        );
+        assert_eq!(missing("Syphon: dlopen failed"), "Syphon: dlopen failed");
+        assert_eq!(SYW[2], "a client takes the view");
+        assert_eq!(WATCH[2], "OBS shows the view");
+    }
+
+    /// The OBS card: what it is (add "X5 Camera (x5desk)" in OBS), never "Linux only" on macOS, its switch flips the
+    /// setting, Ready while on and not live; its switch's tip names the plugin and where it is served (macOS: the
+    /// .plugin and the service name, never "Linux and macOS only"; Linux: the .so and the socket). macOS: the plugin's
+    /// line (one of its states) on the card.
+    // OBS has no source on Windows: its card there reads otherwise
+    #[cfg(unix)]
+    #[test]
+    fn obs_card() {
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rs = crate::capture::tests::render(&g);
+        let mut cap = Capture::new(&g, &cx, &ctx, Default::default(), None);
+        // a socket or name of its own: on Linux the default needs XDG_RUNTIME_DIR, which a bare ssh run lacks
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let (_dir, sock) = obs_addr("card");
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let sock = std::env::temp_dir().join("x5desk-card.sock");
+        let hook = Hook {
+            obs: true,
+            wait: true,
+            sock: Some(sock.clone()),
+            ..Default::default()
+        };
+        let mut l = Live::new(&g, &cx, &ctx, Some(hook));
+        assert_eq!(l.sock.as_deref(), Some(sock.as_path()));
+        let mut t = 0.0;
+        let u = screen(&ctx, &rs, &mut cap, &mut l, &mut t, vec![]);
+        // macOS: the plugin's line (one of its states) once a thread read it
+        #[cfg(target_os = "macos")]
+        let u = {
+            let mut u = u;
+            let st = [
+                "No OBS plugin here to install",
+                "OBS doesn't have the plugin yet",
+                "OBS has ",
+            ];
+            let t0 = Instant::now();
+            while !texts(&u)
+                .iter()
+                .any(|v| st.iter().any(|s| v.starts_with(s)))
+            {
+                let x = texts(&u);
+                assert!(
+                    t0.elapsed() < Duration::from_secs(10),
+                    "no plugin line in {x:#?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+                u = screen(&ctx, &rs, &mut cap, &mut l, &mut t, vec![]);
+            }
+            u
+        };
+        let x = texts(&u);
+        let has = |s: &str| x.iter().any(|v| v.starts_with(s));
+        assert!(
+            has("OBS source") && has("Add \"X5 Camera (x5desk)\" in OBS; frames stay on the GPU"),
+            "{x:#?}"
+        );
+        assert_eq!(
+            states(&l.set, false, &Stat::default(), true, None, None, LINUX)[1],
+            On::Ready
+        );
+        assert!(has("Ready: starts with Go live"));
+        if cfg!(target_os = "macos") {
+            // only the PipeWire camera's card says so
+            assert!(
+                x.iter().filter(|v| v.contains("Linux")).all(|v| v == ONLY),
+                "{x:#?}"
+            );
+        }
+        // a click on its switch turns it off
+        let (_, n) = (u.nodes.iter())
+            .find(|(_, n)| n.role() == egui::Role::Switch && n.label() == Some(OBS_NAME))
+            .expect("no switch");
+        let b = n.bounds().unwrap();
+        let m = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: m,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        assert!(l.set.obs);
+        for ev in [egui::Event::PointerMoved(m), press(true), press(false)] {
+            screen(&ctx, &rs, &mut cap, &mut l, &mut t, vec![ev]);
+        }
+        assert!(!l.set.obs);
+        let (sub, tip) = obs_texts(l.sock.as_deref());
+        assert_eq!(
+            sub,
+            "Add \"X5 Camera (x5desk)\" in OBS; frames stay on the GPU"
+        );
+        let at = l.sock.clone().unwrap();
+        assert!(tip.contains(&at.display().to_string()), "{tip}");
+        #[cfg(target_os = "macos")]
+        assert!(
+            tip.contains("x5desk-obs.plugin") && !tip.contains("only"),
+            "{tip}"
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert!(tip.contains("x5desk-obs.so"), "{tip}");
+        let n = obs_texts(Some(Path::new("io.github.anlumo.x5desk.test.card"))).1;
+        assert!(n.contains("io.github.anlumo.x5desk.test.card"), "{n}");
+    }
+
+    /// Where the OBS output serves: a hook run's own name on macOS (never the user's), the hook's when it names one,
+    /// `live::obs::path` without the hook; on Linux the hook's socket, else the runtime folder's, as before.
+    #[test]
+    fn obs_sock() {
+        let x = PathBuf::from("io.github.anlumo.x5desk.test.sock.1");
+        let named = Hook {
+            sock: Some(x.clone()),
+            ..Default::default()
+        };
+        assert_eq!(super::obs_sock(Some(&named)), Some(x));
+        assert_eq!(super::obs_sock(None), obs::path().ok());
+        let own = super::obs_sock(Some(&Hook::default()));
+        #[cfg(target_os = "macos")]
+        {
+            let own = own.unwrap();
+            let n = format!("io.github.anlumo.x5desk.test.hook.{}", std::process::id());
+            assert_eq!(own, PathBuf::from(n));
+            assert_ne!(Some(own), obs::path().ok());
+            assert_eq!(
+                obs::path().unwrap(),
+                PathBuf::from("io.github.anlumo.x5desk.obs")
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(own, obs::path().ok());
+    }
+
+    /// macOS: the OBS source and Syphon on the view at once, as the plugin and an in-process Syphon client take them:
+    /// the source draws the view once per tick for both (one scratch); every Syphon frame is one of the plugin's (but
+    /// those the plugin skipped or missed; the plugin's last few, still on their way as the run ends, received before
+    /// they are compared); the tone's sound through the plugin, 48000 × 2, of the view only;
+    /// both watched. With Transparent, alpha 0 at the top left on both.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn both() {
+        framework();
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let sfx = Sfx::new("both");
+        let (_, sock) = obs_addr("both");
+        let hook = Hook {
+            obs: true,
+            sy: true,
+            sock: Some(sock.clone()),
+            syname: Some(sfx.0.clone()),
+            ..Default::default()
+        };
+        let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+        let s = last(&l);
+        assert_eq!((&s.err[1], &s.err[3]), (&None, &None));
+        let p = toned(&g);
+        let desc = s.sy.unwrap()[1].desc.clone().unwrap();
+        let sc = syphon::Client::new(&g, &desc).unwrap();
+        let mut c = obs::Client::connect(&sock, 2, &[]).unwrap();
+        let w = OBS[1].2;
+        // the plugin's frames (pattern index, alpha at the top left), the audio, Syphon's frames (the same)
+        let (mut pf, mut pcm, mut sf, mut read) = (vec![], (0usize, 0u32, 0u32, 0usize), vec![], 0);
+        let at = |px: [u8; 4], drawn: u32| {
+            (0..drawn).find(|&j| err(px[..3].try_into().unwrap(), col(j)) <= 2)
+        };
+        type Seen = Vec<(Option<u32>, u8)>;
+        // `sy`: Syphon's new frame read too
+        let mut take =
+            |pf: &mut Seen, sf: &mut Seen, pcm: &mut (usize, u32, u32, usize), sy: bool| {
+                let drawn = p.lock().unwrap().n;
+                while let Ok(m) = c.recv(Some(Duration::ZERO)) {
+                    match m {
+                        obs::Msg::Frame { src, f, planes, .. } => {
+                            assert_eq!(src, 2);
+                            let px = surf_px(&planes, &[(0, 0)])[0];
+                            pf.push((at(px, drawn + 1), px[3]));
+                            c.done(src, f.buf).unwrap();
+                        }
+                        obs::Msg::Audio {
+                            src,
+                            rate,
+                            ch,
+                            pcm: x,
+                            ..
+                        } => *pcm = (pcm.0 + x.len(), rate, ch, pcm.3 + (src != 2) as usize),
+                        _ => {}
+                    }
+                }
+                let n = sc.frames();
+                if sy && n > read {
+                    read = n;
+                    let px = rgba(&syphon::read(&g, &sc.image().unwrap()).unwrap().0, w, 0, 0);
+                    sf.push((at(px, drawn + 1), px[3]));
+                }
+            };
+        // past the first tick, which has no target yet
+        run(&mut l, &p, 0.5, |_| take(&mut pf, &mut sf, &mut pcm, true));
+        let (n0, m0) = (p.lock().unwrap().n, last(&l).made.0);
+        run(&mut l, &p, 2.5, |_| take(&mut pf, &mut sf, &mut pcm, true));
+        let (n1, s) = (p.lock().unwrap().n, last(&l));
+        // the plugin's frames still on their way (three or so): Syphon's last read may be one of them
+        run(&mut l, &p, 0.3, |_| take(&mut pf, &mut sf, &mut pcm, false));
+        let (o, y) = (&s.obs.as_ref().unwrap()[1], &s.sy.as_ref().unwrap()[1]);
+        println!(
+            "both: {} draws in {} ticks; plugin {} frames (sent {}, skipped {}, missed {}), Syphon {} read of {} \
+             (sent {}); audio {} samples at {} Hz × {}",
+            n1 - n0,
+            s.made.0 - m0,
+            pf.len(),
+            o.sent,
+            o.skip,
+            o.held,
+            sf.len(),
+            sc.frames(),
+            y.sent,
+            pcm.0,
+            pcm.1,
+            pcm.2
+        );
+        // one draw a tick for both outputs (the view only: the 360 is watched by none)
+        assert!(
+            ((n1 - n0) as u64).abs_diff(s.made.0 - m0) <= 1,
+            "{} draws, {} ticks",
+            n1 - n0,
+            s.made.0 - m0
+        );
+        assert!(o.on && y.on && !s.obs.as_ref().unwrap()[0].on && !s.sy.as_ref().unwrap()[0].on);
+        assert!(
+            pf.len() >= 40 && pf.iter().all(|f| f.0.is_some() && f.1 == 255),
+            "{pf:?}"
+        );
+        assert!(
+            sf.len() >= 5 && sf.iter().all(|f| f.0.is_some() && f.1 == 255),
+            "{sf:?}"
+        );
+        let plug: std::collections::HashSet<u32> = pf.iter().filter_map(|f| f.0).collect();
+        let other = sf.iter().filter(|f| !plug.contains(&f.0.unwrap())).count();
+        assert!(
+            other as u64 <= o.skip + o.held,
+            "{other} Syphon frames the plugin never got"
+        );
+        assert_eq!((pcm.1, pcm.2, pcm.3), (48000, 2, 0));
+        assert!(pcm.0 > 48000 * 2 * 3 / 2, "{} samples", pcm.0);
+        // Transparent, someone followed: alpha 0 at the top left on both (once the person network loaded)
+        p.lock().unwrap().subj = Some(Some([800.0, 200.0, 1100.0, 1000.0]));
+        l.sh.lock().unwrap().set.bg = Bg::Clear;
+        l.th.as_ref().unwrap().thread().unpark();
+        let t = Instant::now();
+        let (mut po, mut so) = (false, false);
+        while !(po && so) {
+            pf.clear();
+            sf.clear();
+            take(&mut pf, &mut sf, &mut pcm, true);
+            po |= pf.iter().any(|f| f.1 == 0 && f.0.is_some());
+            so |= po && sf.iter().any(|f| f.1 == 0 && f.0.is_some());
+            assert!(
+                t.elapsed() < Duration::from_secs(300),
+                "transparent: plugin {po}, Syphon {so}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        println!("both transparent after {:.1} s", t.elapsed().as_secs_f64());
+        drop((c, sc, l));
+    }
+
+    /// macOS: the Syphon names' lock in `x5desk` of the user's own temp dir (both theirs alone, 0700), not in
+    /// `/tmp/x5desk-<uid>`, which any other user can make first; a second lock on a name refused; a suffixed one's
+    /// file (the test hook's) removed with the lock.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sylock_dir() {
+        use std::os::unix::fs::MetadataExt;
+        let d = sydir().unwrap();
+        let me = unsafe { libc::geteuid() };
+        assert!(
+            !d.canonicalize().unwrap().starts_with("/private/tmp"),
+            "{}",
+            d.display()
+        );
+        for p in [&d, d.parent().unwrap()] {
+            let m = p.symlink_metadata().unwrap();
+            assert!(
+                m.is_dir() && m.uid() == me && m.mode() & 0o077 == 0,
+                "{}: {:o}",
+                p.display(),
+                m.mode()
+            );
+        }
+        let sfx = Sfx::new("sylock");
+        let a = sylock(Some(&sfx.0)).unwrap();
+        assert!(sfx.lock().is_file());
+        let e = "another x5desk publishes the Syphon sources";
+        assert_eq!(sylock(Some(&sfx.0)).err().as_deref(), Some(e));
+        drop(a);
+        assert!(!sfx.lock().exists());
+    }
+
+    /// The menus' Go Live and Stop Streaming (`Live::go_live`, `Live::stop`, `Live::can_go`): Go Live may be pressed
+    /// exactly while the Stream place's Go live button is enabled (not live, an output ready; none ready with every
+    /// output off); each hands live over to the output thread at once, with no pass of the Stream place (the menus
+    /// run while another place shows); the button runs the same (live after its click).
+    #[test]
+    fn menus_go() {
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rs = crate::capture::tests::render(&g);
+        let mut cap = Capture::new(&g, &cx, &ctx, Default::default(), None);
+        let mut t = 0.0;
+        // the Go live button's state as drawn: none while live (Stop shows), else whether it is enabled; its middle
+        let mut button = |l: &mut Live, ev| {
+            let u = screen(&ctx, &rs, &mut cap, l, &mut t, ev);
+            let n = u.nodes.iter().find(|(_, n)| n.label() == Some("Go live"));
+            n.map(|(_, n)| {
+                let b = n.bounds().unwrap();
+                let m = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+                (!n.is_disabled(), m)
+            })
+        };
+        let handed = |l: &Live| l.sh.lock().unwrap().live;
+        // every output off: nothing ready
+        let hook = Hook {
+            wait: true,
+            ..Default::default()
+        };
+        let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+        assert_eq!(
+            (l.can_go(), button(&mut l, vec![]).map(|b| b.0)),
+            (false, Some(false))
+        );
+        // RTMP on, waiting for Go live (its stream waits for a source too: none here, nothing is sent)
+        let hook = Hook {
+            rtmp: Some("rtmp://127.0.0.1:9/live/k".into()),
+            wait: true,
+            ..Default::default()
+        };
+        let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+        let (on, at) = button(&mut l, vec![]).unwrap();
+        assert!(l.can_go() && on && !l.is_live() && !handed(&l));
+        l.go_live();
+        assert!(
+            l.is_live() && handed(&l) && !l.can_go(),
+            "handed over at once"
+        );
+        assert_eq!(button(&mut l, vec![]), None, "Stop shows");
+        l.stop();
+        assert!(
+            !l.is_live() && !handed(&l) && l.can_go(),
+            "handed over at once"
+        );
+        // the button: the same Go live
+        button(&mut l, vec![egui::Event::PointerMoved(at)]);
+        let b = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        button(&mut l, vec![b(true)]);
+        button(&mut l, vec![b(false)]);
+        assert!(l.is_live() && handed(&l) && !l.can_go(), "the button");
     }
 
     /// Go live starts the outputs switched on, and nothing while not live.
@@ -4872,9 +7519,111 @@ mod tests {
             cam: true,
             ..Set::default()
         };
-        assert_eq!(outs(&s, true), [true, false, true]);
-        assert_eq!(outs(&s, false), [false; 3]);
-        assert_eq!(outs(&Set::default(), true), [false, true, false]);
+        assert_eq!(outs(&s, true), [true, false, true, false]);
+        assert_eq!(outs(&s, false), [false; 4]);
+        assert_eq!(outs(&Set::default(), true), [false, OBS_HERE, false, false]);
+        let sy = Set { sy: true, ..s };
+        assert_eq!(outs(&sy, true)[3], cfg!(target_os = "macos"));
+        assert!(!outs(&sy, false)[3]);
+    }
+
+    /// The outputs agents' player tools read as running ([`running`]): Go live from the pass that pressed it, before
+    /// the thread started any; one the thread still ran at Stop (stopping); never the Syphon servers kept across Stop,
+    /// nor an output that failed or needs something first. The window's use of the camera on the preview ([`now`])
+    /// stays the thread's published state (stage 5's): nothing at Go live before the thread runs an output, and the
+    /// Syphon servers kept across Stop count.
+    #[test]
+    fn running_now() {
+        let set = Set {
+            url: "rtmp://a.example/live/k".into(),
+            rtmp: true,
+            obs: true,
+            sy: true,
+            ..Set::default()
+        };
+        let k: Kind = (true, None, None);
+        let mac = cfg!(target_os = "macos");
+        // Go live just pressed: the thread has published nothing yet
+        let mut s = Sh {
+            set,
+            live: true,
+            pick: Pick::Preview,
+            ..Default::default()
+        };
+        assert_eq!(running(&s, k), [true, true, false, mac]);
+        assert_eq!(now(&s), (false, false), "nothing published yet");
+        // RTMP failed, OBS's socket missing: neither runs
+        s.st.err[0] = Some("refused".into());
+        assert_eq!(running(&s, (false, None, None)), [false, false, false, mac]);
+        // Stop: OBS still served at the thread's last pass, Syphon's servers kept (cleared)
+        s.st = Stat {
+            obs: Some(Default::default()),
+            ..Default::default()
+        };
+        #[cfg(target_os = "macos")]
+        {
+            s.st.sy = Some(Default::default());
+        }
+        s.live = false;
+        assert_eq!(running(&s, k), [false, true, false, false]);
+        assert_eq!(now(&s), (false, true), "OBS stopping on the preview");
+        s.st.obs = None;
+        assert_eq!(running(&s, k), [false; 4]);
+        assert_eq!(
+            now(&s),
+            (false, mac),
+            "the kept Syphon servers use the camera"
+        );
+        // live again: the kept servers run
+        s.live = true;
+        assert_eq!(running(&s, k), [true, true, false, mac]);
+        assert_eq!(now(&s), (false, mac));
+    }
+
+    /// What other threads read of the outputs by the source picked ([`streams`], [`now`]): RTMP from Go live, before
+    /// the thread published its encoder (none encodes yet), streams the Viewer only while the player is picked; an
+    /// output the thread runs (OBS here) uses the camera (`camera_release` leaves it connected) only while the preview
+    /// is; Webcam Mode's is neither.
+    #[test]
+    fn picked() {
+        let set = Set {
+            url: "rtmp://a.example/live/k".into(),
+            rtmp: true,
+            obs: false,
+            cam: false,
+            sy: false,
+            ..Set::default()
+        };
+        let mut s = Sh {
+            set,
+            live: true,
+            ..Default::default()
+        };
+        let k: Kind = (true, None, None);
+        for (p, st) in [
+            (Pick::Player, Some("RTMP")),
+            (Pick::Preview, None),
+            (Pick::Webcam, None),
+        ] {
+            s.pick = p;
+            assert_eq!(streams(&s, k).as_deref(), st, "{p:?}");
+            assert_eq!(now(&s), (false, false), "{p:?}: nothing published yet");
+        }
+        s.st.obs = Some(Default::default());
+        for (p, cam) in [
+            (Pick::Player, false),
+            (Pick::Preview, true),
+            (Pick::Webcam, false),
+        ] {
+            s.pick = p;
+            assert_eq!(now(&s), (false, cam), "{p:?}");
+        }
+        // stopped: nothing
+        (s.live, s.st.obs) = (false, None);
+        for p in [Pick::Player, Pick::Preview, Pick::Webcam] {
+            s.pick = p;
+            assert_eq!((streams(&s, k), now(&s)), (None, (false, false)));
+        }
     }
 
     /// The outputs' states and the header's line: switched off, ready, RTMP without a URL, starting, live, reconnecting
@@ -4889,8 +7638,8 @@ mod tests {
             ..Set::default()
         };
         let st = Stat::default();
-        let o = states(&set, false, &st, true);
-        assert_eq!(o, [On::Ready, On::Ready, On::Off]);
+        let o = states(&set, false, &st, true, None, None, true);
+        assert_eq!(o, [On::Ready, On::Ready, On::Off, On::Off]);
         assert_eq!(line(None, 2, &[]), "Not live · 2 outputs ready");
         assert_eq!(line(None, 1, &[]), "Not live · 1 output ready");
         assert_eq!(line(None, 0, &[]), "Not live · no output ready");
@@ -4899,10 +7648,10 @@ mod tests {
             url: " ".into(),
             ..set.clone()
         };
-        let o = states(&bare, false, &st, false);
+        let o = states(&bare, false, &st, false, None, None, true);
         assert!(matches!(o[0], On::Needs(_)) && matches!(o[1], On::Needs(_)));
         // live: RTMP waits for the source's first picture, OBS starts, the camera is off
-        let o = states(&set, true, &st, true);
+        let o = states(&set, true, &st, true, None, None, true);
         assert!(matches!(o[0], On::Starting(_)) && matches!(o[1], On::Starting(_)));
         let rs = |state, reconnects| Rs {
             st: rtmp::Stats {
@@ -4914,7 +7663,9 @@ mod tests {
             f: 0,
             skip: 2,
             rep: 0,
-            t0: mono() - 754_000_000_000,
+            // ahead, not behind: the clock counts from boot, which can be less than 754 s ago, and the uptime is t0's
+            // distance from now (`abs_diff`), floored; the half second is the time until `states` reads it
+            t0: mono() + 754_500_000_000,
             rate: 48000,
             err: None,
         };
@@ -4929,28 +7680,31 @@ mod tests {
             ]),
             ..Default::default()
         };
-        let o = states(&set, true, &st, true);
+        let o = states(&set, true, &st, true, None, None, true);
         assert_eq!(
             o[0],
             On::Live("12:34 · 5980 kbit/s · 2 frames dropped".into())
         );
-        assert_eq!(o[1], On::Live("OBS shows the 360° picture".into()));
+        assert_eq!(o[1], On::Live(WATCH[1].into()));
         let run: Vec<&str> = (NAMES.iter().zip(&o))
             .filter(|(_, o)| o.runs())
             .map(|(n, _)| *n)
             .collect();
         assert_eq!(
             line(Some(3723), 0, &run),
-            "Live for 1:02:03 · RTMP, OBS source"
+            format!("Live for 1:02:03 · RTMP, {OBS_NAME}")
         );
         assert_eq!(line(Some(5), 0, &[]), "Live for 0:05 · no output running");
         for (state, n) in [(State::Retrying, 3), (State::Connecting, 3)] {
             st.rtmp = Some(rs(state, n));
-            assert_eq!(states(&set, true, &st, true)[0], On::Retry(3));
+            assert_eq!(
+                states(&set, true, &st, true, None, None, true)[0],
+                On::Retry(3)
+            );
         }
         st.rtmp = Some(rs(State::Connecting, 0));
         assert_eq!(
-            states(&set, true, &st, true)[0],
+            states(&set, true, &st, true, None, None, true)[0],
             On::Starting("Connecting…".into())
         );
         // a start that failed, an OBS socket in use
@@ -4959,11 +7713,81 @@ mod tests {
             Some("no RTMP URL".into()),
             Some("OBS socket: in use".into()),
             None,
+            None,
         ];
-        let o = states(&set, true, &st, true);
+        let o = states(&set, true, &st, true, None, None, true);
         assert_eq!(o[0], On::Failed("no RTMP URL".into()));
         assert_eq!(o[1], On::Failed("OBS socket: in use".into()));
         assert!(!o[0].runs() && !o[1].runs());
+    }
+
+    /// Where OBS doesn't run (not Linux nor macOS; on macOS without Syphon.framework) and the PipeWire camera doesn't
+    /// (not Linux): their cards say why, switched on or off, live or not, and neither counts as ready nor runs; RTMP
+    /// goes on as before. OBS is on by default where it runs (a file saved before keeps it off: `obs=0`).
+    #[test]
+    fn elsewhere() {
+        let set = Set {
+            url: "rtmp://a.example/live/k".into(),
+            rtmp: true,
+            obs: true,
+            cam: true,
+            ..Set::default()
+        };
+        let off = Set {
+            obs: false,
+            cam: false,
+            ..set.clone()
+        };
+        let why = "Linux and macOS only";
+        let syno = "Syphon.framework missing: packaging/macos/syphon.sh builds it";
+        for (s, live) in [(&set, false), (&set, true), (&off, false)] {
+            let o = states(
+                s,
+                live,
+                &Stat::default(),
+                false,
+                Some(why),
+                Some(syno),
+                false,
+            );
+            assert_eq!(
+                o[1..],
+                [On::Needs(why), On::Needs(ONLY), On::Needs(syno)],
+                "{live}"
+            );
+            assert!(!o[1].runs() && !o[2].runs() && !o[3].runs());
+            assert_eq!(o[0] == On::Ready, !live);
+        }
+        // macOS: OBS never needs anything (our plugin, a service name always there); Syphon without its framework
+        // does, on or off; with it, off by default and Ready once on
+        let mac = states(&set, false, &Stat::default(), true, None, Some(syno), false);
+        assert_eq!(mac[1..], [On::Ready, On::Needs(ONLY), On::Needs(syno)]);
+        let sy = Set {
+            sy: true,
+            ..set.clone()
+        };
+        let o = states(&sy, false, &Stat::default(), true, None, None, false);
+        let want = if cfg!(target_os = "macos") {
+            On::Ready
+        } else {
+            On::Off
+        };
+        assert_eq!((&o[1], &o[3]), (&On::Ready, &want));
+        assert_eq!(
+            states(&set, false, &Stat::default(), true, None, None, false)[3],
+            On::Off
+        );
+        assert_eq!(
+            (!OBS_HERE).then_some(OBS_ONLY),
+            (!cfg!(any(target_os = "linux", target_os = "macos"))).then_some(why)
+        );
+        assert_eq!(Set::default().obs, OBS_HERE);
+        assert_eq!(Set::parse("url=x\n").obs, OBS_HERE);
+        assert!(!Set::parse("url=x\nobs=0\n").obs);
+        assert_eq!(
+            OBS_HERE,
+            cfg!(any(target_os = "linux", target_os = "macos"))
+        );
     }
 
     /// The OBS card's background line in each state: off (none), the OBS source off, not live, starting, nobody
@@ -4973,6 +7797,7 @@ mod tests {
     fn background() {
         let set = Set {
             bg: Bg::Clear,
+            obs: true,
             ..Set::default()
         };
         let os = |a, b| {
@@ -4988,10 +7813,9 @@ mod tests {
             ..Default::default()
         };
         // up to its first colon or full stop
-        let l = |s: &Set, live, x: &Stat| {
-            bg_line(s, live, x).map(|(ok, l)| (ok, l.split([':', '.']).next().unwrap().to_owned()))
-        };
-        let no = |w: &str| Some((false, w.to_owned()));
+        let cut = |l: &str| l.split([':', '.']).next().unwrap().to_owned();
+        let l = |s: &Set, live, x: &Stat| bg_line(s, live, x, None).map(|(ok, l)| (ok, cut(&l)));
+        let no = |w: &str| Some((false, cut(w)));
         let off = Set {
             bg: Bg::Off,
             ..set.clone()
@@ -5002,27 +7826,18 @@ mod tests {
             obs: false,
             ..set.clone()
         };
-        assert_eq!(l(&nobs, true, &on), no("Switch the OBS source on"));
+        assert_eq!(l(&nobs, true, &on), no(BGW[0]));
         assert_eq!(
             l(&set, false, &on),
             no("Applies once live, to the view source, while the view follows someone")
         );
-        assert_eq!(
-            l(&set, true, &st(true, None, None)),
-            no("Waiting for the OBS source to start")
-        );
+        assert_eq!(l(&set, true, &st(true, None, None)), no(BGW[1]));
         assert_eq!(
             l(&set, true, &st(false, os(false, true), None)),
             no("Nobody followed")
         );
-        assert_eq!(
-            l(&set, true, &st(true, os(true, false), None)),
-            no("OBS shows the 360° picture")
-        );
-        assert_eq!(
-            l(&set, true, &st(true, os(false, false), None)),
-            no("Waiting for OBS to show the view source")
-        );
+        assert_eq!(l(&set, true, &st(true, os(true, false), None)), no(BGW[2]));
+        assert_eq!(l(&set, true, &st(true, os(false, false), None)), no(BGW[3]));
         let b = |masks, err: Option<&str>| {
             Some(Bgs {
                 masks,
@@ -5038,7 +7853,7 @@ mod tests {
         );
         let live = Some((true, "Live".to_owned()));
         assert_eq!(l(&set, true, &st(true, os(true, true), b(3, None))), live);
-        let x = bg_line(&set, true, &st(true, os(false, true), b(3, None)))
+        let x = bg_line(&set, true, &st(true, os(false, true), b(3, None)), None)
             .unwrap()
             .1;
         assert!(x.ends_with("transparent around them"), "{x}");
@@ -5046,12 +7861,76 @@ mod tests {
             bg: Bg::Blur,
             ..set.clone()
         };
-        let x = bg_line(&blur, true, &st(true, os(false, true), b(3, None)))
+        let x = bg_line(&blur, true, &st(true, os(false, true), b(3, None)), None)
             .unwrap()
             .1;
         assert!(x.ends_with("the rest blurred"), "{x}");
-        let x = bg_line(&set, true, &st(true, os(false, true), b(3, Some("x"))));
+        let x = bg_line(
+            &set,
+            true,
+            &st(true, os(false, true), b(3, Some("x"))),
+            None,
+        );
         assert_eq!(x, Some((false, "Background failed: x".into())));
+        // OBS can't run here (not Linux nor macOS) or failed to start: no line, the card's state says why
+        let why = Some(OBS_ONLY);
+        assert_eq!(bg_line(&set, false, &on, why), None);
+        assert_eq!(bg_line(&set, true, &st(true, None, None), why), None);
+        assert_eq!(bg_line(&nobs, true, &on, why), None);
+        assert_eq!(bg_line(&nobs, false, &on, why), None);
+        let failed = Stat {
+            err: [
+                None,
+                Some("OBS: another x5desk serves OBS".into()),
+                None,
+                None,
+            ],
+            ..st(true, None, None)
+        };
+        assert_eq!(bg_line(&set, true, &failed, None), None);
+        assert!(bg_line(&set, false, &failed, None).is_some_and(|l| !l.0));
+        // macOS: Syphon's view counts as the OBS source's does, either on, either watching the view
+        #[cfg(target_os = "macos")]
+        {
+            let sy = Set {
+                obs: false,
+                sy: true,
+                ..set.clone()
+            };
+            let ss = |a, b| {
+                Some([a, b].map(|on| Ss {
+                    on,
+                    ..Default::default()
+                }))
+            };
+            let with = |obs, sy| Stat {
+                sy,
+                ..st(true, obs, b(3, None))
+            };
+            assert_eq!(l(&sy, true, &with(None, ss(false, true))), live);
+            assert_eq!(l(&sy, true, &with(None, None)), no(BGW[1]));
+            assert_eq!(l(&sy, true, &with(None, ss(true, false))), no(BGW[2]));
+            assert_eq!(l(&set, true, &with(os(true, false), ss(false, true))), live);
+            assert_eq!(
+                l(&set, true, &with(os(false, false), ss(false, false))),
+                no(BGW[3])
+            );
+            let off = Set {
+                sy: false,
+                ..sy.clone()
+            };
+            assert_eq!(l(&off, true, &with(None, None)), no(BGW[0]));
+            let sfail = Stat {
+                err: [
+                    None,
+                    None,
+                    None,
+                    Some("another x5desk publishes the Syphon sources".into()),
+                ],
+                ..st(true, None, None)
+            };
+            assert_eq!(bg_line(&sy, true, &sfail, None), None);
+        }
         assert_eq!(
             (Bg::parse("blur"), Bg::parse("green")),
             (Some(Bg::Blur), None)
@@ -5120,17 +7999,36 @@ mod tests {
         );
         let cam = Have {
             cam: true,
+            uvc: true,
             ..Have::default()
         };
         assert_eq!(
             usable(Pick::Preview, &cam),
             (false, "Off: start it in the Camera place".into())
         );
+        assert_eq!(
+            usable(Pick::Webcam, &cam).1,
+            "Off: start it in the Camera place"
+        );
+        // where Webcam Mode doesn't run: why, and no microphone to point to
+        let elsewhere = Have {
+            preview: Some(None),
+            ..Have::default()
+        };
+        assert_eq!(
+            usable(Pick::Webcam, &elsewhere),
+            (false, crate::webcam::ONLY.into())
+        );
+        assert_eq!(
+            audio(Pick::Preview, &elsewhere, true, None, false, None, None),
+            "Audio: silent for this source."
+        );
         let h = Have {
             file: Some("v627.insv".into()),
             cam: true,
             preview: Some(Some([2656, 1328, 30])),
             webcam: Some(None),
+            uvc: true,
         };
         assert_eq!(
             usable(Pick::Player, &h),
@@ -5141,7 +8039,7 @@ mod tests {
             (true, "2656 × 1328 · 30 fps from the X5".into())
         );
         assert!(usable(Pick::Webcam, &h).0);
-        let a = |p, rate, mic, stream| audio(p, &h, true, rate, mic, stream);
+        let a = |p, rate, mic, stream| audio(p, &h, true, rate, false, mic, stream);
         assert_eq!(
             a(Pick::Player, Some(48000), None, None),
             "Audio: the video's sound, 48000 Hz."
@@ -5165,8 +8063,441 @@ mod tests {
             "Audio: the X5's microphone, 48000 Hz. The stream's is 44100 Hz: silence there until it restarts."
         );
         assert_eq!(
-            audio(Pick::Player, &none, false, None, None, None),
+            audio(Pick::Player, &none, false, None, false, None, None),
             "Audio: none until the source runs."
         );
+    }
+
+    /// The audio line for a video whose sound the decoder refuses (a layout in a PCE) says so, not "the video's sound"
+    /// (its rate is not set: the outputs send none of it). The screen's line from the outputs' state (`audio_line`):
+    /// the refusal, the stream's rate where it differs, nothing of either until the source runs.
+    #[test]
+    fn refused_line() {
+        let h = Have {
+            file: Some("v606.insv".into()),
+            ..Have::default()
+        };
+        assert_eq!(
+            audio(Pick::Player, &h, true, None, true, None, None),
+            "Audio: no sound (format not supported)."
+        );
+        assert_eq!(
+            audio(Pick::Player, &h, true, None, false, None, None),
+            "Audio: silent, the video has no sound."
+        );
+        assert_eq!(
+            audio(Pick::Player, &h, false, None, true, None, None),
+            "Audio: none until the source runs."
+        );
+        let rs = |rate| Rs {
+            st: Default::default(),
+            kbps: 0.0,
+            f: 0,
+            skip: 0,
+            rep: 0,
+            t0: 0,
+            rate,
+            err: None,
+        };
+        let (no, at) = (
+            Stat {
+                refused: true,
+                rtmp: Some(rs(48000)),
+                ..Stat::default()
+            },
+            Stat {
+                rate: Some(44100),
+                rtmp: Some(rs(48000)),
+                ..Stat::default()
+            },
+        );
+        let l = |ok, st| audio_line(Pick::Player, &h, ok, st, None);
+        assert_eq!(l(true, &no), "Audio: no sound (format not supported).");
+        assert_eq!(
+            l(true, &at),
+            "Audio: the video's sound, 44100 Hz. The stream's is 48000 Hz: silence there until it restarts."
+        );
+        for st in [&no, &at] {
+            assert_eq!(l(false, st), "Audio: none until the source runs.");
+        }
+    }
+
+    /// `Tx::pcm`'s timeline at 48 kHz: a packet that overlaps what the stream has is cut by whole stereo frames (an
+    /// odd count too: the left stays left), bit for bit; one after a gap follows that many frames of silence; within
+    /// the tolerance neither; one heard whole before the stream's next sample is none of it.
+    #[test]
+    fn lay_on_two() {
+        let x: Vec<f32> = (0..1024).flat_map(|k| [k as f32, -(k as f32)]).collect();
+        let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        // 3 frames: 62.5 µs; 5: 104.167 µs
+        let t = 1_000_000_000;
+        let (gap, y) = lay(t + 62_500, t, 48000, 0, &x);
+        assert_eq!((gap, bits(y)), (0, bits(&x[6..])), "3 frames cut");
+        assert_eq!(y[..2], [3.0, -3.0]);
+        let (gap, y) = lay(t + 104_167, t, 48000, 0, &x);
+        assert_eq!((gap, y.len()), (0, 2 * 1019), "5 frames cut");
+        let (gap, y) = lay(t, t + 104_167, 48000, 0, &x);
+        assert_eq!((gap, bits(y)), (5, bits(&x)), "5 frames of silence");
+        for (at, ns) in [(t + 62_500, t), (t, t + 62_500)] {
+            let (gap, y) = lay(at, ns, 48000, JUMP, &x);
+            assert_eq!((gap, bits(y)), (0, bits(&x)), "within JUMP");
+        }
+        assert_eq!(lay(t + t, t, 48000, 0, &x), (0, &[][..]), "heard whole");
+    }
+
+    /// OBS is told two channels for every source the decoder takes (`Outs::audio` sends `Aac::stereo`), a mono one's
+    /// and 360° audio's too; one it refuses as its ASC says (none of its audio is sent: here a reserved configuration,
+    /// 9, and none, 0, for a layout in a PCE); nothing without audio.
+    #[test]
+    fn format_on_two() {
+        let asc = |ch| aacenc::Enc::new(48000, ch, 64000).unwrap().asc().to_vec();
+        let f = |a: Option<&[u8]>| {
+            let f = format(0, 1920, 1080, 30, a);
+            (f.rate, f.ch)
+        };
+        assert_eq!(f(Some(&asc(1))), (48000, 2), "mono");
+        assert_eq!(f(Some(&asc(2))), (48000, 2), "stereo");
+        assert_eq!(f(Some(&[0x11, 0xa0])), (48000, 2), "four channels");
+        assert_eq!(f(Some(&[0x11, 0xc8])), (48000, 9), "reserved");
+        assert_eq!(f(Some(&[0x11, 0x80])), (48000, 0), "a PCE");
+        assert_eq!(f(None), (0, 0));
+    }
+
+    /// OBS hears a source on two channels: a mono file's sound on both sides with two channels announced (dual mono),
+    /// a stereo one's as it is, 360° audio's omni channel (the first of its four, at the X5's gain) on both sides,
+    /// every packet bit-exact with the decoder's planes (from the file's start, in order), also the first after the
+    /// source's clock jumps 0.7 s on (a seek: `Tap::take` skips the packets between, and the outputs' decoder restarts
+    /// on the one before the next, [`hear`]; a stall of the output thread over 0.5 s skips too), and the screen's audio
+    /// line has its rate; a file whose sound the decoder refuses (a layout in a PCE) is announced as its ASC says and
+    /// sends none, and the screen's line says the format is not supported. The pattern's sound: the workspace
+    /// encoder's.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn obs_on_two() {
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let d = std::env::var_os("X5_FIXTURES").map_or_else(std::env::temp_dir, PathBuf::from);
+        for f in [
+            &[300.0][..],
+            &[500.0, 700.0],
+            &[500.0, 700.0, 900.0, 1100.0],
+            &[],
+        ] {
+            let c = f.len();
+            let p = d.join(format!("x5desk-obs-{c}-{}.m4a", std::process::id()));
+            let asc = media::synth::m4a(&p, f);
+            let (_dir, sock) = obs_addr(&format!("two{c}"));
+            let hook = Hook {
+                obs: true,
+                sock: Some(sock.clone()),
+                ..Default::default()
+            };
+            let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+            let src = Arc::new(Mutex::new(Pat {
+                g: g.clone(),
+                n: 0,
+                tap: Tap::open(&p),
+                t0: None,
+                back: 0,
+                subj: None,
+            }));
+            let cl = obs::Client::connect(&sock, 0, &[]).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            // the client until `stop`: the view's format, its audio (rate, channels, the samples)
+            let th = thread::spawn({
+                let stop = stop.clone();
+                move || {
+                    use std::io::ErrorKind::{Interrupted, TimedOut};
+                    let (mut c, mut fmt, mut pcm, mut sel) = (cl, None, (0, 0, vec![]), false);
+                    let mut msgs: Vec<Vec<f32>> = vec![];
+                    while !stop.load(Relaxed) {
+                        let m = match c.recv(Some(Duration::from_millis(5))) {
+                            Ok(m) => m,
+                            Err(e) if matches!(e.kind(), TimedOut | Interrupted) => continue,
+                            Err(e) => panic!("recv: {e}"),
+                        };
+                        match m {
+                            obs::Msg::Hello(_) if !sel => {
+                                c.select(2).unwrap();
+                                sel = true;
+                            }
+                            obs::Msg::Format(2, f) => fmt = Some((f.rate, f.ch)),
+                            obs::Msg::Frame { src, f, .. } => c.done(src, f.buf).unwrap(),
+                            obs::Msg::Audio {
+                                src: 2,
+                                rate,
+                                ch,
+                                pcm: x,
+                                ..
+                            } => {
+                                (pcm.0, pcm.1) = (rate, ch);
+                                pcm.2.extend_from_slice(x);
+                                msgs.push(x.to_vec());
+                            }
+                            _ => {}
+                        }
+                    }
+                    (fmt, pcm, msgs)
+                }
+            });
+            // 0.3 s into its sound, the source's clock jumps 0.7 s on
+            let mut jumped = false;
+            run(&mut l, &src, 1.5, |_| {
+                if !jumped
+                    && let Some((t, _)) = &mut src.lock().unwrap().t0
+                    && t.elapsed() > Duration::from_millis(300)
+                {
+                    *t -= Duration::from_millis(700);
+                    jumped = true;
+                }
+            });
+            stop.store(true, Relaxed);
+            let (fmt, (rate, ch, got), msgs) = th.join().unwrap();
+            let st = l.sh.lock().unwrap().st.clone();
+            drop(l);
+            let mut want = vec![];
+            if c > 0 {
+                let (m, mut a, mut b) = (
+                    Mp4::open(&p).unwrap(),
+                    media::audio::Aac::new(&asc).unwrap(),
+                    vec![],
+                );
+                for s in &m.tracks[0].samples {
+                    m.read(s, &mut b).unwrap();
+                    want.extend(a.decode(&b).unwrap().chunks_exact(c).flat_map(|f| match c {
+                        4 => [media::foa::X5.w * f[0]; 2],
+                        _ => [f[0], f[c - 1]],
+                    }));
+                }
+            }
+            std::fs::remove_file(&p).unwrap();
+            let have = Have {
+                file: Some("x".into()),
+                ..Have::default()
+            };
+            let line = audio_line(Pick::Player, &have, true, &st, None);
+            let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            // each message is a packet (1024 frames): one of `want`'s, later than the last; past the first, a skip is a
+            // jump's (`Tap::take`: over 0.5 s, 23 packets)
+            let (mut k, mut exact, mut skips) = (0, 0, vec![]);
+            for (i, x) in msgs.iter().enumerate() {
+                assert_eq!(x.len(), 2048, "{c} channel(s): message {i}");
+                let at =
+                    (k..want.len() / 2048).find(|&j| bits(&want[2048 * j..][..2048]) == bits(x));
+                let Some(j) = at else {
+                    panic!("{c} channel(s): message {i} matches no packet from {k} on")
+                };
+                if j > k {
+                    assert!(
+                        i == 0 || j - k >= 20,
+                        "{c} channel(s): message {i} skips {} packet(s)",
+                        j - k
+                    );
+                    skips.push(j - k);
+                }
+                (k, exact) = (j + 1, exact + 1);
+            }
+            println!(
+                "{c} channel(s): format {fmt:?}, {} samples at {rate} Hz × {ch} in {} messages, {exact} bit-exact, \
+                 skips {skips:?}; {line}",
+                got.len(),
+                msgs.len()
+            );
+            match c {
+                0 => {
+                    assert_eq!(fmt, Some((48000, 0)));
+                    assert!(got.is_empty() && st.rate.is_none() && st.refused);
+                    assert_eq!(line, "Audio: no sound (format not supported).");
+                }
+                _ => {
+                    assert_eq!(
+                        (fmt, rate, ch),
+                        (Some((48000, 2)), 48000, 2),
+                        "{c} channel(s)"
+                    );
+                    assert!(got.len() <= want.len(), "{c} channel(s)");
+                    assert!(
+                        exact * 2048 >= 48000,
+                        "{c} channel(s): {exact} packets bit-exact"
+                    );
+                    // the jump's (0.7 s: 33 packets), one at the start, two stalls at most
+                    assert!(jumped, "{c} channel(s): no sound to jump in");
+                    assert!(
+                        skips.iter().any(|&n| n >= 25) && skips.len() <= 4,
+                        "{c} channel(s): skips {skips:?}"
+                    );
+                    assert_eq!(got.chunks_exact(2).all(|x| x[0] == x[1]), c != 2);
+                    assert!((st.rate, st.refused) == (Some(48000), false));
+                    assert_eq!(line, "Audio: the video's sound, 48000 Hz.");
+                }
+            }
+        }
+    }
+
+    /// The outputs' decoder restarts where another source's packets follow, so a source whose stream does not restart
+    /// there has none decoded on the overlap of another's last: OBS hears a file (A), a second with the same ASC (B,
+    /// whose tap restarts at its start), then A again, whose clock moved less than 0.5 s meanwhile, so its tap goes on
+    /// without a restart (as a player paused meanwhile does, or the webcam); A's first packet back is a fresh
+    /// decoder's, those after it follow on it, bit for bit. The sound: the workspace encoder's stereo at two pitches.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn obs_switch() {
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let (pa, pb) = (out("switch-a.m4a"), out("switch-b.m4a"));
+        let asc = media::synth::m4a(&pa, &[500.0, 700.0]);
+        assert_eq!(media::synth::m4a(&pb, &[300.0, 900.0]), asc);
+        let src = |p: &Path| {
+            let tap = Tap::open(p);
+            let (m, mut b) = (Mp4::open(p).unwrap(), vec![]);
+            let pkts: Vec<_> = (m.tracks[0].samples.iter())
+                .map(|s| m.read(s, &mut b).map(|_| b.clone()).unwrap())
+                .collect();
+            std::fs::remove_file(p).unwrap();
+            let (g, n, t0, back, subj) = (g.clone(), 0, None, 0, None);
+            (
+                Arc::new(Mutex::new(Pat {
+                    g,
+                    n,
+                    tap,
+                    t0,
+                    back,
+                    subj,
+                })),
+                pkts,
+            )
+        };
+        let ((a, ka), (b, kb)) = (src(&pa), src(&pb));
+        let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        // a fresh decoder's packets
+        let dec = |p: &[Vec<u8>]| {
+            let mut d = Aac::new(&asc).unwrap();
+            p.iter()
+                .map(|x| bits(d.stereo(x).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let (_dir, sock) = obs_addr("switch");
+        let hook = Hook {
+            obs: true,
+            sock: Some(sock.clone()),
+            ..Default::default()
+        };
+        let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
+        let mut c = obs::Client::connect(&sock, 0, &[]).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        // the view's audio messages until `stop`
+        let th = thread::spawn({
+            let stop = stop.clone();
+            move || {
+                use std::io::ErrorKind::{Interrupted, TimedOut};
+                let mut msgs = vec![];
+                while !stop.load(Relaxed) {
+                    match c.recv(Some(Duration::from_millis(5))) {
+                        Ok(obs::Msg::Hello(_)) => c.select(2).unwrap(),
+                        Ok(obs::Msg::Frame { src, f, .. }) => c.done(src, f.buf).unwrap(),
+                        Ok(obs::Msg::Audio { src: 2, pcm, .. }) => msgs.push(bits(pcm)),
+                        Ok(_) => {}
+                        Err(e) if matches!(e.kind(), TimedOut | Interrupted) => {}
+                        Err(e) => panic!("recv: {e}"),
+                    }
+                }
+                msgs
+            }
+        });
+        run(&mut l, &a, 0.8, |_| {});
+        run(&mut l, &b, 0.2, |_| {});
+        run(&mut l, &a, 0.4, |_| {});
+        stop.store(true, Relaxed);
+        let msgs = th.join().unwrap();
+        drop(l);
+        let (wa, wb) = (dec(&ka), dec(&kb));
+        // A's in order (a stall over 0.5 s skips), then B's, then A's again from where it was
+        let mut it = msgs.iter().peekable();
+        let mut take = |w: &[Vec<u32>]| {
+            let (mut k, mut n) = (0, 0);
+            while let Some(x) = it.peek()
+                && let Some(j) = (k..w.len()).find(|&j| &&w[j] == x)
+            {
+                (k, n) = (j + 1, n + 1);
+                it.next();
+            }
+            (k, n)
+        };
+        let ((k, na), (_, nb)) = (take(&wa), take(&wb));
+        let back: Vec<_> = it.collect();
+        println!(
+            "{} messages: A {na} (to packet {k}), B {nb}, A again {}",
+            msgs.len(),
+            back.len()
+        );
+        assert!(
+            na >= 20 && nb >= 3 && back.len() >= 5,
+            "A {na}, B {nb}, A again {}",
+            back.len()
+        );
+        let fresh = dec(&ka[k..]);
+        assert_ne!(fresh[0], wa[k], "the overlap changes nothing");
+        // A's tap went on (a stall over 0.5 s at the switch would restart it: then rerun alone)
+        assert!(
+            !wa[k..].iter().any(|w| w == back[0]),
+            "A's tap restarted at the switch back"
+        );
+        assert!(
+            back.iter().zip(&fresh).all(|(x, w)| *x == w),
+            "A's packets back, from packet {k}, are no fresh decoder's"
+        );
+    }
+
+    /// The Webcam Mode card where its UVC capture doesn't run ([`crate::webcam::UVC`]: V4L2) is shown disabled, and a
+    /// click on it leaves the Player picked; on Linux the click picks it.
+    #[test]
+    fn webcam_card() {
+        let g = Arc::new(Gpu::new().unwrap());
+        let cx = stitch::Ctx::new(&g.device, &g.queue);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rs = crate::capture::tests::render(&g);
+        let mut l = Live::new(&g, &cx, &ctx, Some(Hook::default()));
+        let mut cap = Capture::new(&g, &cx, &ctx, Default::default(), None);
+        let mut t = 0.0;
+        // a frame of the Stream place: the card's centre and whether it takes clicks
+        let mut frame = |l: &mut Live, cap: &mut Capture, ev| {
+            t += 1.0 / 60.0;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(t),
+                events: ev,
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(raw, |ui| l.ui(ui, &rs, Srcs { player: None, cap }));
+            o.textures_delta.clear();
+            let u = o.platform_output.accesskit_update.expect("AccessKit is on");
+            let (_, x) = (u.nodes.iter())
+                .find(|(_, x)| x.role() == egui::Role::RadioButton && x.label() == Some(NAME[2]))
+                .expect("no Webcam Mode card");
+            let b = x.bounds().unwrap();
+            let m = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+            (m, !x.is_disabled())
+        };
+        let (m, can) = frame(&mut l, &mut cap, vec![]);
+        assert_eq!(can, crate::webcam::UVC);
+        let b = |pressed| egui::Event::PointerButton {
+            pos: m,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for ev in [egui::Event::PointerMoved(m), b(true), b(false)] {
+            frame(&mut l, &mut cap, vec![ev]);
+        }
+        let want = if crate::webcam::UVC {
+            Pick::Webcam
+        } else {
+            Pick::Player
+        };
+        assert_eq!(l.pick, want);
     }
 }

@@ -27,7 +27,7 @@ pub(crate) struct Ref {
 
 /// Picture management's answer: the current picture's slot, how many reference slots it listed, its coded size,
 /// display window and bit depth (10 when `deep`, else 8). VideoToolbox keeps its own DPB: slots unused there.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) struct Pic {
     pub setup: usize,
     pub n: usize,

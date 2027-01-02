@@ -14,7 +14,8 @@ link.workspace = true
 media.workspace = true
 prost.workspace = true
 
-# the local clock (`camera::clock`), CLOCK_MONOTONIC (`mono`), owner-only dirs (`dirs`), macOS's mount table (`disk`)
+# the local clock (`camera::clock`), CLOCK_MONOTONIC or (macOS) CLOCK_UPTIME_RAW (`mono`), owner-only dirs (`dirs`),
+# macOS's mount table (`disk`)
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
@@ -25,6 +26,10 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFString"] }
 objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "libc"] }
+
+# the IANA name of Windows' zone, from its calendar (`camera::clock`); already in the tree through chrono
+[target.'cfg(windows)'.dependencies]
+iana-time-zone = "0.1.65"
 
 [dev-dependencies]
 link = { workspace = true, features = ["sim"] }

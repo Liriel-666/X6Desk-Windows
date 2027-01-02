@@ -5,6 +5,7 @@
 //! `--release`.
 
 use super::*;
+use child::Only;
 use glam::DVec3;
 use media::insv::{EXPOSURE, GYRO};
 use stab::{Lock, log, vis};
@@ -355,6 +356,7 @@ fn proxy(d: &Path, s0: usize, n: usize) -> PathBuf {
         format!("[0:v:{t}]trim=start_frame={s0},setpts=PTS-STARTPTS,scale=832:832{o}")
     };
     let st = Command::new("ffmpeg")
+        .stdio_only()
         .args(["-v", "error", "-y", "-i"])
         .arg(&f)
         .args([

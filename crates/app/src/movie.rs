@@ -20,6 +20,18 @@ use std::{
 use stitch::{Ctx, Preview, View};
 use video::Gpu;
 
+/// The movie's plain keys in input `i`, none while `busy` (`menu::busy`) and none with Cmd held (off macOS
+/// Ctrl, nor Alt there): Space plays or pauses, ← and → (with Shift too: a movie has no hop) a frame.
+pub fn keys(i: &egui::InputState, busy: bool) -> (bool, Option<isize>) {
+    use crate::menu::bare;
+    use egui::Key as K;
+    if busy {
+        return (false, None);
+    }
+    let step = (bare(i, K::ArrowLeft).map(|_| -1)).or(bare(i, K::ArrowRight).map(|_| 1));
+    (bare(i, K::Space).is_some(), step)
+}
+
 pub struct Movie {
     g: Arc<Gpu>,
     pub path: PathBuf,
@@ -133,7 +145,7 @@ impl Movie {
         let preview_scale = crate::settings::preview_scale();
         let div = crate::settings::preview_div(preview_scale);
         let v = Video::open(g, &[p.to_path_buf()], div, move || c.request_repaint())?;
-        let (audio, clock, a_off, sound) = player::audio(p, v.end);
+        let (audio, clock, a_off, sound) = player::audio(p, v.end, None);
         let d = &g.device;
         let m = d.create_shader_module(wgpu::include_wgsl!("movie.wgsl"));
         let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -330,11 +342,20 @@ impl Movie {
         rp.draw(0..3, 0..1);
     }
 
+    /// Whether it plays.
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+
+    /// The frame sought, else the one shown (0 before the first).
+    pub(crate) fn at(&self) -> usize {
+        self.want.or(self.held.map(|p| p.k)).unwrap_or(0)
+    }
+
     /// Shows frame `k` ± 1, paused.
-    fn step(&mut self, d: isize) {
+    pub(crate) fn step(&mut self, d: isize) {
         self.play(false);
-        let k = self.want.or(self.held.map(|p| p.k)).unwrap_or(0);
-        self.seek(k.saturating_add_signed(d));
+        self.seek(self.at().saturating_add_signed(d));
     }
 
     /// The side panel's View section (a flat video: it shows as it is), the seek bar and the transport row, the
@@ -344,18 +365,13 @@ impl Movie {
         if std::mem::take(&mut self.reload) {
             self.reopen(ui.ctx());
         }
-        let (space, left, right) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::Space),
-                i.key_pressed(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::ArrowRight),
-            )
-        });
-        if space {
+        let busy = crate::menu::busy(ui.ctx());
+        let (play, step) = ui.input(|i| keys(i, busy));
+        if play {
             self.play(!self.playing);
         }
-        if left || right {
-            self.step(if left { -1 } else { 1 });
+        if let Some(d) = step {
+            self.step(d);
         }
         let sphere = self.sphere();
         // Movie is embedded in the Library just like the INSV player. Avoid egui global
@@ -552,11 +568,13 @@ impl Drop for Movie {
 mod tests {
     use super::*;
     use crate::export::{Exp, Set, Spec};
+    use child::Only;
     use std::time::Instant;
 
     /// FFmpeg's decode of frame `k`: luma and the interleaved chroma, as codes in 8-bit units (10-bit codes / 4).
     fn ffmpeg(p: &Path, k: usize, deep: bool) -> Vec<f64> {
         let o = std::process::Command::new("ffmpeg")
+            .stdio_only()
             .args(["-v", "error", "-i"])
             .arg(p)
             .args(["-vf", &format!("select=eq(n\\,{k})")])

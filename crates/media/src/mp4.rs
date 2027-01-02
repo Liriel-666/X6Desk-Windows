@@ -63,6 +63,64 @@ pub struct Track {
     pub height: u32,
     pub edits: Vec<Edit>,
     pub samples: Vec<Sample>,
+    /// The `mp4a` entry's `SA3D` box (spatial audio), if well-formed; kept out of [`Codec`], so that copies compare
+    /// codecs as before.
+    pub sa3d: Option<Sa3d>,
+}
+
+/// Google's spatial audio box (`SA3D` in `stsd/mp4a`, the spatial-media RFC), as stored: [`crate::foa::Layout::of`]
+/// says what x5desk takes of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sa3d {
+    /// 0; a box of another version keeps the other fields zero (their layout is not known).
+    pub version: u8,
+    /// `ambisonic_type`: 0 periphonic; its top bit says that two head-locked stereo channels follow (Google's
+    /// injector).
+    pub kind: u8,
+    pub order: u32,
+    /// `ambisonic_channel_ordering`: 0 ACN.
+    pub ordering: u8,
+    /// `ambisonic_normalization`: 0 SN3D.
+    pub norm: u8,
+    /// `channel_map`, `num_channels` entries: entry k is the track channel (decoder plane) of ACN component k, so
+    /// W Y Z X is 0, 1, 2, 3 and W X Y Z is 0, 2, 3, 1 (the RFC's examples).
+    pub map: Vec<u32>,
+}
+
+impl Sa3d {
+    /// The box's payload. None if malformed (short, not exactly as long as its channel map, or more than 66 channels,
+    /// order 7 with head-locked stereo, which no real file passes): such a box is ignored, never an error opening the
+    /// file.
+    pub fn parse(b: &[u8]) -> Option<Sa3d> {
+        let mut r = Rd(b);
+        let version = r.u8().ok()?;
+        if version != 0 {
+            return Some(Sa3d {
+                version,
+                kind: 0,
+                order: 0,
+                ordering: 0,
+                norm: 0,
+                map: vec![],
+            });
+        }
+        let (kind, order) = (r.u8().ok()?, r.u32().ok()?);
+        let (ordering, norm, n) = (r.u8().ok()?, r.u8().ok()?, r.u32().ok()?);
+        if n > 66 || r.0.len() as u64 != 4 * n as u64 {
+            return None;
+        }
+        let map = (r.0.as_chunks::<4>().0.iter())
+            .map(|c| u32::from_be_bytes(*c))
+            .collect();
+        Some(Sa3d {
+            version,
+            kind,
+            order,
+            ordering,
+            norm,
+            map,
+        })
+    }
 }
 
 impl Track {
@@ -385,6 +443,7 @@ fn trak(b: &[u8], flen: u64) -> io::Result<Track> {
         height: 0,
         edits: vec![],
         samples: vec![],
+        sa3d: None,
     };
     let mut r = Rd(kid(b, b"tkhd").ok_or_else(|| bad("no tkhd"))?);
     let v1 = r.u8()? == 1;
@@ -483,6 +542,7 @@ fn stsd(t: &mut Track, b: &[u8]) -> io::Result<()> {
                 let (rate, ch) = asc_info(&asc)?;
                 t.codec = Codec::Aac { asc, rate, ch };
             }
+            t.sa3d = kid(r.0, b"SA3D").and_then(Sa3d::parse);
         }
         _ => {}
     }

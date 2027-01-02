@@ -33,7 +33,7 @@ use media::{
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc,
     },
@@ -270,8 +270,8 @@ pub struct Set {
     pub adj: fx::Params,
     pub faces: bool,
     pub plates: bool,
-    /// RNNoise strength on a video's audio (`export::Edit::denoise`, the editor's); None: the source's AAC copied.
-    /// An editor timeline brings its own.
+    /// RNNoise strength on a video's audio (`export::Edit::denoise`, the editor's); None: off (with `wind` off too, the
+    /// source's AAC copied, 360° audio mixed to stereo: `export::copied`). An editor timeline brings its own.
     pub denoise: Option<f32>,
     /// Wind filter strength on a video's audio, before RNNoise (`export::Edit::wind`, the editor's); None: off. An
     /// editor timeline brings its own.
@@ -552,8 +552,25 @@ impl Item {
         self.note.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn over(&self) -> bool {
-        matches!(self.st(), St::Done(..) | St::Failed(_) | St::Cancelled)
+    pub fn over(&self) -> bool {
+        let s = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(*s, St::Done(..) | St::Failed(_) | St::Cancelled)
+    }
+
+    /// Test: a job in state `st` that makes nothing.
+    #[cfg(test)]
+    pub(crate) fn bare(st: St) -> Item {
+        Item {
+            name: String::new(),
+            sub: String::new(),
+            path: PathBuf::new(),
+            st: Mutex::new(st),
+            note: Mutex::default(),
+            stop: AtomicBool::new(false),
+            again: None,
+            key: None,
+            seen: AtomicBool::new(false),
+        }
     }
 }
 
@@ -634,6 +651,8 @@ pub struct Exp {
     pub err: Option<String>,
     /// test hook: print each job's end (how many printed)
     log: Option<usize>,
+    /// the video export running now (its name), as its thread says: [`Exp::running`]
+    run: Arc<Mutex<Option<String>>>,
 }
 
 impl Exp {
@@ -648,7 +667,9 @@ impl Exp {
         let (tx, rx) = mpsc::channel();
         let paused = Arc::new((Mutex::new(false), Condvar::new()));
         let (g, cx, c, gate) = (g.clone(), cx.clone(), ctx.clone(), paused.clone());
-        let th = crate::gpu::spawn("export", move || worker(g, cx, c, rx, gate)).expect("export thread");
+        let run = Arc::new(Mutex::new(None));
+        let r2 = run.clone();
+        let th = crate::gpu::spawn("export", move || worker(g, cx, c, rx, gate, r2)).expect("export thread");
         Exp {
             ctx: ctx.clone(),
             src: None,
@@ -668,7 +689,14 @@ impl Exp {
             idlg: None,
             err: None,
             log: log.then_some(0),
+            run,
         }
+    }
+
+    /// The name of the video export of the user's running now (a still or frame grab encodes no video: none), read off
+    /// the UI thread (the window's agents' host holds agents' exports meanwhile, `mcp::window`).
+    pub fn running(&self) -> Arc<Mutex<Option<String>>> {
+        self.run.clone()
     }
 
     /// Makes `s` the source: the whole clip, its stabilisation (its view is in that frame), its face and plate blur
@@ -1073,6 +1101,7 @@ fn worker(
     ctx: egui::Context,
     rx: mpsc::Receiver<Task>,
     paused: Arc<(Mutex<bool>, Condvar)>,
+    run: Arc<Mutex<Option<String>>>,
 ) {
     let mut k = Keep::default();
     for t in rx {
@@ -1090,6 +1119,9 @@ fn worker(
         eprintln!("x5desk: export started: {:?}", t.spec);
         crate::memlog::log(&g, "before the export");
         BUSY.store(true, Relaxed);
+        // a video encodes (a timeline's too); a still or a frame grab does not
+        let video = t.ed.is_some() || !(t.spec.photo || t.grab);
+        *run.lock().unwrap_or_else(PoisonError::into_inner) = video.then(|| t.it.name.clone());
         let r = scoped(&g.device, || match (&t.ed, t.spec.photo) {
             (Some(e), _) => k.timeline(&g, &cx, &t, e, &ctx),
             (_, true) => k.photo(&g, &cx, &t),
@@ -1098,6 +1130,7 @@ fn worker(
         BUSY.store(false, Relaxed);
         crate::memlog::log(&g, "after the export");
         eprintln!("x5desk: export ended after {:.1} s", t0.elapsed().as_secs_f64());
+        *run.lock().unwrap_or_else(PoisonError::into_inner) = None;
         t.it.set(match r {
             Ok(p) => St::Done(p, t0.elapsed().as_secs_f64()),
             Err(_) if t.it.stop.load(Relaxed) => St::Cancelled,
