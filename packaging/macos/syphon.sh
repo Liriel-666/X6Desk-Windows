@@ -1,7 +1,7 @@
 #!/bin/bash
 # Syphon.framework for the Syphon output (macOS, crate live's `syphon`): Syphon-Framework at the pinned commit, as it
 # is, built for arm64 into target/syphon/Syphon.framework. A dev build and the tests load it from there, cargo-packager
-# copies it into x5desk.app (crates/app/Cargo.toml). The fetch is by commit, which git verifies (GitHub's archives are
+# copies it into X5Desk.app (crates/app/Cargo.toml). The fetch is by commit, which git verifies (GitHub's archives are
 # not byte-stable). Needs Xcode and its Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`): the shaders
 # go into the framework's default.metallib, and without it a SyphonMetalServer does not start. Built unsigned (the
 # linker's ad hoc signature, which an unhardened dev build loads); cargo-packager signs it with the app's identity.

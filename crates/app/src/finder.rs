@@ -91,7 +91,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Handler implements no Drop
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "X5deskAppleEvents"]
+    #[name = "XodeskAppleEvents"]
     struct Handler;
 
     impl Handler {
@@ -129,7 +129,7 @@ define_class!(
                 return close(m);
             }
             let w = r.map_or(String::new(), |c| String::from_utf8_lossy(&c.to_be_bytes()).into_owned());
-            eprintln!("x5desk: quit: the session ends ({w}): x5desk quits without asking");
+            eprintln!("x5desk: quit: the session ends ({w}): X5Desk quits without asking");
             NSApplication::sharedApplication(m).terminate(None)
         }
 

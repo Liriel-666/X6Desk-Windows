@@ -69,7 +69,7 @@ impl Recent {
     }
 
     /// [`Recent::load`]'s lists in directory `d`. The recents the media lack go in front of them, kept at once, before
-    /// Clear Menu can take them: all of them on the first start with media of their own, later those an older x5desk
+    /// Clear Menu can take them: all of them on the first start with media of their own, later those an older X5Desk
     /// opened (it knows the recents only). Nothing cleared comes back so: Clear Menu empties the recents alone.
     fn both(d: Option<PathBuf>) -> [Recent; 2] {
         let [recent, mut media] =
@@ -902,7 +902,7 @@ impl Library {
                 // an agent's open, until the user opens another
                 self.drew = self.agent && self.player.is_some();
                 if self.drew {
-                    let tip = "An agent opened this file through x5desk's player tools; it is not in your recent files";
+                    let tip = "An agent opened this file through X5Desk's player tools; it is not in your recent files";
                     ui.label(egui::RichText::new(t(AGENT)).size(12.0).color(AMBER))
                         .on_hover_text(t(tip));
                 }
@@ -1003,7 +1003,7 @@ mod tests {
 
     /// The editor's media beside the recent list: they take over the recents they lack at each start, kept at once, so
     /// a Clear Menu before the next open leaves them (all of them on the first start with media of their own; later an
-    /// older x5desk's opens, in front, 20 in all); with no recents none is written; under the hook neither has a file.
+    /// older X5Desk's opens, in front, 20 in all); with no recents none is written; under the hook neither has a file.
     #[test]
     fn media() {
         let d = std::env::var_os("X5_FIXTURES")
@@ -1022,7 +1022,7 @@ mod tests {
         assert_eq!(both(), [v(&[2, 1]), v(&[2, 1])], "the first start");
         r.clear();
         assert_eq!(both(), [none(), v(&[2, 1])], "cleared");
-        // an older x5desk's opens, into the recents alone; those there already stay where they are
+        // an older X5Desk's opens, into the recents alone; those there already stay where they are
         v(&[1, 3, 4]).iter().for_each(|p| r.add(p));
         assert_eq!(both(), [v(&[4, 3, 1]), v(&[4, 3, 2, 1])]);
         r.clear();
@@ -1889,14 +1889,14 @@ mod tests {
             assert_eq!(held.settle(), Ok(false), "a GPU hold: a step not settled");
             let e = held.frame(160);
             let again =
-                "x5desk's window is setting up its picture again (its GPU surface); call again";
+                "X5Desk's window is setting up its picture again (its GPU surface); call again";
             assert_eq!(e, Err(Error::Failed(again.into())));
         }
         // an output streaming the Viewer: the changes refused under the player's lock, nothing changed
         let out = agent::Viewer::new(l.shown.clone(), || Some("RTMP".into()));
         let was = out.state().open;
         let busy = || {
-            let s = "x5desk's window is streaming this player; stop the output first (RTMP)";
+            let s = "X5Desk's window is streaming this player; stop the output first (RTMP)";
             Err(Error::Busy(s.into()))
         };
         let turn = Aim {
@@ -1960,7 +1960,7 @@ mod tests {
         l.open(&mine);
         assert_eq!(shows(&v), Some((mine.clone(), false)));
         assert_eq!(v.state().running, None, "another recording's Grab still");
-        let other = "x5desk's Viewer shows another file now (the user or another agent opened it meanwhile): nothing \
+        let other = "X5Desk's Viewer shows another file now (the user or another agent opened it meanwhile): nothing \
                      changed; call again";
         let play = |p: &mut Player| p.play();
         assert_eq!(

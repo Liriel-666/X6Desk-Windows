@@ -345,7 +345,7 @@ pub const KEYS: [(&str, Slot, &str); 25] = [
 ];
 
 /// The settings (mode, key) whose writes ran on an X5 (360) and read back.
-pub const CHECKED: [(&str, &str); 11] = [
+pub const CHECKED: [(&str, &str); 12] = [
     ("PHOTO_SINGLE", "white_balance"),
     // the camera checks of 2026-11-29 (a harness on crate link, outside the tree)
     ("PHOTO_SINGLE", "photography_self_timer"),
@@ -358,6 +358,8 @@ pub const CHECKED: [(&str, &str); 11] = [
     ("VIDEO_NORMAL", "exposure_shutter_speed"),
     ("VIDEO_NORMAL", "white_balance"),
     ("VIDEO_NORMAL", "i_log_switch"),
+    // the user's check over Wi-Fi, 2027-01-01, by the live preview; the other live mode reads as this one ([`current`])
+    ("VIDEO_LIVING_MODE_PANO", "white_balance"),
 ];
 
 /// The modes a switch to ran on an X5 (360) and read back.

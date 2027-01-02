@@ -1,7 +1,12 @@
 # Todo
 
-Merged on 2026-11-10 from the comparison with golblick, `target/plates-train/PLAN.md`, the open risks of the desktop
-app plan (2026-10-22) and the open questions about the camera. Items already done in the code were left out.
+Merged on 2026-11-10 from the comparison with golblick, `worktable:/archive/x5desk/plates-train/PLAN.md`, the open
+risks of the desktop app plan (2026-10-22) and the open questions about the camera. Items already done in the code were
+left out.
+
+Since 2027-01-01 the raw data of finished measurements is on the machine worktable: what an item names as
+`target/<name>-scratch/...` and isn't there any more is in `worktable:/archive/x5desk/measurements/<name>-scratch/...`,
+the only copy. Their scripts and notes are still in `target/`.
 
 ## Stitch: takeaways from golblick
 
@@ -84,9 +89,37 @@ comparison page <https://claude.ai/artifact/WzKEEXqGvqmLj1ojXMq9p8>). Their figu
   (the last 100 ms) and starts from its first window: on seven recordings' IMU at the stream's rate its gravity is
   0.5–4.9° rms off the files' filter's (raw samples: 2.5–16.7°; test `ride`); not tried on the camera's stream.
 
+## Stitch: takeaways from insta360-stitch
+
+From comparing ours with <https://github.com/rgryta/insta360-stitch> (Rust, MIT or Apache-2.0; read 2027-01-01, no
+pictures compared). Its figures are its own and serve as a check only: ours are measured on our clips. Counts below are
+over our X5 recordings. Its seam flow isn't worth taking over: simpler than RAFT by default, with double edges left on
+near objects by its own account.
+
+- [ ] **Each lens its own exposure time.** `stab::poses` times both lenses by sensor 0's exposure record (`EXPOSURE`),
+  but the X5 exposes them differently: sensor 1's record (`EXPOSURE1`) differs by 1.2 ms (median) on `_631`, 3.3 ms on
+  v635, and by 10 ms on at least 5 % of the frames of `_616`, `_617`, `_619` and `_910`. With the stamps at the end of
+  each exposure, lens 1's middle is off by half of that: 5 ms, 0.5° at 100°/s (computed, not seen in a picture yet).
+- [ ] **Colour matching near the seam only.** `stitch.wgsl` `tex` applies the fit to the whole lens picture;
+  insta360-stitch corrects a band around the seam, varying along it, and leaves the rest of the picture alone. Our proxy
+  against the camera's own thumbnail (above, "Score colour matching") has our matching worse than none on 46 of 47
+  clips.
+- [ ] **Lens guards, a second field.** Trailer field #104 says which guard the camera itself found, by insta360-stitch's
+  reading; it is 3, none, on all 46 of our recordings (#68 is 0 on all). By its figures an X5 guard left uncorrected
+  moves each lens's picture by about 2.6° at the seam. Our X6 correction agrees with its one within about 0.3° there,
+  under an assumption for the bare lens. The work is "Lens guards" above; the user records the pair of clips on
+  2027-01-02.
+- [ ] **Video denoise over several frames**, after 0.1.0. Turned down before because the camera denoises, but trailer
+  field #149 says whether it did, by insta360-stitch's reading: off in 8 of the 26 recordings we have as `.insv`, the
+  camera's filter in 8, PureVideo in 10. First show on our clips that those 8 are noisier; then a spike of the gain and
+  the cost a frame.
+- Not taken up: merging AEB brackets into one HDR photo (the X5 leaves that to software), and the camera's trim marks
+  (#154 / #155, read and used by nothing: 21 of 46 recordings carry one, 3 s at one end or both).
+
 ## Plate detector (branch `plates-yolox`, worktree `target/plates-wt`)
 
-Training and evaluation tools in `target/plates-train` (`PLAN.md` there). Held out for good: the 2026-03-04 night
+Training and evaluation tools in `worktable:/archive/x5desk/plates-train` (`PLAN.md` there), the tests' fixtures in
+`target/plates-train/eval-fx`. Held out for good: the 2026-03-04 night
 ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627.
 
 - [x] **`Hide`'s timing** (c856743). Most "wrong blur" flags weren't detector mistakes: a plate passed within
@@ -105,7 +138,8 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   detector mistakes the timing only moves (717, 737, 741, 689). Faces still use the old timing.
 - [x] **Hard-negative fine-tune** (2026-11-25). The flags of 2026-11-10 judged the blur `Hide` drew, not a detection,
   so they were shelved; the detection review of 2026-11-24 (one detection a card, on the crop the detector saw) gave
-  clean labels. Figures in models/README; scripts, crops and checkpoints in `target/neg-scratch`.
+  clean labels. Figures in models/README; scripts in `target/neg-scratch`, crops and
+  checkpoints in `worktable:/archive/x5desk/measurements/neg-scratch`.
 - [x] **`plates_flags` can't measure a new model** (2026-11-29, `target/flags-scratch`). It read the detections frozen
   in its fixture. It now searches as `plates_rides` does (every 3rd frame within half a second of each of the 148
   labelled frames of 41 clips; the clips in `X5_FLAGS`, folders `:`-separated: plates-train's `night/samples`,
@@ -245,7 +279,8 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
     where no vehicle box is, none wider than 4.5°, in tracks of their own (`Hide::ring`). Photos, frame grabs, stills
     and the player's preview (one frame, judged as a photo's) stay without it, so the preview doesn't show what only the
     ring finds (717/2638) though the export blurs it. An 8K MCP export of 717 at 43–46 s blurs the van's plate and the
-    7 plates today's search covers at frame 2638 (`target/ring-scratch/e2e`). `track`'s plate tests search the ring by
+    7 plates today's search covers at frame 2638 (`worktable:/archive/x5desk/measurements/ring-scratch/e2e`). `track`'s
+    plate tests search the ring by
     default (`X5_RING=off` without it; `plate_dump` mines it with `X5_DUMP_RING`).
   - Done: unlevelled exports (stabilisation off or free; 2026-11-23, `target/level-scratch/unlevel`). With
     stabilisation off the rides' horizon tilts by 47–82° (the median of each clip's labelled frames, 61–66° on most;
@@ -411,7 +446,14 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   the clips hold almost no plate an export hides either (a pass over all of v635: 5 detections, none hidden), so
   `privacy_parity` compares plate detections only; the M4 figures (1.6 times the span, 160 MB freed by the trim)
   predate our detector.
-- [ ] **The window test's `encoding` failed for a while on 2026-12-20, cause unknown.** Four of four runs between 07:55
+- [ ] **The window test fails when other programs hold the CPU.** On 2026-12-26 (42d2f67, COSMIC through XWayland,
+  Radeon 8060S, other projects' builds, load 56–82) 63 of the 71 cases passed. `encoding` (5 of 6 runs), `quitexp`
+  (4 of 4), `quitshot` (3 of 3), `quitcl` and `quitrtmp` never said "exportfile: the exports wait for" within 60 s;
+  `lease`, `popup` and `menuextras` (its window drew 1 frame in some 10 s) failed once each. With nothing changed but
+  the test's scope at `systemd-run -p CPUWeight=10000`, all but `quitcl` passed on the first try, `encoding`,
+  `quitexp` and `quitshot` at load 53–65. Left: `quitcl` then failed twice because its 60 s export was done in 28 s,
+  before the window was ready (it passed at load 16); a longer clip would fix it.
+  Probably the same cause: `encoding` failed for a while on 2026-12-20. Four of four runs between 07:55
   and 08:01 never said "exportfile: the exports wait for" within 60 s (the window kept drawing at 60 fps; the Viewer
   never counted as idle); from 08:20 on the same code passed 11 of 11 and a build of 2026-12-16 01:31 5 of 5. In the
   failed runs the window's GPU check took 0.9–1.0 s against 0.16–0.21 s in cold runs by hand, so GPU or host were slow
@@ -546,7 +588,7 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
 
 ## UI redesign
 
-- [x] **Build the redesign** (mockup of 2026-11-07, the "x5desk Redesign" design canvas). Nine tabs become places
+- [x] **Build the redesign** (mockup of 2026-11-07, the "X5Desk Redesign" design canvas). Nine tabs become places
   in a slim icon rail: Library (files and the camera's album in one browser), Viewer (one side panel), Export as a sheet
   over it, Edit (inspector tabs; the Effects screen in one), Camera with Capture, Stream (a card per output); the
   "Darkroom" look (graphite, one amber accent, Inter and JetBrains Mono); the X5's lens presets (Tiny Planet, MegaView,
@@ -572,7 +614,7 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
      Capture, Stream = Live, Activity = Export, its queue being today's only activity). Left for the screens' stages:
      one amber button per view, switches in place of checkboxes, the 30 px controls crowding a small window, the music
      lane and speed curve, the album tile's star and tick, Activity's downloads and agent jobs. The Library: done
-     2026-11-30 (`library/browse.rs`): one browser of the x5desk folder, Exports, Recent, the camera's album (all, Not
+     2026-11-30 (`library/browse.rs`): one browser of the X5Desk folder, Exports, Recent, the camera's album (all, Not
      downloaded) and a mounted card, by day, with the album's filters and sorts, today's picture search and tags,
      details and actions on the right (one amber button: Open, or Download / Import); Open shows the item in place of
      the browser with "‹ Library" to go back, as the Viewer will have it; the Camera screen's Album pane went. Left:
@@ -715,7 +757,7 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
      than the switch overlaps the next (the sheet's one-line rows lose about 6 px); `capture::tests::replay_path`
      (real-time, runs only with `X5_LIVE`) failed once in the full suite with 67 packets lost and passed alone.
      Library picture search over photos and the album: done 2026-11-30 (`library/find.rs`, `library/browse.rs`): every
-     recording and photo of the x5desk folder, Exports and Recent and the album shown (camera or card); a photo by its
+     recording and photo of the X5Desk folder, Exports and Recent and the album shown (camera or card); a photo by its
      equirect scaled to the frames' width (an `.insp` the app can't stitch by its trailer's thumbnail), an album item
      with no file here by the thumbnail the camera worker fetched (the thumbnail cache, else handed over as it comes,
      `Cam::sink`) until it is downloaded, then by its file; an AEB shot once. The view as LibrarySearch draws it:
@@ -945,6 +987,26 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   and `movie.rs` playback (same `take` and clock). Skips a display can't avoid (video faster than it: 120 fps, 60 fps
   on 50 Hz) still back the seam off, as before. Scripts and logs: `target/ride-scratch`.
 
+## Editor: graphics in the scene
+
+Asked for on r/Insta360 (<https://www.reddit.com/r/Insta360/comments/1yyu81i/comment/19v0h4wnwk6qo/>): names, titles,
+logos and infographics (PNG with transparency, SVG) placed, turned, sized and anchored in the 360° scene like an object,
+beside a person in an interview, instead of flat on the equirect. The user wants it in 0.1.0, which waits (2027-01-01).
+
+There already (read in the code on 2027-01-01): text and PNG overlays with `fx::Place::Sphere`, a plane tangent to the
+sphere, so a 360 export shows them undistorted. Missing: they last the whole edit; `Overlay::uniform` takes every frame
+for an equirect, so a sphere placement comes out wrong in a reframed preview or export; they hold to the output frame,
+whose heading follows the camera under the horizon lock, not to the scene; four sliders place them; one light font, one
+line in the field; no SVG.
+
+- [ ] **Stage 1, drawn in the scene.** Sphere placements through every view (perspective, Panini, planet), preview and
+  export alike; from and to on a clip, with a fade; held to the scene while the camera turns; turned and tilted out of
+  the tangent plane; text made as sharp as its size in the output needs.
+- [ ] **Stage 2, placed by hand.** Put down where the viewer looks, dragged, sized and turned in the viewer; their span
+  on the timeline; lower thirds: several lines, weights, a plate behind the text.
+- [ ] **Stage 3, beside a person.** An overlay follows a tracked subject (`ai::Track`) at a set offset.
+- [ ] **SVG files**, with `resvg` (Apache-2.0 or MIT; the user's yes of 2027-01-01 to adding and downloading it).
+
 ## Colour
 
 - [ ] **I-Log to Rec. 709.** The I-Log curve is unpublished and there is no preset (`fx/src/cube.rs`): fit its
@@ -954,16 +1016,16 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
 
 - [ ] **OBS on macOS.** Our plugin was Linux only (DMA-BUF); the user chose a Syphon server first, then the plugin's
   macOS port (2026-12-04). Syphon: done 2026-12-04 (branch `syphon`; ARCHITECTURE.md, macOS, Syphon output). The card
-  "Syphon (OBS)", servers `[x5desk] 360` and `[x5desk] view` for OBS's own Syphon Client source, each rendered while
+  "Syphon (OBS)", servers `[X5Desk] 360` and `[X5Desk] view` for OBS's own Syphon Client source, each rendered while
   live and a client is connected, kept across Stop while the card is on (Stop clears their pictures; the user's call,
-  2026-12-05; OBS 33.0.3 started while x5desk was live, a stale UUID saved, back after Stop and Go live, also when Stop
+  2026-12-05; OBS 33.0.3 started while X5Desk was live, a stale UUID saved, back after Stop and Go live, also when Stop
   retired them, 2026-12-06), retired, cleared first, when it is switched off or at quit, those without a client made
-  again 7 s after the start and 7 s after that (a relaunch after a crash: OBS back in 7.1 s, 14.2 s), one x5desk per
+  again 7 s after the start and 7 s after that (a relaunch after a crash: OBS back in 7.1 s, 14.2 s), one X5Desk per
   user (a lock in the user's own temp dir), App Nap held while live, no sound (the card points to OBS's macOS Audio
   Capture). Review fixes 2026-12-05: a stop waits for the last frame's command buffer (Syphon's completion handler used
   the freed connection manager), the framework looked for where the script builds it, its stamp hashing the script and
   the framework, the e2e reading libtest's arguments. Syphon.framework built from source at f476167, unpatched
-  (`packaging/macos/syphon.sh`, Xcode's Metal Toolchain), carried in x5desk.app and signed with the Developer ID as the
+  (`packaging/macos/syphon.sh`, Xcode's Metal Toolchain), carried in X5Desk.app and signed with the Developer ID as the
   app is. Tests: live's `syphon`, the app's `syphon`, `syphon_bg`, `syphon_card` and `tests/syphon.rs` (a second
   process, OBS 33's source modelled, a kill and relaunch), also against the signed bundle. OBS 33.0.3 with a throwaway
   config: on OpenGL the view byte for byte, the right way up (the surface bottom row first, as OBS draws it),
@@ -974,7 +1036,7 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   (OBS's `os_gettime_ns`); the frame protocol over Mach messages (`obs_mach.rs`, a service checked in as
   `io.github.anlumo.x5desk.obs`, tests and hook runs on names of their own); frames as BGRA IOSurfaces sent once their
   GPU work is done; the OBS card is our plugin's on macOS too, Syphon a fourth card ("Syphon", off by default) sharing
-  each size's draw; x5desk.app carries the plugin (the user's choice, Q1) and its card installs it into OBS (a copy
+  each size's draw; X5Desk.app carries the plugin (the user's choice, Q1) and its card installs it into OBS (a copy
   without quarantine swapped in by renames; restart OBS), telling OBS's copy by CFBundleVersion, the build's time; About
   lists it with its GPL text; libobs 33.0.3's headers fetched into a build dir for the `layout` test (Q2, `X5_OBS_SRC`).
   The release, decided by the e2e's probe: a frame back one OBS tick after it was replaced (the spec's R1) held at 12
@@ -985,7 +1047,7 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   second (the user kept it, Q8); a playing player repaints on a timer while all windows are covered. OBS 33.0.3 isolated
   (a throwaway home, the user's OBS closed and its files compared after each launch), all of the e2e on OpenGL and on
   Metal in one run: three BGRA sources and straight alpha byte for byte (max error 0), the properties, a sender restart
-  reconnected in about 0.95 s, the sound, x5desk itself (the grabs byte for byte, hidden stops it, paused 30.0 fps,
+  reconnected in about 0.95 s, the sound, X5Desk itself (the grabs byte for byte, hidden stops it, paused 30.0 fps,
   playing 28.6-29.6 then 30.0 against 27); the script's ad hoc release bundle passes `obs` on both; the probe found no
   frame handed back early at 12 and 30 items. Developer ID signing of the script's bundle checked (TeamIdentifier
   G96388C3P5, a timestamp); 2026-12-06 `cargo packager --release` with the Developer ID: the plugin in
@@ -999,7 +1061,10 @@ ride; held out of the flag training: 2026-04-16 and the sample clips v606 / v627
   the app; spctl "source=Notarized Developer ID" for the app (`-a -vv`), the image and a quarantined copy (`-a -vv -t
   open --context context:primary-signature`), and the app inside it; `syspolicy_check distribution` passes the stapled
   app. Each new package needs the same steps, from a clean, pushed commit (the GPL source offer must name a commit that
-  exists; the script allows a dirty tree, Q6).
+  exists; the script allows a dirty tree, Q6). Under the name X5Desk (2026-12-25, 57f6f14): packaged and signed, not
+  notarised; `tests/syphon.rs` passes on the bundle and the e2e 4 of 4 on its app and plugin. `syphon.sh`'s stamp
+  hashes the script with its comments, so the rename makes it build a `target/syphon` from before again, which needs
+  the Metal Toolchain.
   Left:
   - The app inside the disk image has no ticket stapled to it (`syspolicy_check`: "Notary Ticket Missing"); spctl
     accepts it, and a copy taken out of the image, by its code hash (online lookup or this Mac's ticket store), which
@@ -1194,7 +1259,8 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   lock's 1.7–2.8 (smoother on 7 of 8), and no lag (yaw-rate cross-correlation 0 ± 50 ms). σ 0.25 / 0.5 / 0.75 / 1 s:
   jitter 3.2 / 2.0 / 1.6 / 1.4 °/s, turns rounded by 1.6 / 3.1 / 6.6 / 12.0° (p95); 0.5 s (the default) is the knee.
   v606 travels 61 % of the time (standing before 5 s and after 26 s), v627 and v635 never. Contact sheets (forward view
-  over the horizon lock's every 3 s, the raw travel as a red ring): `target/forward-scratch/out/*_forward.jpg`; the
+  over the horizon lock's every 3 s, the raw travel as a red ring):
+  `worktable:/archive/x5desk/measurements/forward-scratch/out/*_forward.jpg`; the
   roads' and paths' vanishing points sit at the forward view's centre. Cost on the Radeon 8060S: 27–38 s a minute of
   footage, the decoding alone 34 (2048 wide: 116–184 s, no better). GPS: none of the 11 clips has a GPS record
   (record 7, 0 bytes), so no course over ground is used. Open: no helmet clip to try; the vendor's AI Forward not
@@ -1370,7 +1436,8 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   views with the boxes into `X5_FIXTURES`. Run on v606 0 and 450, v627 300, v635 90, the ride 2026-03-04 `_670`
   1500, `_631` 3000 and `_605` 900 (Radeon 8060S, test profile): all pass in 28 s, the boxes in 0.4–1.4 s after the
   seek (6.3 s with the models' load), sitting on their subjects in perspective, Panini, equirect (also across its
-  edge), tiny planet and a view on the box nearest a pole (`target/forward-scratch/pick/fx`). Open: people below
+  edge), tiny planet and a view on the box nearest a pole
+  (`worktable:/archive/x5desk/measurements/forward-scratch/pick/fx`). Open: people below
   about −63° (the companion beside the camera, the carrier) are never boxed, as the sphere leaves the nadir out; the
   carrier is boxed like anyone (the ride's rider, and at 0.51 what looks like the rider's arm and gear); the click
   itself and the drawing through egui are untested by hand.
@@ -1420,7 +1487,8 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   several pixels, mostly luma (σ 2.5 against chroma's 0.9/255 on flat night pixels); all our footage is 8-bit HEVC,
   no 10-bit clip to try. Cost on the Radeon 8060S: 99 ms at 5760 × 2880, 175 at 7680 × 3840, 12 at 1920 × 1080, 51
   at 3840 × 2160; 4–7 ms under the knee. Contact sheets (100 % crops: input, 0.5, 1 or on day the filter without
-  the knee, the temporal mean): `target/forward-scratch/grab/out/{night_n670_5760,night_v627_7680,day_d689_5760}.jpg`.
+  the knee, the temporal mean):
+  `worktable:/archive/x5desk/measurements/forward-scratch/grab/out/{night_n670_5760,night_v627_7680,day_d689_5760}.jpg`.
   Not compared with the vendor's own still denoise.
 - [x] **New Sky.** An Effects pass (`effects::Sky`, the screen's New Sky, key `sky`: preview and 360 export; the MCP
   lists it with the effects agents can't run yet): EfficientViT-seg B1 trained on ADE20K by MIT HAN Lab
@@ -1486,7 +1554,8 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   embedded, +1.1 GB at most with a recording's decoders and stitcher on top; the process's peak RSS 475 MB. The app's
   embeddings agree with onnxruntime's float32 ones on the same stitched frames (halves resized by PIL instead of the
   crop's box filter) to a cosine of 0.967 at worst, 0.978 typically. Contact sheet, each query's top 6 by their best
-  half: `target/bands-scratch/search/out/sheet-tinyclip.jpg`. Right: night, a city street at night with shop lights, a
+  half: `worktable:/archive/x5desk/measurements/bands-scratch/search/out/sheet-tinyclip.jpg`. Right: night, a city
+  street at night with shop lights, a
   sunny day with blue sky, riding a scooter on a road, a man in an orange hat (the one clip, by a margin), concrete
   blocks (the memorial field first), a historic gate with columns (all three in the top 4), parked cars (5 of 6),
   graffiti on a wall (5 of 6, the clearest mural first), trees and green grass 5 of 6; a crowd of people and a glass
@@ -1497,15 +1566,15 @@ cuts on the music's beats), seam flow on exports and paused frames (RAFT-small),
   tags, a copy as a near-duplicate, the cache). The MCP has no library (its album tools are the camera's, `catalog`
   the render options): no tool. Open: photos are not searched; the cache is never trimmed; queries in English only
   (CLIP's vocabulary); the GUI is untested by hand.
-- Not worth doing: AI Retouch, AI Warp, AI templates, AI Vlog and 3D Space (generated on the vendor's servers);
-  beauty filter, Bullet Time, Nose Mode, Face Off, Skeleton, Jump / Big Man / Running Planet, Swing Sticky Jump,
-  Similarity, Circle Clone, Parallel World, the TimeShift preset (selfie-stick tricks, pose models or bullet-time
-  files, little use on ride footage; speed ramps cover TimeShift); InstaFrame tracking during capture (only while
-  tethered); AI Director (the camera's own analysis, unconfirmed on the X5); learned colour, automatic underwater
-  detection and model-based defringe (the classical Auto colour, Underwater and fringe controls are in); multi-frame
-  video denoise (the camera denoises); dive-case removal (diving only); freeze-frame plane detection (purpose
-  unknown); a learned highlight scorer (no open model for 360 ride footage; marks, motion and overtakes first); an
-  automatic selfie view (subject tracking on the person does it). Lens guard detection is the Stitch item "Lens guards".
+- Not worth doing: AI Retouch, AI Warp, AI templates, AI Vlog and 3D Space (generated on the vendor's servers); beauty
+  filter, Bullet Time, Nose Mode, Face Off, Skeleton, Jump / Big Man / Running Planet, Swing Sticky Jump, Similarity,
+  Circle Clone, Parallel World, the TimeShift preset (selfie-stick tricks, pose models or bullet-time files, little use
+  on ride footage; speed ramps cover TimeShift); InstaFrame tracking during capture (only while tethered); AI Director
+  (the camera's own analysis, unconfirmed on the X5); learned colour, automatic underwater detection and model-based
+  defringe (the classical Auto colour, Underwater and fringe controls are in); dive-case removal (diving only);
+  freeze-frame plane detection (purpose unknown); a learned highlight scorer (no open model for 360 ride footage; marks,
+  motion and overtakes first); an automatic selfie view (subject tracking on the person does it). Lens guard detection
+  is the Stitch item "Lens guards".
 
 ## Camera
 
@@ -1538,7 +1607,7 @@ format the SD card.
 - [x] **Live preview and downloads at once.** On 2026-12-04 the user's X5 left Android App mode "due to an error"
   (its own screen) during a download with the live view open, and came back as a USB disk. The Insta360 app never
   does both: opening its capture screen pauses all downloads, the album closes the preview, and it fetches one file at
-  a time over one tunnel connection; x5desk runs both, 4 connections a file (the preview ~1 MB/s, the download
+  a time over one tunnel connection; X5Desk runs both, 4 connections a file (the preview ~1 MB/s, the download
   29–42 MB/s, ~3 % of the bytes; whether the camera's sender struggles with both is a guess). Decide: pause the queue
   while the preview runs, or one connection a file (~18 MB/s). Fixed the same day (`target/stall-scratch`): the end
   of a dead link (26 s → ~6 s: `link::io` sent each connection's close through the dead transport), the live view
@@ -1568,7 +1637,7 @@ format the SD card.
   and logging each outcome as it comes); cam sizes an asked delete's requests by its worker (10 URIs beside the window's
   queue, else 200 as at this stage's base), so a headless host's go as before (the tool waits 60 s + 0.25 s a file as
   before, attached 0.5 s). Since stage 7b the Settings card reads the tiers file as a host does (`config::Watch::host`,
-  R7): a later x5desk's tier name is left off and named on the card, and a switch keeps it at the `tiers` line's end
+  R7): a later X5Desk's tier name is left off and named on the card, and a switch keeps it at the `tiers` line's end
   (any name it does not know, `all` too). An agent's session is followed by the camera's serial across reconnects; the
   window's own connect ends it by its clock note, but one whose clock sync fails (or that sets no clock: no IANA zone
   found) still counts as the agent's. The window's downloads count as verified copies only while the app runs (their
@@ -1589,9 +1658,9 @@ format the SD card.
   hosting with `window::END` (7 s, stage 5a), which lets the attached end finish; whether macOS tolerates that (plus the
   exit's 5 s) at logout is unverified (since stage 7a a logout's quit goes on to `terminate:` and `on_exit` with no
   question; a shorter bound, the merged design's 4 s, leaves the rest to the next host). Stage 9 by hand on macOS
-  (2026-12-13), an agent's export running: x5desk got kAEQuitApplication with reason `rlgo`, quit without asking
-  ("x5desk: quit: the session ends (rlgo): x5desk quits without asking"), handed the endpoint back in 0.2 s, the
-  export was cancelled ("x5desk's window closed"), the agent's own `x5desk mcp` became the host, and the window's
+  (2026-12-13), an agent's export running: X5Desk got kAEQuitApplication with reason `rlgo`, quit without asking
+  ("x5desk: quit: the session ends (rlgo): X5Desk quits without asking"), handed the endpoint back in 0.2 s, the
+  export was cancelled ("X5Desk's window closed"), the agent's own `x5desk mcp` became the host, and the window's
   process ended within about a second. The user then cancelled the logout (it would have ended the session the checks
   ran in), so the logout itself finishing and the time applicationWillTerminate is given were not seen: still open,
   and Linux's session end is not tried;
@@ -1606,7 +1675,7 @@ format the SD card.
   refused then is noted and not retried while the window waits; it goes again once the window bound. One that came on is
   seen so only at the next ask's read (5 s): a Disconnect of the user's before it is undone by the connect once the
   window hosts. A host that keeps dropping the yield's connection while its socket takes connections gets 20 probe
-  connections a second for 1 s after each drop, three drops an ask, an ask every 30 s (an x5desk host logs each). A
+  connections a second for 1 s after each drop, three drops an ask, an ask every 30 s (an X5Desk host logs each). A
   window that turns client after a lend (the host stops answering or drops the yield mid-wait) keeps the camera's
   session it made, so the host's reconnect when the wait lapses fails ("in use"). A lend right after a lapse's reconnect
   (the window missed its asks for 15 s) reads the camera Off and records no session, so that wait's own lapse leaves the
@@ -1706,7 +1775,7 @@ format the SD card.
   before each wait), and no claim sent after `CLAIM` when the loop's wait wakes late (by reading: the send checks the
   bound; `claim_late` would see one, but a late wake cannot be made at will).
 - [ ] **M4 stage 6 left open** (the switch tests, the shared fake card, the yielded proxy started again). The proxy's
-  start again is unix-only (the takeover is too). On macOS (`current_exe`, a path) an x5desk replaced since the process
+  start again is unix-only (the takeover is too). On macOS (`current_exe`, a path) an X5Desk replaced since the process
   started (an update during an agent's session) is not exec'd: said, and the process goes on in process with its device
   as after a failed exec, until its client starts it again; Linux's `/proc/self/exe` starts the running inode, replaced
   or not. A hand-over the new image cannot read (`cli::HANDOVER`'s version, a file cut short) ends it with exit 1, so
@@ -1741,11 +1810,11 @@ format the SD card.
   refuse; Wayland cannot un-minimise a window, so there it shows once the user brings the window back; on macOS a hidden
   app is unhidden and the app activated, and a restored window focused again once it shows), and the window test's cases
   for it pass on Linux through XWayland only (2026-12-21; the test removes `WAYLAND_DISPLAY`), so native Wayland is
-  untried. Stage 9 by hand on macOS (2026-12-13), an agent's export running: the Dock's Quit on a hidden x5desk (Cmd-H)
+  untried. Stage 9 by hand on macOS (2026-12-13), an agent's export running: the Dock's Quit on a hidden X5Desk (Cmd-H)
   asked by itself; on a minimised one, another app in front, it did nothing until the user restored the window (the
   question then showed at once). egui never hears of a minimise the user makes on macOS (egui-winit reads AppKit's state
   at the start alone, emilk/egui#3494), so the pass held the close up but never restored the window, and winit's `Focus`
-  does nothing for a miniaturised one (Cmd-Q on a minimised window with x5desk in front did the same, as `quitmin`
+  does nothing for a miniaturised one (Cmd-Q on a minimised window with X5Desk in front did the same, as `quitmin`
   showed without the fix). Fixed in stage S9d: while work is unfinished the Quit handlers restore the window and
   activate the app before they ask (`finder::close`), and the pass takes AppKit's answer on whether the window is
   minimised (`App::logic`); window cases `quitmin` and `minidle`. The checks by hand with the fix: the stage 9d item
@@ -1754,7 +1823,7 @@ format the SD card.
   `AEDeterminePermissionToAutomateTarget` -1744), so the `reroute` case sends the window its own by pid from its main
   thread's run loop (`aequit=`, through the Apple event manager); Cmd-Q's key is stood in for by the menu item's own
   action (`askquit=`, pressed from the run loop as the key's is). A plain quit event is answered at once (the question
-  comes later), so a script's `quit` returns as if x5desk quit; kAEQuitAll counts as the session's end (the header lists
+  comes later), so a script's `quit` returns as if X5Desk quit; kAEQuitAll counts as the session's end (the header lists
   it with the session's reasons), an unknown reason asks. Without a test: the handler's fallback for an event sent from
   another thread of the process (the close asked, AppKit untouched; nothing sends one now); the screen under the
   question taking no keys (no hook types into the window); `x5desk: quit: answered` said after the answer took effect
@@ -1762,7 +1831,7 @@ format the SD card.
   keep it current; unchanged). The occlusion probe's move into `logic` is checked by the passes' reads while the window
   was hidden (`hidden`), not by what AppKit reports, which a locked screen leaves at "all covered". Stage 9's checks by
   hand settled part of a change while eframe draws nothing: a window covered by another app's or on another Space was
-  seen as not shown (the stage 8b item), and the Dock's Quit on a hidden x5desk (Cmd-H) asked; still by hand: a playing
+  seen as not shown (the stage 8b item), and the Dock's Quit on a hidden X5Desk (Cmd-H) asked; still by hand: a playing
   file's pace behind another app's window, and the live outputs' pace. A close within about 12 s of a file showing waits
   in the teardown for the player's first RAFT stitch (burn tuning its kernels; `gpu::live` names `raft`) and can pass
   the exit's bound (`_exit(1)`, "teardown still runs (raft)"): seen in stage 7a's `quitrtmp`, which now asks only once
@@ -1801,7 +1870,7 @@ format the SD card.
   the delete asked for, not those left (the worker's passes report no progress to the host). The Library's note is the
   window's host's `card_open` (`Host::opened`) only: a card an agent opened through a headless host before the window
   took over has none. The Settings card keeps every tier name it does not know at the `tiers` line's end, `all` and
-  typos too (an older x5desk's strict reading, before M4a, enables nothing for such a line, as before). Stop agents'
+  typos too (an older X5Desk's strict reading, before M4a, enables nothing for such a line, as before). Stop agents'
   jobs and the Disconnect question leave agents paused until Resume. When the recording ends while the Disconnect
   question shows, the window disconnects at once, so an agent's own `capture_record stop` answers only once its look for
   the clip in the album ran out (10 s, `in_album` false). The window's re-check of the state before Take over now and
@@ -1851,7 +1920,7 @@ format the SD card.
   macOS (2026-12-13): fully covered by another app's window, and on another Space (neither minimised nor hidden),
   `status` said `window.shown: false` (AppKit's occlusion, which winit hands eframe), `play` was refused, and `seek`,
   `set_view` and `view_frame` worked (their frames checked); so `play` is refused for a covered window too, not played
-  unseen, and its refusal now says so ("x5desk's window is not on screen (minimised, hidden, covered or on another
+  unseen, and its refusal now says so ("X5Desk's window is not on screen (minimised, hidden, covered or on another
   Space)", stage S9d). Still by hand: on Linux minimised, obscured on X11 and hidden on Wayland (the open's pass there
   comes about 250 ms after its ask; winit reports no occlusion on Wayland, nor egui-winit a minimise, so `play` would
   be let on there, as its description's "while the system reports" allows); the first
@@ -1927,7 +1996,7 @@ format the SD card.
   without `--sim` was kept out of this stage's runs, so the real run is its first use in a process. What the dry run
   cannot show and the real run's checks take instead: the clock (whole-second `clock_offset_s` before and after agents'
   connects, and their connect notes without "camera clock set to"; through the window's host also no "connected by
-  x5desk's window" line and no new note of a connect with the clock; the window's own connect has just set the clock to
+  X5Desk's window" line and no new note of a connect with the clock; the window's own connect has just set the clock to
   the Mac's, so a set to the same time would not show in the offset: the notes and the session are the evidence), the
   preview (the hook's `capture: preview` lines; the simulated camera streams none), H.265 and the trailer's size (an
   H.264 recording reads "not reached"; synth's trailer has no size), a real `.lrv` alone (the dry run opens a link to
@@ -1987,7 +2056,7 @@ format the SD card.
   capture time (`elapsed`) is taken as whole seconds, as everywhere; a bad one could only move the count to the camera's
   answer to the start, no earlier. A just-recorded clip's listed size: right after its stop the X5 lists its `.insv`
   without the Insta360 trailer (exactly); whether a later listing includes it, the rerun's prints say (a fresh listing
-  2, 5 and 10 s after the answer, and after the download). Meanwhile nothing x5desk does goes by a listed size:
+  2, 5 and 10 s after the answer, and after the download). Meanwhile nothing X5Desk does goes by a listed size:
   downloads take the size the camera serves (the job's totals and progress, link's sidecar), the verified-copy check of
   `camera_delete` compares with the bytes the camera sent (`job::File::size`), what counts as downloaded goes by name
   (mcp's `local`, the app's `have`), deletes count files, and no free-space check reads album sizes (an export's
@@ -1998,7 +2067,7 @@ format the SD card.
 - [ ] **M4 stage 9d left open** (from S9's checks by hand on macOS: a plain Quit on a minimised window, `finder::close`
   and `App::logic`'s read of AppKit's minimise, window cases `quitmin`, `minidle` and `quithand`; `play`'s refusal text;
   the results recorded in the stage 3, 7a, 7b and 8b items above). By hand since (the menus' stage 3, below): the Dock's
-  own Quit on a minimised x5desk with another app in front brings it back, in front, and asks. A real Cmd-M before Cmd-Q
+  own Quit on a minimised X5Desk with another app in front brings it back, in front, and asks. A real Cmd-M before Cmd-Q
   is open. A plain Quit (the Dock's, Cmd-Q, a script's `quit`) with nothing unfinished closes the window unseen, as
   before S9d (fix round 2: the handler shows the window only while agents' renders or recording, read at the quit, or
   the user's exports, as the window's pass saw them last, are unfinished, and since the menus' stage 1 also while a live
@@ -2035,7 +2104,7 @@ format the SD card.
   logout, restart or shutdown: the changes lost, as decided) nor at the lost GPU alert's restart; a failed save cancels;
   Don't Save on a close drops the changes for that close only (`Editor::dropped`, cleared by a new project and by a
   cancelled close); a close while the question is up for New or Open… takes it over; S9d's gate word renamed
-  `finder::ASKS` and widened to a live output and an unsaved project, so a minimised or hidden x5desk shows the
+  `finder::ASKS` and widened to a live output and an unsaved project, so a minimised or hidden X5Desk shows the
   question; `askclose=` repeatable; window case `unsaved`. Fix round 1: the quit question's Quit when done offered or
   not as it first shows, so its buttons stay put while the work changes; its own close (Quit now, Quit when done's wait
   over) asks the unsaved question first about changes made under it (`App::quit_close`), and a close while it is up
@@ -2086,10 +2155,10 @@ format the SD card.
   Cmd-Plus give egui as their logical key (stage 3 checks them on the bar by hand). Follow-ups the table leaves out
   (design §2.13): Start and Stop Live Preview, built as the shutter's press is, and Webcam Mode (Linux, the popup's) as
   items; Loop Playback, Go to Beginning and Go to End, new keys no screen has; Undo and Redo named by their step, which
-  the editor's history does not name; Add x5desk to an Agent…, an app-menu item after Settings… once Settings can scroll
+  the editor's history does not name; Add X5Desk to an Agent…, an app-menu item after Settings… once Settings can scroll
   to AI agents once.
 - [ ] **Menus, stage 3** (branch `macos-menu`, design `.claude/notes/menu/design.md` §6 stage 3: macOS's full menu
-  bar). Settled: the table is the whole bar (`menu/mac.rs`: x5desk, File, Edit, View, Playback, Clip, Camera, Window,
+  bar). Settled: the table is the whole bar (`menu/mac.rs`: X5Desk, File, Edit, View, Playback, Clip, Camera, Window,
   Help; Services; Quit rerouted as before), built once in the app creator; the Edit responder between winit's view and
   the window; the plain keys shown only while their menu is open; Window and Help registered (Help's search field);
   window tabbing off; the Edit extras off in the registration domain; the bar retitled when the language changes; Help's
@@ -2102,7 +2171,7 @@ format the SD card.
   its key (winit's view, so egui, gets it; no table command runs of it with the bar up, the keymap being off), ('z',
   Shift-Cmd) matches a real Shift-Cmd-Z, and hidden items fire (Cmd-Y, Cmd-=); window cases build their keys that way
   (`menu::mac::cg_key`, for a US ANSI layout: with another keyboard layout, which the window says, the bar's cases are
-  not reached). Cmd-? runs x5desk Help on German, Austrian, French and Swedish layouts; on US the system's Show Help
+  not reached). Cmd-? runs X5Desk Help on German, Austrian, French and Swedish layouts; on US the system's Show Help
   menu takes it (the Help menu's search opens) and AppKit then blanks the item's key, sometimes before any Cmd-? (Help's
   row says so, the dump does not count it). French AZERTY: AppKit relabels Actual Size Cmd-À and Cmd-1 to Cmd-5 Cmd-& É
   " ' ( and takes them on the digit row unshifted (Help's card reads the installed keys where only their characters
@@ -2115,7 +2184,7 @@ format the SD card.
   pick never reached egui's focused field; Writing Tools is unavailable on this Mac (its default is registered all the
   same). The Undo responder needs the content view's slot (the window's loses `undo:` to NSWindow). A video plays on
   while a menu is open. The Dock's real Quit (unsaved project, window minimised, another app in front) restored the
-  window, activated x5desk and asked; the window case `quithand`'s own quit event (`aequit=`, the app's own) is refused
+  window, activated X5Desk and asked; the window case `quithand`'s own quit event (`aequit=`, the app's own) is refused
   activation by macOS's cooperative activation on an unlocked screen, so that one check is "not reached" there
   (`reached_or`, never a failure: the activation is by hand). Found while building: `setServicesMenu:` changes nothing
   after the first menu given (winit's), so the bar's Services takes that menu over. By hand with the user on the built
@@ -2123,7 +2192,7 @@ format the SD card.
   Edit, View or Window, the plain keys shown; Cmd-Z, Shift-Cmd-Z, Cmd-A, Cmd-X and Cmd-V in the search field, Cmd-Z,
   Shift-Cmd-Z and Cmd-Y on the Edit place; the sizes; Control-Cmd-F; Cmd-1 under Add Recording… runs nothing; Cmd-? the
   Help menu's search; Cmd-H; Settings… on the minimised window and the Dock's Quit on it with another app in front bring
-  x5desk to the front; Cmd-Q. It found five faults, fixed since: the Library's search field drew its text too high
+  X5Desk to the front; Cmd-Q. It found five faults, fixed since: the Library's search field drew its text too high
   (centred in it now); the full-screen item showed Fn-F (AppKit's doing for an item of `toggleFullScreen:`; the item is
   ours now, AppKit's stands hidden for Fn-F); no dot in the close button for changes not saved (`menu::mac::unsaved`);
   the Library's header moved under the search field as its first letter was typed (the kinds keep their place now, every
@@ -2134,8 +2203,8 @@ format the SD card.
   and VoiceOver through the bar; Writing Tools where it is available.
 - [ ] **Menus, stage 4** (branch `macos-menu`, the menus' design §6 stage 4: the menus from the logo on Linux and
   Windows). Settled: the logo is a button there and the rail's first Tab stop, and a click or F10 opens the table's
-  menus as a popup (`menu/popup.rs`: File, Edit, View, Playback, Clip, Camera and Help as submenus, About x5desk,
-  Settings… and Quit x5desk at the foot), with the keys, rules, titles and checkmark of the one table; the focus goes
+  menus as a popup (`menu/popup.rs`: File, Edit, View, Playback, Clip, Camera and Help as submenus, About X5Desk,
+  Settings… and Quit X5Desk at the foot), with the keys, rules, titles and checkmark of the one table; the focus goes
   back in the pass after it closes, Edit's items following the text field it was taken from, whose selection comes back
   with it; a Ctrl key or a function key typed while it is open closes it and acts as without it (Ctrl alone closes
   nothing), and so does the focus going elsewhere; its nodes for screen readers; Help's row "F10: Open the menu"; the
@@ -2157,7 +2226,7 @@ format the SD card.
   Windows, which no test here reaches: the same with Narrator, Ctrl alone stopping its speech with the menu left open,
   the logo and a submenu opened and closed by Narrator's own command (scan mode: AccessKit's Expand and Collapse there);
   that F10 reaches the window at all and opens no system menu; Ctrl+4 on French AZERTY reaching Stream, Ctrl+Shift+1 on
-  Swiss German zooming in, AltGr (Ctrl+Alt) typing its character and running nothing; whether "Quit x5desk" should read
+  Swiss German zooming in, AltGr (Ctrl+Alt) typing its character and running nothing; whether "Quit X5Desk" should read
   "Exit" there (one title on every OS for now). Known and left: text selected in a label loses its selection at a click
   anywhere else (egui), so Edit › Copy has it only through F10 and the arrows; an arrow typed within two passes of the
   popup closing still moves the focus on from the text field that has it again, as egui does within one of a click into
@@ -2202,7 +2271,9 @@ format the SD card.
   search: done`). The cases that need the app active (`quitmin`, `quithand`, `unsavedbar`, `menushutterbar`,
   `menuplaces` with full screen, `menutext`, `menuedit`, `menumin`, `menumodal`) and `menuextras` passed on an unlocked
   screen (2026-12-20), `quithand`'s activation by the handler alone not reached, as macOS refuses the test's own quit
-  (the Dock's real Quit is checked by hand, stage 3). Fixed on the way: `live::tests::both` compared Syphon's last frame
+  (the Dock's real Quit is checked by hand, stage 3). Seen once, in a full run on 2026-12-25: after `quithand`'s first
+  quit the handler had restored the window, but no UI pass followed and its question was not drawn within 30 s; in 7
+  runs of the case alone it came. Fixed on the way: `live::tests::both` compared Syphon's last frame
   with the plugin's before the plugin's last few had arrived (failed 6 of 25 runs, then 0 of 20).
 - [x] **Plain keys under the camera's questions** (found by reading in the review of 2026-12-20; older than the menus;
   fixed 2026-12-20). With the Album's Delete question up, a recording opened from Finder or dropped on the window shows
@@ -2240,7 +2311,7 @@ format the SD card.
   `close_range`, `Range`, too), and every `Command::new` of the app, mcp, export and live crates goes through it, the
   tests' too: the window's (`open` / `xdg-open` / `explorer`, `plutil`, `ditto`, `lsappinfo`, `pgrep`, the gpu-check
   child, the lost-GPU restart's exec), the app's unit and process tests' (ffmpeg, `lsof`, `ps`, `ioreg`, `footprint`,
-  x5desk itself), export's and live's (ffmpeg, ffprobe, `lsof`, `pw-dump`, `gst-launch-1.0`). Left as they are: mcp's
+  X5Desk itself), export's and live's (ffmpeg, ffprobe, `lsof`, `pw-dump`, `gst-launch-1.0`). Left as they are: mcp's
   `exec_again` (it marks its own before the exec, `cli::closing`), the render worker's command (`Remote` applies it),
   commands never started (`export::tests::host_env`) and `build.rs`. `remote::tests::cloexec_range` and
   `cloexec_fallback` stay in mcp (they hold `cli::tests::FDS` apart from `cli::closing`) and call `child::keeping_by`.
@@ -2357,7 +2428,7 @@ format the SD card.
 - [x] **A split window made an idle headless host yield for nothing when the host answered slowly** (found by
   `split_here` under load; fixed 2026-12-21). `window::tests::split_here` failed 2 of 90 runs of `window:: remote::`
   beside 24 burners (load average 65 and 98; logs `mcp-load-flakes-2/target/scratch/logs/{base-48,new-19}.log`). The
-  test's `camera_connect` got "x5desk moves into its window; call again in a few seconds", which means the host had
+  test's `camera_connect` got "X5Desk moves into its window; call again in a few seconds", which means the host had
   been asked to yield before the call began, while it held no camera. Verdict: a product race, not test timing. A
   split window looks at its endpoint every `AGAIN` (`endpoint::seen`), and a host that did not answer within `SEEN`
   (2 s) counted as one that cannot say, like an older `x5desk mcp`. So the window asked it to yield as at first. A
@@ -2488,9 +2559,16 @@ format the SD card.
   `X5DESK_TEST` without `--sim` likewise (no bus, mount table or connect). `replay=`, `ble=sim|sta`, `webcam=<file>`,
   `mount=<dir>` and `--sim` stand in as before; the cargo tests with `X5_CAMERA*` are unchanged. Since 2026-12-02
   `realcam` reads the mount table too (`main::disks`), so the X5 in U-disk mode shows.
-- [ ] **Wi-Fi tests in station mode** on the home network, which needs its credentials from the user. Never join the
-  camera's own access point: it takes this machine offline.
-- [x] **Activation.** Dropped (the user, 2026-11-29): x5desk does no camera activation. The question was how the
+- [x] **Station mode** (the camera on the user's network): removed 2026-12-27. A real X5 answered 505 while
+  it switched its Wi-Fi, reported a join and then no station connection, and at its address there took connections and
+  never answered a sync (0 bytes in 30 s). Its own network works.
+- [ ] **Connect over Wi-Fi** (one click, 2026-12-27). Works with the real X5 on macOS 27.2.1 (the user, 2027-01-01): the
+  live preview started by itself, Disconnect brought the network before back, and white balance set from X5Desk worked
+  in 360° Live. His first try that day had failed to join, -3900 "tmpErr": without the Location permission macOS names
+  no network, so X5Desk asks for it now. Left: try it on Linux with NetworkManager, where only the simulated camera and
+  a stand-in for this computer's Wi-Fi ran. No test joins the camera's own access point: it can take this machine
+  offline. Windows joins no network itself yet (`ble::wlan::CAN`).
+- [x] **Activation.** Dropped (the user, 2026-11-29): X5Desk does no camera activation. The question was how the
   firmware reacts to setting 19 = 0 or 100 (`WRITE_SETTINGS[19]`).
 - [x] **Untried settings** (2026-11-29, fw v1.13.21; logs in `target/cam-scratch/logs`). The Insta360 app writes none
   of 14 (mute), 76 (flicker), 88 (language), 66 (video encoding), 17 (button press) for the X5 (mute and language have
@@ -2520,7 +2598,7 @@ format the SD card.
     ("Four-channel AAC", above). `/CONF` has no audio key and the app writes no audio setting (it parses option 109,
     wind reduction, and never writes it). Open: 11, from the camera's own audio setting on its screen, a short clip
     (the user).
-- [x] **Firmware file.** Dropped (the user, 2026-11-29): x5desk does no firmware updates. Left unread: the X5 `.bin`'s
+- [x] **Firmware file.** Dropped (the user, 2026-11-29): X5Desk does no firmware updates. Left unread: the X5 `.bin`'s
   format and signature checks; request 235 exists, but an upload goes to `/upload_fw` with no control message before it.
 
 ## Host
@@ -2569,7 +2647,7 @@ format the SD card.
   (`settings::alerts`, `ask`; the user: "yes to the alert"). When the check passed over the GPU the start would have
   taken, the alert names it and the check's words, says which GPU runs now, and offers Keep using this one for now (it
   checks again at the next start) or Always use this one (the Settings pick). With none passing, or `--gpu`'s failing,
-  it says x5desk runs on that GPU anyway and video may not decode or show right, with OK alone. No Try again: no marker
+  it says X5Desk runs on that GPU anyway and video may not decode or show right, with OK alone. No Try again: no marker
   keeps the failed GPU out, so the next start tries it first anyway. Once per start (`settings::Check::chose`); a lost
   GPU's alert first, the check's once that is answered, none after Try the lost one again. Hook `check=keep|always`
   (`settings::tests::check_alert`, no GPU; `agent::tests::window_failed`). The app's tests on the Radeon after the

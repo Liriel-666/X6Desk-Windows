@@ -1,6 +1,6 @@
 //! What agents may do: the tiers the user enabled, in `<config>/x5desk/mcp` (0600 on unix, its dir owner-only through
 //! `cam::dirs::private`). One line `tiers = read,local,camera`; other keys and lines are kept and ignored, a missing
-//! or unreadable file enables nothing, as does a line with a tier name this x5desk does not know, but a host skips
+//! or unreadable file enables nothing, as does a line with a tier name this X5Desk does not know, but a host skips
 //! only that name, with a warning ([`Watch::host`], [`Tiers::lax`]). Command-line flags only narrow the set
 //! ([`Tiers::and`]), and `delete`, `untested` and `player` are only ever enabled by naming them (there is no "all"). A
 //! host re-reads the file at most every 2 s ([`Watch`]). Writers ([`set`]: `enable`, `disable`; [`get_or_set`]: a
@@ -25,11 +25,11 @@ pub enum Tier {
     Camera,
     /// deleting files on the camera
     Delete,
-    /// no tools of its own: the camera tier's modes, settings and shutters x5desk has not run on an X5 (`cam::conf`'s
+    /// no tools of its own: the camera tier's modes, settings and shutters X5Desk has not run on an X5 (`cam::conf`'s
     /// lists), and favourites (refused by the X5 so far)
     Untested,
-    /// x5desk's window's Viewer: a recording opened there, seeking, playing, its view turned, its picture seen (M4b;
-    /// every host lists the tools, only the window's runs them). Last: an older x5desk knows the tiers before it
+    /// X5Desk's window's Viewer: a recording opened there, seeking, playing, its view turned, its picture seen (M4b;
+    /// every host lists the tools, only the window's runs them). Last: an older X5Desk knows the tiers before it
     Player,
 }
 
@@ -117,13 +117,13 @@ impl Tiers {
     }
 
     /// [`Tiers::parse`] that skips the names it does not know, and returns them: what a tiers file or a front's
-    /// `_meta` names, which a later x5desk may have written with a tier this one lacks (that tier only is off).
+    /// `_meta` names, which a later X5Desk may have written with a tier this one lacks (that tier only is off).
     pub fn lax(s: &str) -> (Tiers, Vec<String>) {
         lax_of(s, &Tier::ALL)
     }
 }
 
-/// [`Tiers::lax`] knowing only the tiers `known`: an older x5desk's reading (M4a's knew [`Tier::ALL`] but `player`).
+/// [`Tiers::lax`] knowing only the tiers `known`: an older X5Desk's reading (M4a's knew [`Tier::ALL`] but `player`).
 fn lax_of(s: &str, known: &[Tier]) -> (Tiers, Vec<String>) {
     let (mut t, mut unknown) = (Tiers::NONE, vec![]);
     for p in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -173,7 +173,7 @@ pub fn load(p: &Path) -> Tiers {
     std::fs::read_to_string(p).map_or(Tiers::NONE, |s| parse(&s))
 }
 
-/// What a host enables of a config text: its `tiers` line with the names this x5desk does not know skipped
+/// What a host enables of a config text: its `tiers` line with the names this X5Desk does not know skipped
 /// ([`Tiers::lax`]: a later one's tier is off, the others count), and those names.
 pub fn parse_lax(text: &str) -> (Tiers, Vec<String>) {
     get(text, "tiers").map_or((Tiers::NONE, vec![]), Tiers::lax)
@@ -308,7 +308,7 @@ pub struct Watch {
     /// the file's stamp when last read
     seen: Option<Stamp>,
     now: Tiers,
-    /// a host's reading: names this x5desk does not know skipped ([`parse_lax`]), else a line with one enables nothing
+    /// a host's reading: names this X5Desk does not know skipped ([`parse_lax`]), else a line with one enables nothing
     lax: bool,
     /// tier names the last read skipped, not yet taken ([`Watch::skipped`]); the same, kept ([`Watch::unknown`])
     skip: Vec<String>,
@@ -316,13 +316,13 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Reads the source once; `narrow`: the command line's `--tiers`. A line naming a tier this x5desk does not know
+    /// Reads the source once; `narrow`: the command line's `--tiers`. A line naming a tier this X5Desk does not know
     /// enables nothing (the strict reading, [`parse`]'s; hosts and the Settings card read with [`Watch::host`]).
     pub fn new(src: Source, narrow: Option<Tiers>) -> Watch {
         Watch::with(src, narrow, false)
     }
 
-    /// [`Watch::new`] for a host: a tier name this x5desk does not know (a later one's) is skipped, the others count,
+    /// [`Watch::new`] for a host: a tier name this X5Desk does not know (a later one's) is skipped, the others count,
     /// and [`Watch::skipped`] says which.
     pub fn host(src: Source, narrow: Option<Tiers>) -> Watch {
         Watch::with(src, narrow, true)
@@ -353,7 +353,7 @@ impl Watch {
         &self.names
     }
 
-    /// The tier names the file's last read skipped (a later x5desk's), once: a warning for the log.
+    /// The tier names the file's last read skipped (a later X5Desk's), once: a warning for the log.
     pub fn skipped(&mut self) -> Option<String> {
         let v = std::mem::take(&mut self.skip);
         let Source::File(p) = &self.src else {
@@ -361,7 +361,7 @@ impl Watch {
         };
         (!v.is_empty()).then(|| {
             format!(
-                "{}: unknown tiers {v:?} skipped (written by a later x5desk?); the others count",
+                "{}: unknown tiers {v:?} skipped (written by a later X5Desk?); the others count",
                 p.display()
             )
         })
@@ -452,8 +452,8 @@ mod tests {
         assert!(Tiers::parse("read,later").unwrap_err().contains("player"));
     }
 
-    /// A host's reading skips the names this x5desk does not know (a later one's tier, "all"), and says which; the
-    /// command line's still refuses them. "later" stands in for a later x5desk's tier (such as M4b's player).
+    /// A host's reading skips the names this X5Desk does not know (a later one's tier, "all"), and says which; the
+    /// command line's still refuses them. "later" stands in for a later X5Desk's tier (such as M4b's player).
     #[test]
     fn lax() {
         assert_eq!(
@@ -475,7 +475,7 @@ mod tests {
                 .unwrap_err()
                 .contains("\"later\"")
         );
-        // an older x5desk (M4a: the tiers but player, read so) skips this one's player and keeps the rest
+        // an older X5Desk (M4a: the tiers but player, read so) skips this one's player and keeps the rest
         let old = &Tier::ALL[..5];
         assert!(!old.contains(&Tier::Player));
         assert_eq!(
@@ -490,7 +490,7 @@ mod tests {
     }
 
     /// M4a's host reading (bc748a6's `parse_lax`, `Tiers::lax` and `get`, copied as they were there and kept so: what
-    /// an x5desk of then makes of a file this one writes): the names it knows that the `tiers` line enables, in its
+    /// an X5Desk of then makes of a file this one writes): the names it knows that the `tiers` line enables, in its
     /// order, and those it skipped.
     fn m4a(text: &str) -> (String, Vec<String>) {
         const ALL: [&str; 5] = ["read", "local", "camera", "delete", "untested"];
@@ -521,7 +521,7 @@ mod tests {
         }
     }
 
-    /// What this x5desk writes with the player tier, as each reading takes it: this one's strict and host readings in
+    /// What this X5Desk writes with the player tier, as each reading takes it: this one's strict and host readings in
     /// full, an older host's ([`m4a`]) without player, said once, the others on.
     #[test]
     fn older() {
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(w.poll(), None, "gone: none, as before");
         let mut f = Watch::new(Source::Fixed(Tiers::SIM), None);
         assert_eq!((f.tiers(), f.poll()), (Tiers::SIM, None));
-        // a later x5desk's tier: nothing for the strict reading, the others for a host's, said once
+        // a later X5Desk's tier: nothing for the strict reading, the others for a host's, said once
         std::fs::write(&p, "tiers = read,later\n").unwrap();
         let mut strict = Watch::new(Source::File(p.clone()), None);
         assert_eq!((strict.tiers(), strict.skipped()), (Tiers::NONE, None));

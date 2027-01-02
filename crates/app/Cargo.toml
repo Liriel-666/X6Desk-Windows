@@ -19,7 +19,7 @@ harness = false
 name = "window"
 harness = false
 
-# macOS: x5desk.app and a disk image with it in target/release, `cargo packager --release` (cargo-packager 0.11:
+# macOS: X5Desk.app and a disk image with it in target/release, `cargo packager --release` (cargo-packager 0.11:
 # `cargo install cargo-packager --locked`; ARCHITECTURE.md, macOS). `macos.signing-identity` is the maintainer's
 # Developer ID Application certificate, which keeps macOS's privacy grants across rebuilds (an ad hoc signature, "-",
 # changes with every build). It signs the embedded Syphon.framework first, then the app, both with a timestamp, the
@@ -29,14 +29,14 @@ harness = false
 # card shows the load error. The OBS plugin x5desk-obs.plugin (packaging/macos/obs-plugin.sh, which signs it with the
 # same identity) goes into Contents/Resources, where "Install in OBS" copies it from: cargo-packager 0.11.8 fills no
 # Contents/PlugIns, and it signs every Mach-O it finds in the bundle again, so the plugin ends up signed as a whole
-# bundle with the app's identity, hardened runtime and timestamp (and the app's entitlements, should it get any): that
+# bundle with the app's identity, hardened runtime and timestamp (the entitlements below stay the app's alone): that
 # signature, not the script's, ships (`codesign -dvvv` and `codesign --verify --strict` on the plugin in the app).
 # APPLE_KEYCHAIN_PROFILE (a notarytool keychain profile), or APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID, or APPLE_API_KEY,
 # APPLE_API_ISSUER, APPLE_API_KEY_PATH, in the environment have cargo-packager notarise and staple the app before it
 # makes the dmg, which it signs but doesn't notarise (untried); the tried way is notarytool on the dmg after packaging,
 # then stapler on the dmg and the app (README.md, macOS).
 [package.metadata.packager]
-product-name = "x5desk"
+product-name = "X5Desk"
 identifier = "io.github.anlumo.x5desk"
 description = "Desktop app for the Insta360 X5: player, camera control, live output, export"
 category = "Video"
@@ -56,6 +56,9 @@ formats = ["app", "dmg"]
 # the face detector's Core ML package (crate track) targets macOS 15
 minimum-system-version = "15.0"
 info-plist-path = "macos/Info.plist"
+# the location: macOS tells an app the names of Wi-Fi networks only with that permission, and Connect over Wi-Fi joins
+# the camera's by name (crate ble's `wlan`); under the hardened runtime macOS doesn't even ask the user without this key
+entitlements = "macos/entitlements.plist"
 signing-identity = "Developer ID Application: Andreas Monitzer (G96388C3P5)"
 # the Syphon output's (crate live's `syphon` opens it from Contents/Frameworks), symlinks kept
 frameworks = ["../../target/syphon/Syphon.framework"]

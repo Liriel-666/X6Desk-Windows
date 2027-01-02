@@ -11,7 +11,7 @@
 //!   `MACH_SEND_INVALID_DEST` on a send to it. No dead-name requests: the clients in one process share S's name.
 //!
 //! Copyright 2026 Andreas Monitzer. This file alone is available under the PolyForm Noncommercial License 1.0.0
-//! (as all of x5desk) or, at your option, the GNU General Public License, version 2 or any later version: the GPL'd
+//! (as all of X5Desk) or, at your option, the GNU General Public License, version 2 or any later version: the GPL'd
 //! OBS plugin (`crates/obs`) compiles it in. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR GPL-2.0-or-later
 //!
 //! [`Hdr`]: super::Hdr
@@ -346,7 +346,7 @@ impl Listener {
                 // a holder that died is still listed for a moment: its look-up gives no live port
                 BOOTSTRAP_NOT_PRIVILEGED | BOOTSTRAP_SERVICE_ACTIVE => {
                     if alive(&n) || t.elapsed() >= Duration::from_millis(50) {
-                        let m = "another x5desk serves OBS";
+                        let m = "another X5Desk serves OBS";
                         return Err(io::Error::new(io::ErrorKind::AddrInUse, m));
                     }
                     std::thread::sleep(Duration::from_millis(1));
@@ -426,7 +426,7 @@ impl Conn {
             0 | BOOTSTRAP_UNKNOWN_SERVICE => {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
-                    "x5desk isn't serving OBS",
+                    "X5Desk isn't serving OBS",
                 ));
             }
             _ => return Err(bs_fail("bootstrap_look_up", kr)),
@@ -561,7 +561,7 @@ impl Conn {
                         && m.msgh_remote_port == MACH_PORT_NULL;
                     if !ok {
                         destroy(b);
-                        return Err(bad("not an x5desk OBS message"));
+                        return Err(bad("not an X5Desk OBS message"));
                     }
                     h.iter_mut()
                         .zip(0..n)
@@ -570,7 +570,7 @@ impl Conn {
                 }
                 _ => {
                     destroy(b);
-                    return Err(bad("not an x5desk OBS message"));
+                    return Err(bad("not an X5Desk OBS message"));
                 }
             }
         }

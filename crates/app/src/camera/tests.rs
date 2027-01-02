@@ -201,16 +201,16 @@ fn headless(dest: PathBuf, q: dl::Shared) -> (Cam, Sender<Up>, Receiver<Cmd>) {
     Cam::headless(dest, q)
 }
 
-/// A connect over Wi-Fi (the address Bluetooth's station mode reported) goes to the worker only when the run reaches a
-/// real camera; a test-hook run without `realcam` sends nothing and says why.
+/// A connect over Wi-Fi, to the camera's address on its own network, goes to the worker only when the run reaches a real
+/// camera; a test-hook run without `realcam` sends nothing and says why.
 #[test]
 fn wifi_real() {
-    let ip = std::net::IpAddr::from([192, 168, 1, 57]);
+    let ip = std::net::IpAddr::from([192, 168, 42, 1]);
     for real in [false, true] {
         let q = Arc::new(Mutex::new(dl::Queue::load(None)));
         let (mut c, _up, cmd) = headless(dir("wifi"), q);
         c.real = real;
-        c.wifi(ip);
+        assert_eq!(c.wifi(), real);
         match (real, cmd.try_recv()) {
             (
                 true,
@@ -265,8 +265,7 @@ fn connect_press() {
 }
 
 /// The menus' modal state takes a question as drawn ([`Cam::asking`], over `drew_ask`, which the window clears before
-/// each pass's screens): a camera change's is one while it shows, and none while still asked on another place;
-/// Bluetooth's station-mode question likewise on the Link face, and none behind another face (the camera connected).
+/// each pass's screens): a camera change's is one while it shows, and none while still asked on another place.
 #[test]
 fn asking_drawn() {
     let q = Arc::new(Mutex::new(dl::Queue::load(None)));
@@ -287,14 +286,6 @@ fn asking_drawn() {
         "another place: asked, not shown"
     );
     c.ask = None;
-    let mut b = bt::Bt::new(&ctx, bt::off(), "client-id".into(), vec![]);
-    b.ask_join();
-    c.bt = Some(b);
-    pass(&mut c, &|c, ui| c.link(ui));
-    assert!(c.asking(), "the Link face: shown");
-    pass(&mut c, &|_, _| {});
-    let asked = c.bt.as_ref().is_some_and(bt::Bt::asking);
-    assert!(!c.asking() && asked, "another face: asked, not shown");
 }
 
 /// The header's Webcam Mode pill where its UVC capture doesn't run ([`crate::webcam::UVC`]: V4L2) is shown disabled,
@@ -1142,7 +1133,7 @@ fn ui_sim() {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
-            .with_title("x5desk camera test"),
+            .with_title("X5Desk camera test"),
         // no vsync: with the display off, presenting waits on a vblank that comes about once a second
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             surface: eframe::egui_wgpu::SurfaceConfig {
@@ -1168,7 +1159,7 @@ fn ui_sim() {
         busy: false,
     };
     eframe::run_native(
-        "x5desk camera test",
+        "X5Desk camera test",
         opts,
         Box::new(move |_| Ok(Box::new(ui))),
     )

@@ -11,7 +11,7 @@ option (`src/plates.rs`). It comes from [ankandrew/open-image-models][oim], rele
 sources on 2026-11-03.
 
 The app uses it under the user's decision of 2026-11-03 that non-commercially licensed dependencies are fine for
-x5desk. The points below are open questions, not settled answers. They matter mainly if the app or the model is ever
+X5Desk. The points below are open questions, not settled answers. They matter mainly if the app or the model is ever
 distributed or used commercially. This is not legal advice.
 
 ## 1. The weights have no licence of their own
@@ -55,7 +55,7 @@ GitHub shows no digest for the asset. We recorded our own sha256 values:
 - the download: `938a34ce868da69432fd5a872f24337b86e3dc8753426e16ae18163f615c2a2c`;
 - the cut file in this directory: `2104d7433b65dc49de4a215e652b6271c27371a0d2b96ff7843994769359bcf1`.
 
-## What this means for x5desk
+## What this means for X5Desk
 
 - **Personal, non-commercial use:** fine under the user's decision.
 - **If the app is ever distributed:**

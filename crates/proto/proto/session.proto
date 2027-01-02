@@ -1,4 +1,4 @@
-// Interface messages for talking to the X5 camera over USB, Wi-Fi and Bluetooth, written for x5desk for
+// Interface messages for talking to the X5 camera over USB, Wi-Fi and Bluetooth, written for X5Desk for
 // interoperability: authorization, the phone description and errors.
 syntax = "proto3";
 
@@ -32,11 +32,6 @@ message AuthNote {
 
 enum AuthOp {
   AUTH_OP_BLE = 0;
-}
-
-message Phone {
-  string maker = 2;
-  string os    = 4;
 }
 
 message Error {

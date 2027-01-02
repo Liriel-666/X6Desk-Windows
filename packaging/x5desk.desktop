@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=x5desk
+Name=X5Desk
 GenericName=360° Video Editor
 Comment=Play, edit and export Insta360 X5 recordings and control the camera
 Exec=x5desk %f

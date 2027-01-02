@@ -3,7 +3,7 @@
 //! and models of OBS 33's source (`Obs`) follow what the directory posts:
 //! - `pattern`: this binary again as a publisher (`X5_SYPHON_PUB`), each frame read back exact, in lockstep: straight
 //!   alpha, the right way up, BGRA, the frame just published (its number in its pixels).
-//! - `quit`: the app (cargo's x5desk, or `X5_SYPHON_APP`: a binary or an .app) under the test hook on a synthetic X5
+//! - `quit`: the app (cargo's X5Desk, or `X5_SYPHON_APP`: a binary or an .app) under the test hook on a synthetic X5
 //!   recording, paused: `view <sfx>` and `360 <sfx>` of app "x5desk" heard through the app's main run loop, the same
 //!   servers past the marks (7 s, 7 s after that) while watched; its quit (the screenshot hook's) clears the surfaces
 //!   the models keep, then retires the servers.
@@ -85,7 +85,7 @@ mod mac {
     /// The app's sources: name, size.
     const SRC: [(&str, u32, u32); 2] = [("view", 1920, 1080), ("360", 3840, 1920)];
     /// What Syphon lists the app as (the bundle's name and the binary's).
-    const APP: &str = "x5desk";
+    const APP: [&str; 2] = ["X5Desk", "x5desk"];
     /// 'BGRA'
     const BGRA: u32 = 0x42475241;
 
@@ -537,7 +537,7 @@ mod mac {
             let ds = SRC.map(|(s, ..)| self.find(&t.name(s, run), 120.0, k));
             for d in &ds {
                 let (n, a) = syphon::names(d).unwrap();
-                assert_eq!(a, APP, "{n}: the app's name");
+                assert!(APP.contains(&a.as_str()), "{n}: the app's name: {a}");
             }
             self.obs = ds
                 .iter()

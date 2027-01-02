@@ -1574,7 +1574,7 @@ fn real_frames() {
     );
     let mark = Overlay::new(
         &g.cx,
-        &Image::text("x5desk · 2026", 64.0, [255, 255, 255, 200]),
+        &Image::text("X5Desk · 2026", 64.0, [255, 255, 255, 200]),
         Place::Sphere {
             yaw: 20.0,
             pitch: -20.0,

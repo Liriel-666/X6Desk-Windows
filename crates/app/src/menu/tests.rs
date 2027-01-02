@@ -152,19 +152,19 @@ fn table() {
     for i in &real {
         assert!(i.cmd().is_none_or(|c| ALL.contains(&norm(c))), "{}", i.id);
     }
-    // the app menu: About, Settings…, Services, Hide x5desk, Hide Others, Show All, Quit x5desk, Quit last
+    // the app menu: About, Settings…, Services, Hide X5Desk, Hide Others, Show All, Quit X5Desk, Quit last
     let app: Vec<&str> = (BAR[0].items.iter())
         .filter(|i| i.run != Do::Sep)
         .map(|i| i.title)
         .collect();
     let want = [
-        "About x5desk",
+        "About X5Desk",
         "Settings…",
         "Services",
-        "Hide x5desk",
+        "Hide X5Desk",
         "Hide Others",
         "Show All",
-        "Quit x5desk",
+        "Quit X5Desk",
     ];
     assert_eq!(app, want);
     let ids: Vec<&str> = BAR.iter().map(|m| m.id).collect();
@@ -202,7 +202,7 @@ fn table() {
     for i in &real {
         for (n, w) in i.title.split(' ').enumerate() {
             let c = w.chars().next().unwrap();
-            let ok = c.is_uppercase() || w == "x5desk" || (n > 0 && small.contains(&w));
+            let ok = c.is_uppercase() || (n > 0 && small.contains(&w));
             assert!(ok, "{}: {w}", i.title);
         }
     }
@@ -566,7 +566,7 @@ fn appkit_text() {
 /// Help's keys as macOS's bar holds them (`relabel_keys`, the table's key and the one AppKit holds, key by key): a
 /// layout's localised first key (French, as the spike saw), the second keys kept; a localised hidden second key
 /// (Austrian's Cmd-* and Swedish's Cmd-` for Zoom In's Cmd-=, as the spike saw), the first kept; the table's where
-/// AppKit kept the key (in another case), blanked it (x5desk Help on a US layout) or gave it a mask of its own (as it
+/// AppKit kept the key (in another case), blanked it (X5Desk Help on a US layout) or gave it a mask of its own (as it
 /// gives an item of `toggleFullScreen:` Fn-F).
 #[test]
 fn relabel() {

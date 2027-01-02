@@ -1,4 +1,4 @@
-//! macOS: our OBS plugin, `x5desk-obs.plugin`, which x5desk.app carries signed, and its copy in OBS's plugin folder
+//! macOS: our OBS plugin, `x5desk-obs.plugin`, which X5Desk.app carries signed, and its copy in OBS's plugin folder
 //! (`~/Library/Application Support/obs-studio/plugins`). The OBS card says whether OBS has it and of which build
 //! (CFBundleVersion), and installs it: a copy without quarantine beside the old one, swapped in by renames, so a signed
 //! binary OBS has mapped is never written in place. Reading the state and the copy run on threads of their own, never
@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The bundle's name, in x5desk.app and in OBS's plugin folder.
+/// The bundle's name, in X5Desk.app and in OBS's plugin folder.
 pub const BUNDLE: &str = "x5desk-obs.plugin";
 /// The script that builds it (a dev run's card names it).
 pub const SCRIPT: &str = "packaging/macos/obs-plugin.sh";
@@ -36,7 +36,7 @@ pub fn dev() -> PathBuf {
         .join(BUNDLE)
 }
 
-/// The plugin x5desk carries: in x5desk.app's Contents/PlugIns, then its Contents/Resources (the binary is in
+/// The plugin X5Desk carries: in X5Desk.app's Contents/PlugIns, then its Contents/Resources (the binary is in
 /// Contents/MacOS), then at `$X5DESK_OBS_PLUGIN` (a .plugin), then where the script builds it ([`dev`]); the first
 /// that has an Info.plist.
 pub fn ours() -> Option<PathBuf> {
@@ -114,10 +114,10 @@ fn xml(s: &str, key: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_owned())
 }
 
-/// What OBS has of the plugin x5desk carries; the versions as the card names them.
+/// What OBS has of the plugin X5Desk carries; the versions as the card names them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
-    /// x5desk carries none: a dev run without the script's bundle
+    /// X5Desk carries none: a dev run without the script's bundle
     None,
     /// OBS hasn't it; ours is this version
     Missing(String),
@@ -127,7 +127,7 @@ pub enum State {
     Outdated(String, String),
 }
 
-/// `ours` (None: x5desk carries none) against OBS's copy at `theirs`, by their builds; a bundle without a version has
+/// `ours` (None: X5Desk carries none) against OBS's copy at `theirs`, by their builds; a bundle without a version has
 /// "?", never current.
 pub fn state(ours: Option<&Path>, theirs: &Path) -> State {
     let Some(o) = ours else {
@@ -149,7 +149,7 @@ pub fn state(ours: Option<&Path>, theirs: &Path) -> State {
 static RUNS: AtomicU64 = AtomicU64::new(0);
 
 /// Copies `ours` to `theirs`, in OBS's plugin folder (made if missing): `ditto --noqtn` into a sibling, its quarantine
-/// removed (a quarantined x5desk.app's would make macOS refuse the plugin), then the old bundle renamed aside, the new
+/// removed (a quarantined X5Desk.app's would make macOS refuse the plugin), then the old bundle renamed aside, the new
 /// one renamed into place and the old one removed. A signed binary OBS has mapped is never written in place. On an
 /// error the sibling goes and OBS's copy stays as it was; what earlier installs left (killed midway) goes first.
 pub fn install(ours: &Path, theirs: &Path) -> Result<(), String> {
@@ -213,7 +213,7 @@ fn left(name: &str) -> Option<i32> {
     pid.parse().ok().filter(|&p| p > 0)
 }
 
-/// Removes in `dir` what installs of processes now gone left ([`left`]); another running x5desk's is left alone.
+/// Removes in `dir` what installs of processes now gone left ([`left`]); another running X5Desk's is left alone.
 fn tidy(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -323,7 +323,7 @@ pub fn line(s: &State) -> (String, Option<&'static str>) {
         ),
         State::Outdated(have, ours) => (
             tr!(
-                "OBS has {file} {have}; this x5desk carries {ours}",
+                "OBS has {file} {have}; this X5Desk carries {ours}",
                 file = BUNDLE,
                 have,
                 ours
@@ -488,7 +488,7 @@ impl Plug {
                 let (src, dest) = (how.paths)();
                 let done = match (&src, &dest) {
                     (Some(s), Some(d)) => (how.copy)(s, d).map(|()| (how.pids)()),
-                    (None, _) => Err(t("x5desk carries no OBS plugin").to_owned()),
+                    (None, _) => Err(t("X5Desk carries no OBS plugin").to_owned()),
                     (_, None) => Err(t("No home folder (HOME) for OBS's plugins").to_owned()),
                 };
                 let st = dest.as_deref().map(|d| state(src.as_deref(), d));

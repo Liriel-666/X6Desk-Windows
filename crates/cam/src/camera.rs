@@ -9,8 +9,7 @@
 //!
 //! The album can show a mounted card instead (`disk`: the X5 in USB mass-storage mode, or its card in a reader): the
 //! worker watches the mount table, lists the card's DCIM with the same grouping, reads thumbnails from the trailers,
-//! and imports through the download queue. A camera that joined the user's network (station mode) connects over
-//! Wi-Fi.
+//! and imports through the download queue. Over Wi-Fi the camera connects on its own network ([`Cmd::Wifi`]).
 //!
 //! Another host on the same worker (an agents' host beside the app's screens) gets copies of every report
 //! ([`Cmd::Tee`]), runs its own download queue beside the app's ([`Cmd::Lane`]; one camera transfer at a time across
@@ -59,7 +58,7 @@ pub struct Tap {
     pub frames: Option<mpsc::SyncSender<link::Frame>>,
     pub lost: Arc<AtomicU64>,
     pub notes: Option<NoteFn>,
-    /// x5desk's window waits for its agents' host to take the endpoint over (`mcp::window`): a camera plugged in for
+    /// X5Desk's window waits for its agents' host to take the endpoint over (`mcp::window`): a camera plugged in for
     /// the app is not connected on its own meanwhile; once this is cleared the worker connects it as the plug would
     /// have (its clock set), if still wanted
     pub defer: bool,
@@ -129,7 +128,7 @@ pub enum Cmd {
     Connect {
         clock: bool,
     },
-    /// x5desk's window's look at the camera's USB claim (`mcp::window`): a [`Cmd::Connect`] with the clock that says
+    /// X5Desk's window's look at the camera's USB claim (`mcp::window`): a [`Cmd::Connect`] with the clock that says
     /// nothing until it got past the claim ([`SHY`]: no Connecting before), nor notes a refusal because another
     /// process holds the camera ([`Info::held`]; the window says why); any other outcome is a connect's.
     Claim,
@@ -166,7 +165,7 @@ pub enum Cmd {
     Watch(disk::Watch),
     /// The album's source: a mounted card, or the camera.
     Source(Option<PathBuf>),
-    /// Connect over Wi-Fi to the camera at `ip` with client id `id` (station mode); `clock` as for
+    /// Connect over Wi-Fi to the camera at `ip` with client id `id`; `clock` as for
     /// [`Cmd::Connect`].
     Wifi {
         ip: IpAddr,
@@ -798,7 +797,7 @@ impl W {
                 self.connect(self.sync)
             }
         }
-        // the connect the plug would have made, once x5desk's window's takeover no longer defers it
+        // the connect the plug would have made, once X5Desk's window's takeover no longer defers it
         if self.deferred && !self.tap.lock().unwrap().defer {
             self.deferred = false;
             if self.info.plug == Some(Plug::App) && self.auto.load(Relaxed) {
@@ -873,7 +872,7 @@ impl W {
                 self.info();
                 if p == Plug::App && self.cam.is_none() && self.auto.load(Relaxed) {
                     if self.tap.lock().unwrap().defer {
-                        // x5desk's window's agents' host takes the endpoint over first: the camera may be held by
+                        // X5Desk's window's agents' host takes the endpoint over first: the camera may be held by
                         // the host it takes over from, which lets go of it then (a refused claim is not retried);
                         // a connect opening stands for this one, as the plug's would not start beside it
                         self.deferred |= self.opening.is_none()
@@ -1049,6 +1048,9 @@ impl W {
                     self.retry = Some(Instant::now() + Duration::from_secs(5))
                 }
                 let m = match e {
+                    Error::Silent(_) if self.info.net => {
+                        format!("the camera took the Wi-Fi connection but does not answer ({e})")
+                    }
                     Error::Silent(_) => format!(
                         "the X5 is in app mode but does not answer ({e}): it may be asleep or hung. Wake it with \
                          its power button, or unplug and replug it, then press Connect"
@@ -1405,7 +1407,7 @@ impl W {
             };
             if !busy.is_empty() {
                 let s = format!(
-                    "delete: x5desk's window is downloading {busy:?} (its user's downloads): delete them once they \
+                    "delete: X5Desk's window is downloading {busy:?} (its user's downloads): delete them once they \
                      are done there; nothing deleted"
                 );
                 return no(self, s);

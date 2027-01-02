@@ -5,7 +5,7 @@
 //! its main files), the backend's check of the source, and once the GPU is up its limits. Then the job is reserved:
 //! the record saved before its `.part` exists, the `.part` made new at the first free name and its identity saved, the
 //! job kept in `runs`; it goes to its lane at once when the GPU is up, else it is parked for the host's start task.
-//! An export of a host of x5desk's window waits instead while the window encodes (`host::Attach::encoding`: its
+//! An export of a host of X5Desk's window waits instead while the window encodes (`host::Attach::encoding`: its
 //! `window_encoding` phase says what), and the poller submits it once the window is done ([`release`]). Every reader
 //! reads the record ([`crate::renders`]): its end, or the poller's snapshot of the run, never the backend. A done
 //! still answers with a preview image made from its file ([`preview`]).
@@ -59,7 +59,7 @@ const SHUT: &str = "the host is shutting down";
 
 /// What a host whose jobs are in memory only answers.
 const MEMORY: &str =
-    "another x5desk host holds the jobs file: GPU tools need it to clean up after a crash";
+    "another X5Desk host holds the jobs file: GPU tools need it to clean up after a crash";
 
 /// The fields only one of the tools takes.
 const STILL_ONLY: [&str; 4] = ["time_s", "jpeg_quality", "noise_reduction", "wait_s"];
@@ -364,7 +364,7 @@ pub(crate) fn gpu_st(r: &dyn Render) -> GpuSt {
 }
 
 /// What the GPU tools answer while the GPU can't be used; none while it is up, off, starting, or its retry is due.
-/// `win`: a host of x5desk's window, whose render worker a lost device retires (the next GPU call starts another).
+/// `win`: a host of X5Desk's window, whose render worker a lost device retires (the next GPU call starts another).
 fn unusable(st: &GpuSt, win: bool) -> Option<String> {
     match st {
         GpuSt::Failed {
@@ -384,7 +384,7 @@ fn unusable(st: &GpuSt, win: bool) -> Option<String> {
             ))
         }
         GpuSt::Dead(why) if win => Some(format!(
-            "the GPU device was lost ({why}); x5desk's GPU worker for agents that had it ends, the next GPU call \
+            "the GPU device was lost ({why}); X5Desk's GPU worker for agents that had it ends, the next GPU call \
              starts another"
         )),
         GpuSt::Dead(why) => Some(format!(
@@ -515,7 +515,7 @@ fn view(v: &ViewArgs, c: &Catalog) -> Result<RView, String> {
         None => c
             .projections
             .first()
-            .ok_or("this x5desk has no flat views")?,
+            .ok_or("this X5Desk has no flat views")?,
     };
     let dewarp = v.dewarp.unwrap_or(true);
     if let Some(l) = lens
@@ -726,7 +726,7 @@ fn want(kind: RKind, a: &Ask, c: &Catalog) -> Result<Want, String> {
         _ => true,
     };
     if asks && c.blur.is_empty() {
-        return Err("blur: this x5desk has none".into());
+        return Err("blur: this X5Desk has none".into());
     }
     let pick = |s: &String| {
         named(&c.blur, s)
@@ -1030,7 +1030,7 @@ fn source(sh: &Shared, path: &str) -> Result<Vec<PathBuf>, String> {
         }
         "mp4" => {
             return Err(format!(
-                "{path}: an .mp4 has no Insta360 trailer (x5desk's own exports neither): give the camera's .insv"
+                "{path}: an .mp4 has no Insta360 trailer (X5Desk's own exports neither): give the camera's .insv"
             ));
         }
         _ => {}
@@ -1264,7 +1264,7 @@ fn shown_catalog(c: &Catalog, gpu: Value, raft: Option<&str>, blur: Option<&str>
         "cost": "the pass decodes the span again and comes before the first frame; the server's first blur loads the \
                  detectors",
     });
-    if let Some(w) = (c.blur.is_empty().then_some("this x5desk has none"))
+    if let Some(w) = (c.blur.is_empty().then_some("this X5Desk has none"))
         .or(raft)
         .or(blur)
     {
@@ -1366,7 +1366,7 @@ fn shown_catalog(c: &Catalog, gpu: Value, raft: Option<&str>, blur: Option<&str>
                          pair), under a read root; an .lrv or a _10_ file renders from the .insv beside it",
             "refused": {
                 ".lrv alone": "the camera's proxy: album_download without proxy fetches the .insv",
-                ".mp4": "no Insta360 trailer (x5desk's own exports too)",
+                ".mp4": "no Insta360 trailer (X5Desk's own exports too)",
                 ".insp/.jpg/.dng": "photos: later",
                 "camera items": "album_download them first",
             },
@@ -1494,7 +1494,7 @@ fn reserve(
     if sh.yielding.load(Relaxed) {
         return Err(sh.gone().into());
     }
-    // nor while x5desk's window waits for this host's jobs (a call past its first check then; the lease's lock is a
+    // nor while X5Desk's window waits for this host's jobs (a call past its first check then; the lease's lock is a
     // leaf)
     if sh.leased().is_some() {
         return Err(crate::host::LEASED.into());
@@ -1624,10 +1624,10 @@ fn reserve(
 
 /// Submits job `h` to its lane, the device's limits checked first (it may have parked before the GPU was up; one
 /// that took RAFT by default on a GPU without it is checked again without). One cancelled before (job_cancel, the
-/// host's end) ends cancelled and never reaches its lane; an export while x5desk's window encodes waits ([`hold`]);
+/// host's end) ends cancelled and never reaches its lane; an export while X5Desk's window encodes waits ([`hold`]);
 /// else its run is kept in `runs` (read as queued until the poller reads it), cancelled at once when a cancel came
 /// meanwhile or, headless, the device was lost meanwhile ([`Shared::lost`]'s mark); a refusal or a panic fails the
-/// job, its `.part` settled. A host of x5desk's window ([`cut`]): one whose cancel came (job_cancel, the host's end,
+/// job, its `.part` settled. A host of X5Desk's window ([`cut`]): one whose cancel came (job_cancel, the host's end,
 /// which ends its render worker, so its calls fail) ends cancelled as soon as it is seen, also when the submit then
 /// fails.
 async fn submit(sh: &Arc<Shared>, h: String, p: Box<Parked>, i: &GpuInfo) -> Result<(), String> {
@@ -1736,7 +1736,7 @@ async fn submit(sh: &Arc<Shared>, h: String, p: Box<Parked>, i: &GpuInfo) -> Res
     Ok(())
 }
 
-/// Job `h`'s end on a host of x5desk's window when a cancel came for it (job_cancel; the host's end: cancelled as it
+/// Job `h`'s end on a host of X5Desk's window when a cancel came for it (job_cancel; the host's end: cancelled as it
 /// says); none: it goes on. A headless host's in-process engine fails a submit only for real, so it keeps its failure
 /// (none here).
 fn cut(sh: &Shared, h: &str) -> Option<End> {
@@ -1749,12 +1749,12 @@ fn cut(sh: &Shared, h: &str) -> Option<End> {
     })
 }
 
-/// What a held-back export's record says while x5desk's window encodes `what`.
+/// What a held-back export's record says while X5Desk's window encodes `what`.
 pub(crate) fn encoding(what: &str) -> String {
-    format!("x5desk's window is encoding: {what}")
+    format!("X5Desk's window is encoding: {what}")
 }
 
-/// Export `h` waits while x5desk's window encodes `what` ([`LiveSt::Waiting`]): its `.part` kept, its record saying
+/// Export `h` waits while X5Desk's window encodes `what` ([`LiveSt::Waiting`]): its `.part` kept, its record saying
 /// so; settled cancelled at once when a cancel came meanwhile, gone when the host's end took it. A lost device's mark
 /// of it while it was being submitted let go of: it never reached that device.
 fn hold(sh: &Shared, h: &str, p: Box<Parked>, what: &str) {
@@ -1774,7 +1774,7 @@ fn hold(sh: &Shared, h: &str, p: Box<Parked>, what: &str) {
     jobs.r.waits.insert(h.into(), w);
 }
 
-/// The poller's look at the exports held back while x5desk's window encodes: what it encodes kept current in their
+/// The poller's look at the exports held back while X5Desk's window encodes: what it encodes kept current in their
 /// records; once it is done, each submitted in the order they came (the GPU up), else parked for the start task (the
 /// window's render worker may have ended meanwhile, idle); none still waiting by then (cancelled meanwhile): nothing
 /// said, no start.
@@ -1831,7 +1831,7 @@ pub(crate) fn release(sh: &Arc<Shared>, r: &Arc<dyn Render>) {
         return;
     }
     sh.log
-        .line("x5desk's window no longer encodes: the exports that waited go on");
+        .line("X5Desk's window no longer encodes: the exports that waited go on");
     if !ready {
         if !sh.starting.swap(true, Relaxed) {
             tokio::spawn(starter(sh.clone()));
@@ -2155,7 +2155,7 @@ fn told(k: RKind, p: &RProg) -> String {
             m
         }
         Some("gpu_starting") => "starting the GPU".into(),
-        Some("window_encoding") => "x5desk's window is encoding".into(),
+        Some("window_encoding") => "X5Desk's window is encoding".into(),
         Some("waiting") => "waiting for the renders before it".into(),
         Some("setting_up") => "setting up".into(),
         Some("compiling") => {
@@ -2234,7 +2234,7 @@ impl Conn {
         // a record knows its file by the identity `create` saw, which FAT and exFAT change (macOS: as it is written)
         if media::part::fat(&dir) {
             return Err(format!(
-                "{}: on FAT or exFAT, whose file numbers can change while a file is written: x5desk can't \
+                "{}: on FAT or exFAT, whose file numbers can change while a file is written: X5Desk can't \
                  keep track of renders there",
                 paths::shown(&dir)
             ));
@@ -2755,11 +2755,11 @@ pub(crate) mod tests {
         for (b, w) in [
             (
                 BlurArg::All(true),
-                Err("blur: this x5desk has none".to_string()),
+                Err("blur: this X5Desk has none".to_string()),
             ),
             (
                 BlurArg::Many(vec!["faces".into()]),
-                Err("blur: this x5desk has none".into()),
+                Err("blur: this X5Desk has none".into()),
             ),
             (BlurArg::All(false), Ok(vec![])),
             (BlurArg::Many(vec![]), Ok(vec![])),
@@ -4820,7 +4820,7 @@ pub(crate) mod tests {
     }
 
     /// The window's Stop cancels an attached host's render as `job_cancel` does; the renders of a host attached to
-    /// x5desk's window end with the window's: cancelled, "x5desk's window closed", no file left.
+    /// X5Desk's window end with the window's: cancelled, "X5Desk's window closed", no file left.
     #[tokio::test(flavor = "multi_thread")]
     async fn window_closed() {
         let f = fake();

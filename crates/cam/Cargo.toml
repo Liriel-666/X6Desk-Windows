@@ -27,9 +27,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFString"] }
 objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "libc"] }
 
-# the IANA name of Windows' zone, from its calendar (`camera::clock`); already in the tree through chrono
+# the IANA name of Windows' zone, from its calendar (`camera::clock`; already in the tree through chrono), and
+# QueryPerformanceCounter (`mono`)
 [target.'cfg(windows)'.dependencies]
 iana-time-zone = "0.1.65"
+windows-sys = { version = "0.61", features = ["Win32_System_Performance"] }
 
 [dev-dependencies]
 link = { workspace = true, features = ["sim"] }

@@ -485,7 +485,7 @@ fn stereo_of_one_and_two() {
     }
 }
 
-/// A box x5desk does not take plays W from the channel its map names first: a four-channel track (the workspace
+/// A box X5Desk does not take plays W from the channel its map names first: a four-channel track (the workspace
 /// encoder's elements joined) with a box that puts W in channel 1 gives [c1, c1] through `Aac::of`, bit-exact with
 /// `decode()`. A two-channel track (500 and 700 Hz) with that box plays as decoded through `Aac::of`: the box ignored,
 /// as before any consumer read it. A layout set by hand past the channels plays the last one.

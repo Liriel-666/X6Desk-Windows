@@ -6,13 +6,13 @@
 //!   `read,local,camera`). `X5DESK_TEST` likewise uses no endpoint, and without `--sim` keeps the agent
 //!   folder and log in a temp dir (`Opts::dir`: a real camera, so `X5DESK_MCP_TIERS` gives at most `read,local`; with
 //!   its token `realcam` only, else none: `Opts::nocam`, no USB bus, mount table or connect), with its token
-//!   `mcp-dir=<dir>` in `<dir>`, which several processes (x5desk's window's `agents=` too) share, its tiers then from
+//!   `mcp-dir=<dir>` in `<dir>`, which several processes (X5Desk's window's `agents=` too) share, its tiers then from
 //!   `<dir>/mcp` as a host reads its tiers file (the window test's real-X5 run, `X5_CAMERA_WINDOW`); its token
 //!   `mcp-print` prints a line through `println!` before serving, which the guard sends to stderr; with `--sim`, its
 //!   token `mcp-sim-dir` keeps the simulated camera's dirs in `$TMPDIR/x5desk-mcp-<pid>` (process tests read the agent
-//!   folder after the end), `mcp-sim-dir=<dir>` in `<dir>`, which several processes (x5desk's window's `msim=` too)
+//!   folder after the end), `mcp-sim-dir=<dir>` in `<dir>`, which several processes (X5Desk's window's `msim=` too)
 //!   share: one camera (`sim`'s `usb.lock`), one fake card (`sim::ALBUM`) and one kept state; `mcp-sim-rate=<MB/s>`
-//!   the simulated camera's rate per tunnel connection. Once its host yielded to x5desk's window while its backend
+//!   the simulated camera's rate per tunnel connection. Once its host yielded to X5Desk's window while its backend
 //!   holds a GPU device (`front::Elect::restarts`, unix), the process starts itself again (`exec`: its pid, stdio and
 //!   arguments), handing over the client's handshake, what stdin's reader took and nobody passed on, and the
 //!   protocol's stdout (`X5DESK_MCP_AGAIN`; stdout itself stays stderr's), so the device goes with the old image (every
@@ -29,7 +29,7 @@
 //!   before it opens the device itself, passing over the adapters the host skips (`render::Adapter` as JSON): a
 //!   [`trying`] line on stdout before it touches each adapter, then [`gpu_check`]'s line. It ends at stdin's EOF (its
 //!   parent gone) and after 25 s.
-//! - `x5desk mcp render-worker` (not in the usage): the helper child that renders for a host of x5desk's window
+//! - `x5desk mcp render-worker` (not in the usage): the helper child that renders for a host of X5Desk's window
 //!   (`remote::Remote` starts it), so a GPU fault in agents' work never reaches the window. The stdout guard first,
 //!   then the app's backend behind `worker`'s protocol: JSON lines on stdin and stdout, `"v": 1` in each, its own
 //!   `gpu-check` child for the self-test; driver prints on stderr, which the parent passes on to its host's log. It
@@ -67,11 +67,11 @@ const USAGE: &str = "\
 usage: x5desk mcp [--sim] [--tiers <tiers>] [--allow-dir <dir>]... [--gpu <gpu>]  serve MCP on stdin and stdout
        x5desk mcp enable --tiers <tiers>  enable tiers for agents (replaces the enabled set)
        x5desk mcp disable                 turn every tier off
-       x5desk mcp --print-config          how to add x5desk to Claude Code and Claude Desktop
+       x5desk mcp --print-config          how to add X5Desk to Claude Code and Claude Desktop
        x5desk mcp --gpu list              the GPUs, with what they decode and encode
 <tiers>: a comma list of read, local, camera, delete, untested, player (the last three only by their names); when
-         serving, --tiers only narrows. untested: modes and settings x5desk has not run on an X5; player: the
-         x5desk window's Viewer (open, seek, play, view, its picture), only while the window is open
+         serving, --tiers only narrows. untested: modes and settings X5Desk has not run on an X5; player: the
+         X5Desk window's Viewer (open, seek, play, view, its picture), only while the window is open
 <gpu>:   the GPU stills and exports run on: its index in --gpu list or a part of its name (radeon, 4090); without
          --gpu, the faster one
 ";
@@ -213,18 +213,18 @@ fn refused(exe: &Path) -> Option<String> {
     let s = exe.to_string_lossy();
     if s.contains("/AppTranslocation/") {
         Some(format!(
-            "{s}: macOS runs this x5desk from a temporary copy (App Translocation, a downloaded app not moved yet): \
-             move x5desk.app to /Applications in Finder, open it from there once, then run \
-             /Applications/x5desk.app/Contents/MacOS/x5desk mcp --print-config"
+            "{s}: macOS runs this X5Desk from a temporary copy (App Translocation, a downloaded app not moved yet): \
+             move X5Desk.app to /Applications in Finder, open it from there once, then run \
+             /Applications/X5Desk.app/Contents/MacOS/x5desk mcp --print-config"
         ))
     } else if s.starts_with("/Volumes/") {
         Some(format!(
-            "{s}: x5desk runs from a disk image or another volume: copy x5desk.app to /Applications, then run \
-             /Applications/x5desk.app/Contents/MacOS/x5desk mcp --print-config"
+            "{s}: X5Desk runs from a disk image or another volume: copy X5Desk.app to /Applications, then run \
+             /Applications/X5Desk.app/Contents/MacOS/x5desk mcp --print-config"
         ))
     } else if s.contains("/.mount_") || s.contains("/appimage_extracted_") {
         Some(format!(
-            "{s}: x5desk runs from its AppImage's mount, which goes when it ends: run the AppImage file itself with \
+            "{s}: X5Desk runs from its AppImage's mount, which goes when it ends: run the AppImage file itself with \
              mcp --print-config"
         ))
     } else {
@@ -439,7 +439,7 @@ fn worker_cmd(b: Backend) -> i32 {
     quit(code)
 }
 
-/// The `gpu-check` child's executable (and the render worker's, x5desk's window's): this one (Linux by
+/// The `gpu-check` child's executable (and the render worker's, X5Desk's window's): this one (Linux by
 /// /proc/self/exe, which still names it once the file is replaced or gone).
 pub fn exe() -> Option<PathBuf> {
     match cfg!(target_os = "linux") {
@@ -466,7 +466,7 @@ fn nocam(test: Option<&str>, sim: bool) -> bool {
 }
 
 /// A test-hook host without `--sim`: its agent folder, log and kept files in `mine` (this process's), or with the
-/// token `mcp-dir=<dir>` in that dir, which several processes share (x5desk's window's `agents=` too), and then its
+/// token `mcp-dir=<dir>` in that dir, which several processes share (X5Desk's window's `agents=` too), and then its
 /// tiers from `<dir>/mcp` as a host reads its tiers file (the environment gives a real camera at most `read,local`;
 /// the file, the test's own, as `x5desk mcp enable` writes one, may give more). None for the others.
 fn hook_dir(
@@ -958,7 +958,7 @@ const HANDOVER: u32 = 1;
 #[cfg(unix)]
 const AGAIN: &str = "X5DESK_MCP_AGAIN";
 
-/// What a front hands the process it starts again after its host yielded to x5desk's window (`front::Elect::restarts`:
+/// What a front hands the process it starts again after its host yielded to X5Desk's window (`front::Elect::restarts`:
 /// the same pid, stdio and arguments, without the GPU device): the client's handshake, the lines stdin's reader took
 /// and nobody passed on, the line under way. In an unlinked temp file whose descriptor `X5DESK_MCP_AGAIN` names.
 #[derive(serde::Serialize, serde::Deserialize, Default, Debug, PartialEq)]
@@ -1430,7 +1430,7 @@ pub(crate) mod tests {
         assert_eq!(fl, libc::FD_CLOEXEC);
     }
 
-    /// No start again once the executable's path names another file than at the start (macOS: x5desk updated in
+    /// No start again once the executable's path names another file than at the start (macOS: X5Desk updated in
     /// place): said, and nothing exec'd (the file here is not executable, so an exec would fail otherwise).
     #[cfg(unix)]
     #[test]
@@ -1769,14 +1769,14 @@ pub(crate) mod tests {
     fn print_config() {
         assert!(
             refused(Path::new(
-                "/Volumes/x5desk/x5desk.app/Contents/MacOS/x5desk"
+                "/Volumes/X5Desk/X5Desk.app/Contents/MacOS/x5desk"
             ))
             .is_some()
         );
-        let tr = "/private/var/folders/x/T/AppTranslocation/ABC/d/x5desk.app/Contents/MacOS/x5desk";
+        let tr = "/private/var/folders/x/T/AppTranslocation/ABC/d/X5Desk.app/Contents/MacOS/x5desk";
         assert!(refused(Path::new(tr)).unwrap().contains("Translocation"));
         assert_eq!(
-            refused(Path::new("/Applications/x5desk.app/Contents/MacOS/x5desk")),
+            refused(Path::new("/Applications/X5Desk.app/Contents/MacOS/x5desk")),
             None
         );
         // AppImages are Linux's

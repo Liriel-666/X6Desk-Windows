@@ -128,11 +128,10 @@ pub mod dmabuf {
 
 #[cfg(not(target_os = "macos"))]
 pub mod obs {
-    use std::{io, path::{Path, PathBuf}};
-    #[cfg(unix)]
-    use std::os::fd::BorrowedFd;
-    #[cfg(windows)]
-    type BorrowedFd<'a> = &'a std::fs::File;
+    use std::{
+        io,
+        path::{Path, PathBuf},
+    };
 
     pub const HOLD: usize = 4;
     pub const BT601: u32 = 1;

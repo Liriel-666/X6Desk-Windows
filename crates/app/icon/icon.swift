@@ -1,4 +1,4 @@
-// x5desk's app icon: two fisheye lens discs on a graphite body. The front lens (cool coating) faces the viewer; the
+// X5Desk's app icon: two fisheye lens discs on a graphite body. The front lens (cool coating) faces the viewer; the
 // back lens (warm coating) is turned away, foreshortened and partly hidden: the two halves of a 360-degree capture.
 // CoreGraphics only, sRGB output, on the macOS icon grid (824 px body in 1024). A build tool, not run by cargo (needs
 // Xcode's actool); what it writes is checked in:

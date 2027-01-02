@@ -8,7 +8,7 @@
 //! no lock of mcp held.
 //! A blurred job ([`Plan::blur`]) runs its detection pass first ([`Phase::Detecting`], the frames it searched in
 //! [`RunSt::Running`]) and ends done with what it found ([`Found`]). The plain data crosses a process boundary too: a
-//! host of x5desk's window renders through `remote::Remote`, which hands every call to `x5desk mcp render-worker`
+//! host of X5Desk's window renders through `remote::Remote`, which hands every call to `x5desk mcp render-worker`
 //! (`worker`) as a JSON line, so the requests, plans, states and the GPU's info are serde.
 
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,8 @@ use std::{
     time::Duration,
 };
 
-/// What a GPU tool answers when this x5desk has no backend.
-pub const NO_GPU: &str = "this x5desk has no GPU tools (Windows: later)";
+/// What a GPU tool answers when this X5Desk has no backend.
+pub const NO_GPU: &str = "this X5Desk has no GPU tools (Windows: later)";
 
 /// What a strict export's failure says of a source picture that could not be decoded (crate export's words, which
 /// the app's tests hold to): mcp names `allow_frozen` after it.
@@ -86,11 +86,11 @@ pub trait Render: Send + Sync + 'static {
     /// cancelled, their `.part`s left as a crash leaves them) and starts none after it. The in-process engine keeps
     /// its device and lanes: nothing.
     fn end(&self, _bound: Duration) {}
-    /// Calls may start the backend's process again after [`Render::end`]: x5desk's window's next host gets the same
+    /// Calls may start the backend's process again after [`Render::end`]: X5Desk's window's next host gets the same
     /// backend (one that ended before it served: its camera another process's). Quick. The in-process engine: nothing.
     fn reopen(&self) {}
     /// Whether the backend holds a GPU device in this process, which only the process's end lets go of: the in-process
-    /// engine keeps its device for good once it opened one. A front whose host yielded to x5desk's window then starts
+    /// engine keeps its device for good once it opened one. A front whose host yielded to X5Desk's window then starts
     /// its process again (`front`). Called once that host ended: it may wait a few seconds for a GPU start under way
     /// (halted by the host's end) to end. A backend with a process of its own: false.
     fn held(&self) -> bool {
@@ -161,7 +161,7 @@ pub enum RunSt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
-    /// an export held back by its host before its lane while x5desk's window encodes (the job's record says what);
+    /// an export held back by its host before its lane while X5Desk's window encodes (the job's record says what);
     /// never a backend's, never stuck
     Waiting,
     /// the blur pass: source frames searched for faces and plates (`RunSt::Running::searched`)
@@ -485,11 +485,11 @@ pub struct Catalog {
     pub wind: Range,
     pub adjust: Vec<Adjust>,
     pub projections: Vec<Projection>,
-    /// the app's Viewer's lens presets (none: this x5desk offers none)
+    /// the app's Viewer's lens presets (none: this X5Desk offers none)
     #[serde(default)]
     pub lenses: Vec<Lens>,
     pub still: Still,
-    /// what `blur` takes (none: this x5desk has no blur)
+    /// what `blur` takes (none: this X5Desk has no blur)
     #[serde(default)]
     pub blur: Vec<Named>,
     /// a blur pass searches every this many source frames

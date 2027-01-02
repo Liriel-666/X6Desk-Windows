@@ -21,7 +21,7 @@ mod tests;
 /// What a track's channels are; [`crate::audio::Aac::stereo`] hears them on two by it.
 #[derive(Clone, Copy, Debug)]
 pub enum Layout {
-    /// The channel given on both sides: 0 of one, or W of an ambisonic track x5desk does not take ([`Layout::of`]).
+    /// The channel given on both sides: 0 of one, or W of an ambisonic track X5Desk does not take ([`Layout::of`]).
     Mono(u8),
     /// As decoded: the X5's own two-channel recordings are dual mono (L = R).
     Stereo,
@@ -130,7 +130,7 @@ impl Layout {
                 v => format!("SA3D version {v}"),
             };
             let line = format!(
-                "{what} in AAC channel configuration {config}: x5desk takes first-order AmbiX in configuration 4: \
+                "{what} in AAC channel configuration {config}: X5Desk takes first-order AmbiX in configuration 4: \
                  channel {c} alone, as W"
             );
             return (Layout::Mono(c), Some(line));

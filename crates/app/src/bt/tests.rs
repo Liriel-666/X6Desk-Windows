@@ -7,27 +7,82 @@ use std::sync::{Arc, Mutex};
 
 type Log = Arc<Mutex<Vec<(u16, Vec<u8>)>>>;
 
-/// A worker on the simulated X5 (Wi-Fi as in `w`) that logs what the camera gets; the simulation's control.
-fn spawn_on(log: &Log, w: Net) -> (Bt, Arc<Mutex<Option<ble::Sim>>>) {
+/// This computer's Wi-Fi stood in for: what it was asked, a join taking `.1` and ending as `.2`, the system's question
+/// before it answered after `.3` with `.4`.
+#[derive(Clone)]
+struct Air(
+    Arc<Mutex<Vec<String>>>,
+    Duration,
+    wlan::Result<()>,
+    Duration,
+    wlan::Result<()>,
+);
+
+impl Default for Air {
+    fn default() -> Air {
+        Air(
+            Default::default(),
+            Duration::from_millis(100),
+            Ok(()),
+            Duration::ZERO,
+            Ok(()),
+        )
+    }
+}
+
+impl Air {
+    fn log(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Wlan for Air {
+    fn allowed(&mut self, _: Duration) -> wlan::Result<()> {
+        thread::sleep(self.3);
+        self.4.clone()
+    }
+
+    fn join(&mut self, ssid: &str, password: &str, _: Duration) -> wlan::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("join {ssid} {password}"));
+        thread::sleep(self.1);
+        self.2.clone()
+    }
+
+    fn leave(&mut self) -> wlan::Result<()> {
+        self.0.lock().unwrap().push("leave".into());
+        Ok(())
+    }
+}
+
+/// A worker with `advs` around, each the simulated X5 in Wi-Fi mode `mode`, that logs what the camera gets; the
+/// simulation's control.
+fn spawn_on(
+    log: &Log,
+    mode: i32,
+    advs: Vec<ble::Adv>,
+    air: &Air,
+) -> (Bt, Arc<Mutex<Option<ble::Sim>>>) {
     let (l, sim) = (log.clone(), Arc::new(Mutex::new(None)));
     let s2 = sim.clone();
     let open: Open = Box::new(move || {
-        let (l, mut w) = (l.clone(), w.clone());
-        let (b, ev, s) = Ble::sim(vec![adv()], move |c, q, s| {
+        let (l, mut m) = (l.clone(), mode);
+        let (b, ev, s) = Ble::sim(advs.clone(), move |c, q, s| {
             l.lock().unwrap().push((c, q.to_vec()));
-            answer(c, q, s, &mut w)
+            answer(c, q, s, &mut m)
         })?;
         *s2.lock().unwrap() = Some(s);
         Ok((b, ev))
     });
-    (
-        Bt::new(&egui::Context::default(), open, "client-id".into(), vec![]),
-        sim,
-    )
+    let ctx = egui::Context::default();
+    let air = Box::new(air.clone());
+    (Bt::new(&ctx, open, "client-id".into(), air, vec![]), sim)
 }
 
 fn spawn(log: &Log) -> (Bt, Arc<Mutex<Option<ble::Sim>>>) {
-    spawn_on(log, Net::default())
+    spawn_on(log, msg::AP, vec![adv()], &Air::default())
 }
 
 fn until(b: &mut Bt, secs: f64, f: impl Fn(&St) -> bool) {
@@ -46,7 +101,7 @@ fn codes(l: &Log) -> Vec<u16> {
     l.lock().unwrap().iter().map(|x| x.0).collect()
 }
 
-/// Scan, connect, pair (the camera's user allows it), the access point, station mode, disconnect; commands sent
+/// Scan, connect, pair (the camera's user allows it), the access point, disconnect; commands sent
 /// while a flow runs wait for it.
 #[test]
 fn flows() {
@@ -86,40 +141,6 @@ fn flows() {
     let (c, q) = log.lock().unwrap().last().cloned().unwrap();
     assert_eq!(c, code::READ_SETTINGS);
     assert_eq!(pb::ReadSettings::decode(&q[..]).unwrap().keys, [36, 37, 43]);
-    let n = log.lock().unwrap().len();
-    b.tx.send(Cmd::Join("HomeNet".into(), "secret pw".into()))
-        .unwrap();
-    until(&mut b, 5.0, |s| s.sta.is_some());
-    assert_eq!(b.st.sta, Some((0, "HomeNet".into(), "192.168.1.57".into())));
-    assert_eq!(
-        b.st.note,
-        Some(("the camera joined HomeNet at 192.168.1.57".into(), false))
-    );
-    // station mode, the phone, the network
-    let l = log.lock().unwrap()[n..].to_vec();
-    assert_eq!(
-        l.iter().map(|x| x.0).collect::<Vec<_>>(),
-        [code::WRITE_WIFI_MODE, code::PHONE, code::JOIN_STATION]
-    );
-    assert_eq!(
-        msg::WriteWifiMode::decode(&l[0].1[..]).unwrap().mode,
-        msg::STA
-    );
-    let i = msg::JoinStation::decode(&l[2].1[..])
-        .unwrap()
-        .station
-        .unwrap();
-    assert_eq!((&*i.ssid, &*i.password), ("HomeNet", "secret pw"));
-    assert_eq!(b.addr, "192.168.1.57");
-    // read back: the camera's mode, then its connection
-    let n = log.lock().unwrap().len();
-    b.tx.send(Cmd::Sta).unwrap();
-    // the second request is sent only after the St that says busy
-    until(&mut b, 3.0, |s| {
-        s.busy.is_none() && log.lock().unwrap().len() == n + 2
-    });
-    assert_eq!(codes(&log)[n..], [code::READ_WIFI_MODE, code::READ_STATION]);
-    assert_eq!(b.st.sta, Some((0, "HomeNet".into(), "192.168.1.57".into())));
     b.tx.send(Cmd::Close).unwrap();
     until(&mut b, 3.0, |s| {
         s.conn == Conn::Off && !s.paired && s.ap.is_none()
@@ -128,43 +149,172 @@ fn flows() {
     println!("camera got: {:?}", codes(&log));
 }
 
-/// The camera's existing station connection read over Bluetooth with nothing written: none on a camera in
-/// access-point mode or in station mode without an address; on one that joined HomeNet in an earlier session, the
-/// network and the address, which fills the pane's address in.
+/// Read access point on a camera left in station mode: its own network comes back first.
 #[test]
-fn station_read() {
-    let none = (msg::STA, msg::Station::default());
-    for (w, sta, note) in [
-        (
-            Net::default(),
-            None,
-            "the camera's Wi-Fi is in access-point mode: no station connection",
-        ),
-        (none, None, "the camera reports no station connection"),
-        (
-            home(),
-            Some((5, "HomeNet".into(), "192.168.1.57".into())),
-            "the camera joined HomeNet at 192.168.1.57",
-        ),
+fn own_network() {
+    let log = Log::default();
+    let (mut b, _) = spawn_on(&log, msg::STA, vec![adv()], &Air::default());
+    b.tx.send(Cmd::Connect(adv().dev)).unwrap();
+    until(&mut b, 3.0, |s| s.conn == Conn::On);
+    let n = log.lock().unwrap().len();
+    b.tx.send(Cmd::Ap).unwrap();
+    until(&mut b, 5.0, |s| s.ap.is_some());
+    let l = log.lock().unwrap()[n..].to_vec();
+    assert_eq!(
+        l.iter().map(|x| x.0).collect::<Vec<_>>(),
+        [
+            code::READ_WIFI_MODE,
+            code::WRITE_WIFI_MODE,
+            code::READ_SETTINGS
+        ]
+    );
+    let m = msg::WriteWifiMode::decode(&l[1].1[..]).unwrap();
+    assert_eq!(m.mode, msg::AP);
+}
+
+/// One click from nothing: the camera found, connected, paired and its access point read, this computer on its
+/// network, once; the scan it began is over. Then back.
+#[test]
+fn one_click() {
+    let (log, air) = (Log::default(), Air::default());
+    let (mut b, _) = spawn_on(&log, msg::AP, vec![adv()], &air);
+    b.send(Cmd::Go);
+    until(&mut b, 3.0, |s| s.going && s.busy.is_some());
+    until(&mut b, 15.0, |s| !s.going);
+    assert_eq!(b.st.note, Some(("on the camera's Wi-Fi".into(), false)));
+    let l = codes(&log);
+    let want = [code::AUTHORIZE, code::READ_WIFI_MODE, code::READ_SETTINGS];
+    assert_eq!(l, want);
+    assert_eq!(air.log(), ["join X5 SIM001.OSC 88888888"]);
+    assert!(!b.st.scan && b.idle());
+    assert!(b.entered(), "the camera worker connects");
+    assert!(!b.entered(), "once");
+    b.send(Cmd::Leave);
+    b.send(Cmd::Leave);
+    until(&mut b, 3.0, |s| !s.joined);
+    drop(b);
+    assert_eq!(air.log().len(), 2, "left once: {:?}", air.log());
+}
+
+/// A camera connected and paired already is the one used, in station mode too: nothing asked twice.
+#[test]
+fn one_click_connected() {
+    let (log, air) = (Log::default(), Air::default());
+    let (mut b, _) = spawn_on(&log, msg::STA, vec![adv()], &air);
+    b.send(Cmd::Connect(adv().dev));
+    b.send(Cmd::Pair);
+    until(&mut b, 5.0, |s| s.paired && s.busy.is_none());
+    let n = codes(&log).len();
+    b.send(Cmd::Go);
+    until(&mut b, 10.0, |s| s.joined);
+    assert_eq!(
+        codes(&log)[n..],
+        [
+            code::READ_WIFI_MODE,
+            code::WRITE_WIFI_MODE,
+            code::READ_SETTINGS
+        ]
+    );
+    // the window closes: back to the network before
+    drop(b);
+    assert_eq!(air.log(), ["join X5 SIM001.OSC 88888888", "leave"]);
+}
+
+/// What stops it says why and leaves nothing running: no camera around, two of them, a network that can't be joined.
+#[test]
+fn one_click_fails() {
+    let mut two = adv();
+    two.dev = Dev("sim/X5 SIM002".into());
+    two.name = Some("X5 SIM002".into());
+    let bad = Air {
+        2: Err(wlan::Error::NotFound),
+        ..Default::default()
+    };
+    for (advs, air, why) in [
+        (vec![], Air::default(), "no X5 found nearby"),
+        (vec![adv(), two], Air::default(), "2 cameras nearby"),
+        (vec![adv()], bad, "the camera's network isn't in range"),
     ] {
-        let log = Log::default();
-        let (mut b, _) = spawn_on(&log, w);
-        b.tx.send(Cmd::Connect(adv().dev)).unwrap();
-        until(&mut b, 3.0, |s| s.conn == Conn::On);
-        let n = log.lock().unwrap().len();
-        b.tx.send(Cmd::Sta).unwrap();
-        until(&mut b, 3.0, |s| {
-            s.note
-                .as_ref()
-                .is_some_and(|n| n.0.starts_with("the camera"))
-        });
-        assert_eq!(
-            (&b.st.sta, b.st.note.clone()),
-            (&sta, Some((note.into(), false)))
-        );
-        assert_eq!(b.addr, sta.map_or("".into(), |s| s.2));
-        assert_eq!(codes(&log)[n..], [code::READ_WIFI_MODE, code::READ_STATION]);
+        let joins = air.2.is_err() as usize;
+        let (mut b, _) = spawn_on(&Log::default(), msg::AP, advs, &air);
+        b.send(Cmd::Go);
+        until(&mut b, 3.0, |s| s.going);
+        until(&mut b, 15.0, |s| !s.going);
+        let (n, e) = b.st.note.clone().unwrap();
+        assert!(e && n.contains(why), "{n}");
+        assert!(!b.st.scan && !b.st.joined && b.idle() && !b.entered());
+        assert_eq!(air.log().len(), joins, "{:?}", air.log());
     }
+}
+
+/// The system's question before the join (macOS's about the location): the face says while it is open that it waits for
+/// the user, and the search's time starts after it. Refused, the camera is asked nothing, this computer joins nothing
+/// and the words name the setting.
+#[test]
+fn one_click_asks() {
+    let (log, wait) = (Log::default(), Duration::from_millis(1200));
+    let air = Air {
+        3: wait,
+        ..Default::default()
+    };
+    let (mut b, _) = spawn_on(&log, msg::AP, vec![adv()], &air);
+    b.send(Cmd::Go);
+    until(&mut b, 1.1, |s| s.busy == Some(QUESTION));
+    assert!(codes(&log).is_empty() && air.log().is_empty());
+    until(&mut b, 15.0, |s| !s.going);
+    assert!(b.st.joined, "{:?}", b.st.note);
+    drop(b);
+
+    let (mut b, _) = spawn_on(&log, msg::AP, vec![], &air);
+    let t = Instant::now();
+    b.send(Cmd::Go);
+    until(&mut b, 3.0, |s| s.going);
+    until(&mut b, 15.0, |s| !s.going);
+    assert!(t.elapsed() >= wait + FIND, "{:?}", t.elapsed());
+
+    let (log, air) = (
+        Log::default(),
+        Air {
+            4: Err(wlan::Error::Location),
+            ..Default::default()
+        },
+    );
+    let (mut b, _) = spawn_on(&log, msg::AP, vec![adv()], &air);
+    b.send(Cmd::Go);
+    until(&mut b, 3.0, |s| !s.going && s.note.is_some());
+    let (n, e) = b.st.note.clone().unwrap();
+    assert!(
+        e && n.contains("System Settings > Privacy & Security > Location Services"),
+        "{n}"
+    );
+    assert!(codes(&log).is_empty() && air.log().is_empty());
+    assert!(!b.st.scan && b.idle() && !b.entered());
+}
+
+/// Canceled while this computer joins: it goes back once it is there, and the camera worker hears nothing. Canceled
+/// while it looks: nothing was joined.
+#[test]
+fn one_click_canceled() {
+    let air = Air {
+        1: Duration::from_millis(600),
+        ..Default::default()
+    };
+    let (mut b, _) = spawn_on(&Log::default(), msg::AP, vec![adv()], &air);
+    b.send(Cmd::Go);
+    until(&mut b, 3.0, |s| s.going);
+    b.send(Cmd::Cancel);
+    until(&mut b, 3.0, |s| !s.going);
+    assert!(!b.st.scan && b.idle() && air.log().is_empty());
+    b.send(Cmd::Go);
+    until(&mut b, 15.0, |s| {
+        s.busy.is_some_and(|x| x.starts_with("Joining"))
+    });
+    b.send(Cmd::Cancel);
+    until(&mut b, 3.0, |s| !s.going);
+    thread::sleep(Duration::from_secs(1));
+    b.tick();
+    assert_eq!(air.log(), ["join X5 SIM001.OSC 88888888", "leave"]);
+    assert!(!b.st.joined && !b.entered());
 }
 
 /// Pairing cancelled on this side withdraws the camera's prompt; a lost link resets the state; commands that need a
@@ -202,8 +352,8 @@ fn adapter_off() {
     let put = tx.clone();
     let mut rx = Some(rx);
     let open: Open = Box::new(move || {
-        let mut w = Net::default();
-        let (b, ev, _) = Ble::sim(vec![adv()], move |c, q, s| answer(c, q, s, &mut w))?;
+        let mut m = msg::AP;
+        let (b, ev, _) = Ble::sim(vec![adv()], move |c, q, s| answer(c, q, s, &mut m))?;
         let tx = tx.clone();
         thread::spawn(move || {
             for e in ev {
@@ -214,7 +364,13 @@ fn adapter_off() {
         });
         Ok((b, rx.take().ok_or(Error::NoAdapter)?))
     });
-    let mut b = Bt::new(&egui::Context::default(), open, "client-id".into(), vec![]);
+    let mut b = Bt::new(
+        &egui::Context::default(),
+        open,
+        "client-id".into(),
+        wlan::none(),
+        vec![],
+    );
     b.tx.send(Cmd::Scan(true)).unwrap();
     until(&mut b, 3.0, |s| !s.seen.is_empty());
     put.send(Event::Adapter(Some(Error::Off))).unwrap();
@@ -235,6 +391,7 @@ fn adapter_off() {
         &egui::Context::default(),
         Box::new(|| Err(Error::Denied)),
         "client-id".into(),
+        wlan::none(),
         vec![Cmd::Scan(true)],
     );
     until(&mut b, 3.0, |s| s.err.is_some());
@@ -257,6 +414,7 @@ fn no_real_adapter() {
             &egui::Context::default(),
             off(),
             "client-id".into(),
+            wlan::none(),
             vec![c],
         );
         until(&mut b, 3.0, |s| s.err.is_some());
@@ -320,7 +478,6 @@ fn wake_steps() {
             "camera ready, its Wi-Fi is up",
         ]
     );
-    assert_eq!(joined(3), "wrong password");
     assert_eq!(why(&Error::Refused(1)), "refused on the camera");
     assert_eq!(
         why(&Error::Unauthorized(4)),

@@ -1308,7 +1308,7 @@ async fn refusals() {
     let cm = connect(&hm, None).await;
     assert_eq!(
         err(&cm, "export", json!({ "path": p })).await,
-        "another x5desk host holds the jobs file: GPU tools need it to clean up after a crash"
+        "another X5Desk host holds the jobs file: GPU tools need it to clean up after a crash"
     );
     let e = err(&cm, "export", with(json!({ "look": "sepia" }))).await;
     assert!(e.starts_with("look \"sepia\""), "{e}");
@@ -2087,7 +2087,7 @@ async fn fat_refused() {
         let e = err(&c, tool, a).await;
         assert!(
             e.ends_with(
-                ": on FAT or exFAT, whose file numbers can change while a file is written: x5desk can't \
+                ": on FAT or exFAT, whose file numbers can change while a file is written: X5Desk can't \
                  keep track of renders there"
             ),
             "{tool}: {e}"

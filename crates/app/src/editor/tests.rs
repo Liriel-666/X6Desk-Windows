@@ -227,7 +227,7 @@ fn demo() {
     snap(&mut st, &e);
     e.x.over.push(Over {
         pic: Pic::Text {
-            s: "x5desk editor".into(),
+            s: "X5Desk editor".into(),
             px: 56.0,
             rgba: [255, 255, 255, 230],
         },
@@ -283,7 +283,7 @@ fn demo() {
     );
     assert!(j.files[0][0].ends_with("v635.insv") && j.over.len() == 1);
     // project file round trip
-    let p = std::env::var_os("X5_DEMO").map_or_else(|| out("demo.x5edit"), PathBuf::from);
+    let p = std::env::var_os("X5_DEMO").map_or_else(|| out("demo.xoedit"), PathBuf::from);
     e.save(&p).unwrap();
     assert!(!e.modified());
     let mut e2 = Editor::new(&g, &cx, &egui::Context::default(), still, None);
@@ -2325,7 +2325,7 @@ fn save_as() {
     let ctx = egui::Context::default();
     let mut e = Editor::new(&g, &cx, &ctx, player::still(&g, &cx), None);
     let d = crate::clip::tests::Tmp::new("editor-save-as");
-    let (ok, bad) = (d.0.join("p.x5edit"), d.0.join("nowhere/p.x5edit"));
+    let (ok, bad) = (d.0.join("p.xoedit"), d.0.join("nowhere/p.xoedit"));
     for shown in [true, false] {
         for (pick, saved) in [(None, false), (Some(&bad), false), (Some(&ok), true)] {
             let how = format!("{pick:?}, the Edit place shown {shown}");
@@ -2401,7 +2401,7 @@ fn open_held() {
     let ctx = egui::Context::default();
     let mut e = Editor::new(&g, &cx, &ctx, player::still(&g, &cx), None);
     let d = crate::clip::tests::Tmp::new("editor-open-held");
-    let (mine, other) = (d.0.join("mine.x5edit"), d.0.join("other.x5edit"));
+    let (mine, other) = (d.0.join("mine.xoedit"), d.0.join("other.xoedit"));
     // the file picked: a project of its own
     e.x.denoise = Some(0.9);
     e.save(&other).unwrap();
@@ -2505,7 +2505,7 @@ fn want() {
     assert!(e.replace.is_none() && e.dlg.is_none() && e.modified());
     // saved: New at once
     let d = crate::clip::tests::Tmp::new("editor-want");
-    e.save(&d.0.join("p.x5edit")).unwrap();
+    e.save(&d.0.join("p.xoedit")).unwrap();
     e.want(Route::New);
     assert!(e.replace.is_none() && e.path.is_none() && e.pj.tl().clips.is_empty());
 }

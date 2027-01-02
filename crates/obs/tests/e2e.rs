@@ -1327,7 +1327,7 @@ fn released(log: &Path, r: &str) {
         "OpenGL" => "once OBS's GL fence behind its draws signalled",
         _ => "2 OBS ticks later (no fence reaches OBS's work)",
     };
-    let start = format!("[x5desk] imports AR24 IOSurfaces on {r} (device type ");
+    let start = format!("[X5Desk] imports AR24 IOSurfaces on {r} (device type ");
     let lines: Vec<&str> = l.lines().filter(|x| x.contains(&start)).collect();
     assert!(
         !lines.is_empty() && lines.iter().all(|x| x.ends_with(how)),
@@ -2169,7 +2169,7 @@ fn obs_in(cfg: &Path, port: u16, r: &str) {
 
     let lines: Vec<String> = obs_log(&log)
         .lines()
-        .filter(|l| l.contains("[x5desk]") || l.contains("x5cam") || l.contains("timestamp"))
+        .filter(|l| l.contains("[X5Desk]") || l.contains("x5cam") || l.contains("timestamp"))
         .map(Into::into)
         .collect();
     println!("plugin log:\n{}", lines.join("\n"));
@@ -2181,7 +2181,7 @@ fn obs_in(cfg: &Path, port: u16, r: &str) {
         drop(obs);
         let _ = std::fs::remove_dir(sock.parent().unwrap());
     }
-    // macOS: OBS quits while the sender still streams frames and audio, as when a user quits OBS while x5desk is live
+    // macOS: OBS quits while the sender still streams frames and audio, as when a user quits OBS while X5Desk is live
     // (it once crashed there, in libobs's audio after its shutdown began): Obs's drop fails unless it exits cleanly
     #[cfg(target_os = "macos")]
     {
@@ -2629,7 +2629,7 @@ fn diff(a: &(usize, usize, Vec<[u8; 3]>), b: &(usize, usize, Vec<[u8; 3]>)) -> (
     })
 }
 
-/// The app itself with an isolated OBS: `X5_OBS_APP` (a scratch dir), `X5_APP` (the x5desk binary), `X5_SAMPLES`.
+/// The app itself with an isolated OBS: `X5_OBS_APP` (a scratch dir), `X5_APP` (the X5Desk binary), `X5_SAMPLES`.
 /// First the app opens v635.insv paused on frame 60 (a still picture, RAFT-stitched) on its Live screen and serves
 /// OBS on its default socket: OBS shows the `view` and then the `360` source, each screenshot must equal the app's
 /// own picture of that source (`grab=`), and once the source is hidden the app renders it no more (its reports count
@@ -2680,7 +2680,7 @@ fn app() {
         // before any OBS starts: cargo runs this test in crates/obs, so a relative X5_APP is not found
         assert!(
             bin.is_absolute() && bin.is_file(),
-            "X5_APP={}: not an absolute path to the x5desk binary",
+            "X5_APP={}: not an absolute path to the X5Desk binary",
             bin.display()
         );
         let v = dl.join("v635.insv");
@@ -2732,7 +2732,7 @@ fn app_in(cfg: &Path, bin: &Path, dl: &Path, port: u16, r: &str) {
     };
     #[cfg(target_os = "macos")]
     let (obs, mut ws, log) = launch(cfg, port, r);
-    // macOS: a test's own service, never the user's x5desk's
+    // macOS: a test's own service, never the user's X5Desk's
     #[cfg(target_os = "linux")]
     let (addr, input) = ("", json!({"source": "view"}));
     #[cfg(target_os = "macos")]
@@ -2973,7 +2973,7 @@ fn app_in(cfg: &Path, bin: &Path, dl: &Path, port: u16, r: &str) {
     end(&mut app, "playing");
     let lines: Vec<String> = obs_log(&log)
         .lines()
-        .filter(|l| l.contains("[x5desk]"))
+        .filter(|l| l.contains("[X5Desk]"))
         .map(Into::into)
         .collect();
     println!("plugin log:\n{}", lines.join("\n"));

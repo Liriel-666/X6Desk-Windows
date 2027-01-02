@@ -111,9 +111,7 @@
 //! mounted X5; repeatable; the real mount table is read too only with `realcam`; starts on the Library's Card source
 //! unless `camera=` or `lib=` says otherwise),
 //! `import` (import the mounted card's whole album once listed), `ble=sim` (a simulated Bluetooth adapter with one X5
-//! that scans, connects, pairs, reads its access point and joins `HomeNet` in station mode at once; starts on the
-//! Wireless pane), `ble=sta` (the same X5 on `HomeNet` from an earlier session: scans, connects, pairs and reads its
-//! station connection, no join). Under the hook nothing of the user's config or cache is read, written or trimmed
+//! that scans, connects, pairs and reads its access point at once; starts on the Wireless pane). Under the hook nothing of the user's config or cache is read, written or trimmed
 //! (the app's and the camera's settings, the recent list, the editor's media, the download queue: the run's own, the
 //! app's in `prefs=`'s file; no thumbnail cache), and `dest=` is the download folder too. AI and Effects:
 //! `box=<x0>/<y0>/<x1>/<y1>` (subject tracking in the player: that box, 0..1 of the view at 16:9 as a flat 1080p export
@@ -422,8 +420,8 @@ pub struct Test {
     pub xgrab: bool,
     pub mount: Vec<PathBuf>,
     pub import: bool,
-    /// the simulated Bluetooth adapter: its camera on HomeNet from an earlier session
-    pub ble: Option<bool>,
+    /// the simulated Bluetooth adapter
+    pub ble: bool,
     /// the player's tracking box, face and plate blur preview, an auto edit (and the preset to export it with)
     pub tbox: Option<[f32; 4]>,
     pub restab: Option<(gyro::Mode, f64)>,
@@ -665,12 +663,7 @@ impl Test {
                 "xgrab" => t.xgrab = true,
                 "mount" => t.mount.push(v.into()),
                 "import" => t.import = true,
-                "ble" => {
-                    t.ble = [("sim", false), ("sta", true)]
-                        .into_iter()
-                        .find(|x| x.0 == v)
-                        .map(|x| x.1)
-                }
+                "ble" => t.ble = v == "sim",
                 "box" => t.tbox = quad(v),
                 "restab" => {
                     let (m, s) = v.split_once('/').unwrap_or((v, ""));
@@ -757,7 +750,7 @@ impl Test {
     fn unreal(&self, sim: bool) -> Vec<&'static str> {
         let uvc =
             (self.cap.as_ref()).is_some_and(|h| matches!(h.webcam, Some(webcam::Input::Uvc(..))));
-        let wireless = self.camera == Some(camera::Pane::Wireless) && self.ble.is_none();
+        let wireless = self.camera == Some(camera::Pane::Wireless) && !self.ble;
         [
             (
                 self.bus() && !sim,
@@ -825,9 +818,9 @@ struct Window<'a> {
     viewer: Arc<library::agent::Viewer>,
 }
 
-/// x5desk's window hosts agents at endpoint `ep` (`mcp::window::Hosting`: the takeover on its runtime, then a host
+/// X5Desk's window hosts agents at endpoint `ep` (`mcp::window::Hosting`: the takeover on its runtime, then a host
 /// over the window's own camera and capture workers): with `dir` (under the hook) the agent folder, log and kept files
-/// there, the tiers from `tiers` (else the environment's, as a hook's `x5desk mcp`); without it the user's, as `x5desk
+/// there, the tiers from `tiers` (else the environment's, as a hook's `x5desk mcp`); without it the user's, as `X5Desk
 /// mcp` keeps them. Tiers come from the agents' own config only, never from the window's settings. Renders run in its
 /// worker process (`x5desk mcp render-worker`, on `gpu` when the window has its own pick: `mcp::remote::Remote`, the
 /// catalog from the tables, no engine here), never on the window's GPU. The host reads, off the UI thread, whether the
@@ -1214,7 +1207,7 @@ fn spot(ui: &mut egui::Ui, (name, d, _): Place, on: bool, full: bool, n: usize) 
     }
 }
 
-/// x5desk's logo at the rail's top, 32 tall in a window too low for the places' names (`full` false); `menu`: the
+/// X5Desk's logo at the rail's top, 32 tall in a window too low for the places' names (`full` false); `menu`: the
 /// menus' button (Linux, Windows; `menu::popup`), its popup open or not, else a picture with the app's name as tooltip.
 fn logo(ui: &mut egui::Ui, full: bool, menu: Option<bool>) -> egui::Response {
     use theme::*;
@@ -1231,7 +1224,7 @@ fn logo(ui: &mut egui::Ui, full: bool, menu: Option<bool>) -> egui::Response {
     p.circle_stroke(r.center(), 22.0 / 24.0 * 8.0, (22.0 / 24.0 * 2.0, AMBER));
     p.circle_filled(r.center(), 22.0 / 24.0 * 3.0, AMBER);
     if menu.is_none() {
-        return res.on_hover_text("x5desk");
+        return res.on_hover_text("X5Desk");
     }
     res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Menu")));
     res.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1380,7 +1373,7 @@ struct Shot {
 }
 
 struct App {
-    /// x5desk's window hosting agents (unix): dropped first, as it ends over the camera and capture workers
+    /// X5Desk's window hosting agents (unix): dropped first, as it ends over the camera and capture workers
     #[cfg(unix)]
     hosting: Option<mcp::window::Hosting>,
     /// why it hosts none (its endpoint, its runtime), as Settings' AI agents says
@@ -1688,26 +1681,27 @@ impl App {
         }
         let (mount, ble) = test
             .as_ref()
-            .map_or((vec![], None), |t| (t.mount.clone(), t.ble));
+            .map_or((vec![], false), |t| (t.mount.clone(), t.ble));
         let mut first = vec![
             bt::Cmd::Scan(true),
             bt::Cmd::Connect(::ble::Dev("sim/X5 SIM001".into())),
             bt::Cmd::Pair,
         ];
         match ble {
-            Some(false) => first.extend([
-                bt::Cmd::Ap,
-                bt::Cmd::Join("HomeNet".into(), "correct horse".into()),
-            ]),
-            Some(true) => first.push(bt::Cmd::Sta),
-            None => first.clear(),
+            true => first.push(bt::Cmd::Ap),
+            false => first.clear(),
         }
         let open: bt::Open = match (ble, real) {
-            (Some(s), _) => bt::sim(s),
-            (None, true) => Box::new(::ble::Ble::open),
-            (None, false) => bt::off(),
+            (true, _) => bt::sim(),
+            (false, true) => Box::new(::ble::Ble::open),
+            (false, false) => bt::off(),
         };
-        pane = pane.or(ble.map(|_| camera::Pane::Wireless));
+        // a test-hook run leaves this computer's Wi-Fi alone
+        let wlan = match real {
+            true => ::ble::wlan::system(),
+            false => ::ble::wlan::none(),
+        };
+        pane = pane.or(ble.then_some(camera::Pane::Wireless));
         // a mounted card shows in the Library unless another screen or source is asked for
         let mut test = test;
         if let Some(t) = test
@@ -1719,7 +1713,7 @@ impl App {
         eprintln!("x5desk: init camera");
         let phase = Instant::now();
         let replayed = sim.is_some();
-        // x5desk's window hosts agents at the endpoint (unix; under the hook `X5DESK_MCP_ENDPOINT` alone): its camera
+        // X5Desk's window hosts agents at the endpoint (unix; under the hook `X5DESK_MCP_ENDPOINT` alone): its camera
         // worker connects nothing on its own until the takeover's outcome (`mcp::window`)
         #[cfg(unix)]
         let (hep, unhosted) = match mcp::endpoint::path(test.is_some()) {
@@ -1740,7 +1734,7 @@ impl App {
             real,
             &prefs,
             disks(real, mount.clone()),
-            (open, first),
+            (open, wlan, first),
             test.is_none(),
             hep.is_some(),
         );
@@ -3555,10 +3549,10 @@ fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../icon/x5desk.png")).expect("x5desk.png")
 }
 
-/// The lost GPU alert's "Try the lost one again": x5desk starts again once the window closed ([`again`]).
+/// The lost GPU alert's "Try the lost one again": X5Desk starts again once the window closed ([`again`]).
 static AGAIN: AtomicBool = AtomicBool::new(false);
 
-/// The arguments x5desk starts again with: this start's (no `--gpu`: the alert shows only without it), so the file
+/// The arguments X5Desk starts again with: this start's (no `--gpu`: the alert shows only without it), so the file
 /// opened at the start opens again, less an old macOS's process serial number. Without the marker the start takes
 /// the GPU it would have taken, the lost one: Automatic's or the Settings pick, Automatic after it when its device
 /// doesn't open (`--gpu` would end the start instead).
@@ -3585,6 +3579,46 @@ fn gpu_flag(a: &mut Vec<OsString>) -> Result<Option<String>, String> {
         Some(v) if v.is_empty() => Err("--gpu needs a value".into()),
         w => Ok(w),
     }
+}
+
+/// How the window is started, for `--help` and after a wrong option.
+const USAGE: &str = "\
+usage: x5desk [--gpu <number or part of the name>] [--] [<recording, project or folder>]
+       x5desk --gpu list             the GPUs, with what they decode and encode
+       x5desk --x6-status [--watch]  an Insta360 X6's status over USB
+       x5desk mcp --help             the MCP server for AI agents";
+
+/// What the window's arguments ask for.
+#[derive(Debug, PartialEq)]
+enum Args {
+    /// Open the window, with this file.
+    Open(Option<PathBuf>),
+    Help,
+}
+
+/// The window's arguments, `--gpu` and the other modes taken out: the first file, and no option but `--help`; behind
+/// `--` everything is a file.
+fn window_args(a: &[OsString]) -> Result<Args, String> {
+    let (mut file, mut i, mut files) = (None, 0, false);
+    while let Some(x) = a.get(i) {
+        i += 1;
+        let b = x.as_encoded_bytes();
+        if files || !b.starts_with(b"-") {
+            file.get_or_insert_with(|| PathBuf::from(x));
+        } else if b == b"--" {
+            files = true
+        } else if b == b"--help" || b == b"-h" {
+            return Ok(Args::Help);
+        } else if cfg!(target_os = "macos") && b.starts_with(b"-psn_") {
+            // an old macOS launching the bundle passes its process serial number
+        } else if cfg!(target_os = "macos") && (b.starts_with(b"-Apple") || b.starts_with(b"-NS")) {
+            // a preference for this start, which AppKit reads itself, and its value
+            i += 1
+        } else {
+            return Err(format!("unknown option {}", x.to_string_lossy()));
+        }
+    }
+    Ok(Args::Open(file))
 }
 
 fn main() -> eframe::Result {
@@ -3625,6 +3659,17 @@ fn main() -> eframe::Result {
         }
         std::process::exit(code)
     }
+    let file = match window_args(&args) {
+        Ok(Args::Open(f)) => f,
+        Ok(Args::Help) => {
+            println!("{USAGE}");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("x5desk: {e}\n{USAGE}");
+            std::process::exit(2)
+        }
+    };
     // what the window inherited (an AppImage runtime's keepalive pipe), before it opens anything: its children keep
     // that, nothing else of the window's (`child::stdio_only`)
     child::inherit();
@@ -3634,10 +3679,6 @@ fn main() -> eframe::Result {
         finder::watch();
         menu::mac::prepare()
     }
-    let file = args.first().map(PathBuf::from);
-    // an old macOS launching the bundle passes its process serial number
-    #[cfg(target_os = "macos")]
-    let file = file.filter(|f| !f.as_os_str().as_encoded_bytes().starts_with(b"-psn_"));
     let test = std::env::var("X5DESK_TEST").ok().map(|s| Test::parse(&s));
     // under the hook a plain Quit's handler says what it did to show the window
     #[cfg(target_os = "macos")]
@@ -3740,7 +3781,7 @@ fn main() -> eframe::Result {
         },
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1600.0, 900.0])
-            .with_title("x5desk")
+            .with_title("X5Desk")
             .with_app_id("x5desk")
             .with_icon(icon())
             .with_drag_and_drop(true),
@@ -3824,7 +3865,7 @@ fn watch(more: Duration) {
     });
 }
 
-/// Starts x5desk again if the lost GPU alert asked for it ([`AGAIN`]): `exec` replaces this process (the test hook's
+/// Starts X5Desk again if the lost GPU alert asked for it ([`AGAIN`]): `exec` replaces this process (the test hook's
 /// run says what it would start instead).
 fn restart() {
     let Some((args, hook)) = RUN.get().filter(|_| AGAIN.load(Relaxed)) else {
@@ -3879,7 +3920,7 @@ mod tests {
             line(hosted(Some(Ok(st.clone())), None)),
             Some(settings::hosts(&st))
         );
-        let start = "x5desk's window's agents' host: Resource temporarily unavailable";
+        let start = "X5Desk's window's agents' host: Resource temporarily unavailable";
         assert_eq!(
             line(hosted(Some(Err(start.into())), None)).map(|h| (h.text, h.bad)),
             Some((format!("This window hosts no agents: {start}"), true))
@@ -3937,10 +3978,7 @@ mod tests {
         assert_eq!(cycle("live,lcycle=20/x"), None);
         assert_eq!(cycle("live,lcycle=1/2/3/4"), None);
         let ble = |v| super::Test::parse(v).ble;
-        assert_eq!(
-            (ble("ble=sim"), ble("ble=sta"), ble("ble=x")),
-            (Some(false), Some(true), None)
-        );
+        assert_eq!((ble("ble=sim"), ble("ble=x")), (true, false));
         // the album is the Library's: `camera` and `camera=album` start there, on the bus; `lib=` follows none
         use super::{camera::Pane, library::Src};
         let cam = |v| {
@@ -3999,7 +4037,7 @@ mod tests {
             ("camera=settings", true, vec![bus]),
             ("camera=wireless", true, vec![bus, bt]),
             ("camera=wireless,ble=sim", true, vec![bus]),
-            ("ble=sta", false, vec![]),
+            ("ble=sim", false, vec![]),
             ("capture,cmode=PHOTO_SINGLE,crec", true, vec![bus]),
             ("live,src=preview,obs", true, vec![bus]),
             ("webcam", false, vec![uvc]),
@@ -4067,7 +4105,7 @@ mod tests {
         assert_eq!(w(Some("lib=card")), None);
     }
 
-    /// "Try the lost one again" starts x5desk with this start's arguments, the file opened at the start among them,
+    /// "Try the lost one again" starts X5Desk with this start's arguments, the file opened at the start among them,
     /// less an old macOS's process serial number: no `--gpu` (the alert shows only without it).
     #[test]
     fn restart_args() {
@@ -4273,6 +4311,36 @@ mod tests {
         assert_eq!(f("mcp"), ok(None, "mcp"));
         for bad in ["--gpu", "a.insv --gpu", "--gpu="] {
             assert!(f(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The window opens a file or nothing: an option it doesn't know is an error, not a file of that name, so no typo
+    /// or `--help` opens the app. `--` lets a file's name start with a dash; macOS's own arguments pass.
+    #[test]
+    fn window_args() {
+        let f = |s: &str| {
+            let a: Vec<_> = s.split_whitespace().map(std::ffi::OsString::from).collect();
+            super::window_args(&a)
+        };
+        let open = |f: Option<&str>| Ok(super::Args::Open(f.map(Into::into)));
+        assert_eq!(f(""), open(None));
+        assert_eq!(f("a.insv"), open(Some("a.insv")));
+        assert_eq!(f("a.insv b.insv"), open(Some("a.insv")));
+        assert_eq!(f("--"), open(None));
+        assert_eq!(f("-- -a.insv"), open(Some("-a.insv")));
+        for h in ["--help", "-h", "a.insv --help"] {
+            assert_eq!(f(h), Ok(super::Args::Help), "{h}");
+        }
+        for bad in ["--version", "-x", "--gpus", "a.insv --play", "-"] {
+            let o = bad.split_whitespace().last().unwrap();
+            assert_eq!(f(bad), Err(format!("unknown option {o}")), "{bad}");
+        }
+        // Launch Services' process serial number, and a preference as AppKit and `open --args` pass it
+        let mac = ["-psn_0_12345", "-ApplePersistenceIgnoreState YES"];
+        for m in mac {
+            let ok = cfg!(target_os = "macos");
+            assert_eq!(f(m) == open(None), ok, "{m}");
+            assert_eq!(f(&format!("{m} a.insv")) == open(Some("a.insv")), ok, "{m}");
         }
     }
 
