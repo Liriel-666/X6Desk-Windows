@@ -93,7 +93,8 @@ type DecoderKey = (bool, u32, u32, bool, u32);
 /// Open decoders nobody uses. Opening one creates a D3D11 device and its
 /// surfaces, far too slow to repeat for every timeline thumbnail.
 static IDLE: Mutex<Vec<(DecoderKey, ffmpeg::decoder::Video, Option<Scaler>)>> = Mutex::new(Vec::new());
-const IDLE_MAX: usize = 4;
+// each keeps its surfaces (hundreds of MB at 3840x3840): enough for the two lens streams of one recording
+const IDLE_MAX: usize = 2;
 
 impl Drop for D3d11vaDecoder {
     fn drop(&mut self) {
@@ -485,7 +486,7 @@ impl HwEncoder {
             options.set("preset", "fast");
             options.set("forced-idr", "1");
             // no reordering and closed GOPs, as the muxer expects
-            options.set("x265-params", "bframes=0:open-gop=0:log-level=warning");
+            options.set("x265-params", "bframes=0:open-gop=0:rc-lookahead=8:ref=2:log-level=warning");
         } else if vendor == Vendor::Software {
             // Do not request D3D11 hardware MFTs: this is the CPU-only setting.
             options.set("hw_encoding", "0");
