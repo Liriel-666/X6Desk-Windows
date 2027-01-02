@@ -5,10 +5,6 @@
 #![recursion_limit = "256"]
 
 mod amf;
-#[cfg(any(target_os = "linux", windows))]
-mod barrier;
-#[cfg(windows)]
-pub mod d3d11;
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
 pub mod flv;

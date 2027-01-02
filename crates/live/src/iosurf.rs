@@ -6,7 +6,7 @@
 //! [`Image::release`] commits a command buffer on wgpu's Metal queue, after the submits that wrote the slot, which
 //! copies one texel of the surface into a small buffer. Metal's hazard tracking orders that read after those writes;
 //! its completed handler wakes the output thread, and [`Done::ready`] polls its status (and its error).
-use crate::obs::{self, Port};
+use crate::obs::Port;
 use block2::RcBlock;
 use objc2::{
     rc::{Retained, autoreleasepool},
@@ -157,19 +157,6 @@ impl Image {
             mtl: raw,
             probe,
         })
-    }
-
-    /// The surface's port, sent with every frame of this image.
-    pub fn handle(&self) -> obs::Ref<'_> {
-        self.port.as_ref()
-    }
-
-    /// The image's part of its frames: its row pitch.
-    pub fn layout(&self) -> obs::Frame {
-        obs::Frame {
-            stride: [self.stride, 0, 0, 0],
-            ..Default::default()
-        }
     }
 
     /// Call after the last submit that writes `tex`, on the thread that made those submits. Commits a command buffer
