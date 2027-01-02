@@ -87,7 +87,7 @@ impl Calib {
             (X6_TYPE, 6) => X6_FOV,
             (X6_TYPE, v) => {
                 return Err(format!(
-                    "X6 bare lens type {X6_TYPE} requires V6 calibration; found V{v}"
+                    "X6 bare lens type {X6_TYPE} requires V6 calibration; found v{v}"
                 ));
             }
             (198 | 199, _) => {
