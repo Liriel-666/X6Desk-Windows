@@ -285,6 +285,19 @@ fn logged(dev: &wgpu::Device, w: Arc<Watch>) {
     }
 }
 
+/// The window's logger: wgpu's errors on stderr, so the log says which D3D12 call failed and how before a device is
+/// lost (wgpu reports the loss itself only as "Device is lost").
+pub fn log_errors() {
+    WINDOW.store(true, Relaxed);
+    if log::set_logger(&LOGGER).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn)
+    }
+}
+
+/// [`log_errors`] ran, and the errors it may still write (a lost device repeats them every frame).
+static WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WINDOW_LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(40);
+
 /// The headless logger's watch.
 static WATCH: OnceLock<Arc<Watch>> = OnceLock::new();
 static LOGGER: Logger = Logger {
@@ -304,6 +317,12 @@ impl log::Log for Logger {
     }
 
     fn log(&self, r: &log::Record) {
+        if r.level() == log::Level::Error
+            && WINDOW.load(Relaxed)
+            && WINDOW_LINES.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok()
+        {
+            eprintln!("x5desk: {}: {}", r.target(), r.args());
+        }
         let Some(w) = WATCH.get().filter(|_| self.enabled(r.metadata())) else {
             return;
         };

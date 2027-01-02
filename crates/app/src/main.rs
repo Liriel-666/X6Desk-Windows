@@ -992,6 +992,7 @@ thread_local! {
 /// `mark`, the marker file and the adapter): through wgpu's device-lost callback, which replaces cubecl's (its burn
 /// poison matters to no window, which goes after a loss), and through an error before that callback ran ([`fault`]).
 pub fn errors(dev: &wgpu::Device, mark: Option<(PathBuf, wgpu::AdapterInfo)>) {
+    gpu::log_errors();
     let m = Arc::new((mark, AtomicBool::new(false)));
     let n = m.clone();
     dev.set_device_lost_callback(move |r, s| {
