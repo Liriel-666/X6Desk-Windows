@@ -317,7 +317,7 @@ mod tests {
     fn decisions() {
         let mut e = editor();
         let d = Tmp::new("unsaved-decisions");
-        let p = d.0.join("p.x5edit");
+        let p = d.0.join("p.xoedit");
         e.save(&p).unwrap();
         let render = || Unfinished {
             renders: vec![("h-1".into(), "export", 0.5, "clip.mp4".into())],
@@ -358,7 +358,7 @@ mod tests {
         }
         // a failed save: the window kept, the error shown on the Edit place, the changes kept and not dropped
         edit(&mut e);
-        e.path = Some(PathBuf::from("/nowhere/x5desk/p.x5edit"));
+        e.path = Some(PathBuf::from("/nowhere/x5desk/p.xoedit"));
         let t = answer(&mut e, Ask::new(Route::Close), Answer::Save);
         assert_eq!(
             t,
@@ -383,7 +383,7 @@ mod tests {
     fn under_quit() {
         let mut e = editor();
         let d = Tmp::new("unsaved-under-quit");
-        e.save(&d.0.join("p.x5edit")).unwrap();
+        e.save(&d.0.join("p.xoedit")).unwrap();
         let busy = quit::Work {
             exports: 1,
             ..Default::default()
@@ -426,7 +426,7 @@ mod tests {
                 };
                 assert_eq!(t, want, "{route:?}");
                 if ok {
-                    e.save(&d.0.join("p.x5edit")).unwrap();
+                    e.save(&d.0.join("p.xoedit")).unwrap();
                 }
                 let t = saved(&mut e, q, ok);
                 let want = Then {
@@ -477,7 +477,7 @@ mod tests {
         assert!(answer(&mut e, Ask::new(Route::Close), Answer::Dont).close);
         assert!(e.dropped && first(&w, pending(&e)).is_none());
         let d = Tmp::new("unsaved-dropped");
-        let p = d.0.join("p.x5edit");
+        let p = d.0.join("p.xoedit");
         std::fs::write(&p, crate::editor::doc::save(&e.pj, &e.x)).unwrap();
         e.load(&p).unwrap();
         assert!(!e.dropped, "a load's project");
@@ -541,7 +541,7 @@ mod tests {
         };
         let q = ask(Some(q), Route::Close);
         assert!(q.saving && q.route == Route::Close);
-        e.save(&d.0.join("p.x5edit")).unwrap();
+        e.save(&d.0.join("p.xoedit")).unwrap();
         assert!(saved(&mut e, q, true).close && !e.modified());
         let q = Ask {
             shown: true,

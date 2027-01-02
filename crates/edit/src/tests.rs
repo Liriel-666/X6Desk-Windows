@@ -1862,23 +1862,23 @@ fn load_rejects_garbage() {
         "[]",
         "{}",
         &deep,
-        "{\"x5edit\": 2, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 0], \"files\": [], \"clips\": [], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 1e999}], \"clips\": [], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 0, \"a\": 3, \"b\": 2}], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 1, \"a\": 1, \"b\": 2}], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 0, \"a\": 1, \"b\": 2, \"speed\": [[0, 20]]}], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 0, \"a\": 1, \"b\": 2, \"hold\": 1e9}], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": [{\"t\": 0, \"q\": [0, 0, 0, 2], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}]}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": [], \"music\": {\"file\": 0, \"offset\": 0, \"gain\": 1, \"duck\": true}}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"\\ud800\", \"dur\": 5}], \"clips\": [], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": []} x",
-        "{\"x5edit\": 1.5}",
-        "{\"x5edit\": NaN}",
+        "{\"xoedit\": 2, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 0], \"files\": [], \"clips\": [], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 1e999}], \"clips\": [], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 0, \"a\": 3, \"b\": 2}], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 1, \"a\": 1, \"b\": 2}], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 0, \"a\": 1, \"b\": 2, \"speed\": [[0, 20]]}], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 0, \"a\": 1, \"b\": 2, \"hold\": 1e9}], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": [{\"t\": 0, \"q\": [0, 0, 0, 2], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}]}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": [], \"music\": {\"file\": 0, \"offset\": 0, \"gain\": 1, \"duck\": true}}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"\\ud800\", \"dur\": 5}], \"clips\": [], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": []} x",
+        "{\"xoedit\": 1.5}",
+        "{\"xoedit\": NaN}",
         // keys too close (an infinite ramp slope, view tangent) or too far apart (an infinite key span)
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 0, \"a\": 0, \"b\": 2, \"speed\": [[0, 0.1], [1e-310, 16]]}], \"view\": []}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": [{\"t\": 0, \"q\": [0, 0, 0, 1], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}, {\"t\": 1e-310, \"q\": [0, 0.7071, 0, 0.7071], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}]}",
-        "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": [{\"t\": -1e308, \"q\": [0, 0, 0, 1], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}, {\"t\": 1e308, \"q\": [0, 0.7071, 0, 0.7071], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}]}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"a\", \"dur\": 5}], \"clips\": [{\"file\": 0, \"a\": 0, \"b\": 2, \"speed\": [[0, 0.1], [1e-310, 16]]}], \"view\": []}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": [{\"t\": 0, \"q\": [0, 0, 0, 1], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}, {\"t\": 1e-310, \"q\": [0, 0.7071, 0, 0.7071], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}]}",
+        "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [], \"clips\": [], \"view\": [{\"t\": -1e308, \"q\": [0, 0, 0, 1], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}, {\"t\": 1e308, \"q\": [0, 0.7071, 0, 0.7071], \"fov\": 90, \"proj\": \"persp\", \"ease\": \"smooth\"}]}",
     ] {
         assert!(Project::load(s).is_err(), "{s:.80}");
     }
@@ -1945,7 +1945,7 @@ fn load_rejects_garbage() {
         check(&s);
     }
     assert!(oks > 2000, "some swaps stay valid ({oks})");
-    let ok = "{\"x5edit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"\\u00fc\\ud83d\\ude00\", \"dur\": 5}], \
+    let ok = "{\"xoedit\": 1, \"fps\": [30, 1], \"files\": [{\"path\": \"\\u00fc\\ud83d\\ude00\", \"dur\": 5}], \
               \"clips\": [{\"file\": 0, \"a\": 1, \"b\": 2, \"future\": {\"x\": [1, 2]}}], \"view\": []}";
     let p = Project::load(ok).unwrap();
     assert_eq!((p.tl().files[0].path.as_str(), p.tl().len()), ("ü😀", 30));

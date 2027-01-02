@@ -86,6 +86,6 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" "$IMG" "$IMG.sha256" "$DIR.tar.gz" "$DIR.tar.gz.sha256" --draft \
               --verify-tag \
-              --title "x5desk $GITHUB_REF_NAME" \
+              --title "X5Desk $GITHUB_REF_NAME" \
               --notes "Linux x86-64, built in Debian 12. The AppImage brings its own PipeWire client library: \`chmod +x\` it and run it; it needs glibc 2.36 or newer (Ubuntu 24.04, Debian 12 and later). The archive takes the system's PipeWire: unpack it and run \`x5desk\`; it needs glibc 2.36 and PipeWire 1.2 or newer. Requirements, the udev rule, the licence and the bundled models are in the README."
           fi

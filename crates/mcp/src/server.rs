@@ -1,6 +1,6 @@
 //! The MCP side of a host: one [`Conn`] per client, an rmcp `ServerHandler` over the shared host. The tools are a
 //! table ([`TOOLS`]: name, tier, description, input schema, annotations); the capture tools and the camera's file
-//! writes are in [`capture`], the GPU tools and the render jobs in [`render`], the player tools (x5desk's window's
+//! writes are in [`capture`], the GPU tools and the render jobs in [`render`], the player tools (X5Desk's window's
 //! Viewer, refused by any other host) in [`player`]. `tools/list` lists those of the enabled tiers (a connection's own
 //! `--tiers` narrowing them: the hosting process's `stdio`); `tools/call` checks the tier again (a client's list can be
 //! stale), runs the tool and logs the call. A tool's
@@ -62,7 +62,7 @@ pub(crate) struct Conn {
     /// this client's own `--tiers` on top of the host's (the hosting process's `stdio`)
     narrow: Option<Tiers>,
     pub sinks: Arc<Mutex<Vec<SubscriptionSink>>>,
-    /// x5desk's window's own connection ([`Host::serve_window`]): its job_list and job_cancel whatever the tiers
+    /// X5Desk's window's own connection ([`Host::serve_window`]): its job_list and job_cancel whatever the tiers
     privileged: bool,
     /// a call's `_meta` named tiers this host does not know: said once
     warned: AtomicBool,
@@ -72,11 +72,11 @@ pub(crate) struct Conn {
 const PAUSED_OK: [&str; 5] = ["status", "job_list", "job_status", "job_wait", "job_cancel"];
 
 /// What a paused host answers the others.
-const PAUSED: &str = "x5desk's window paused agents for now (the user lets them on again in its Activity pane); \
+const PAUSED: &str = "X5Desk's window paused agents for now (the user lets them on again in its Activity pane); \
                       status, job_list, job_status, job_wait and job_cancel still answer";
 
 /// What the host of a window that quits once its running work ends answers the others ([`Host::quitting`]).
-const QUITTING: &str = "x5desk's window quits once its running work ends and refuses new calls until then; call \
+const QUITTING: &str = "X5Desk's window quits once its running work ends and refuses new calls until then; call \
                         again once it closed (an agent's x5desk mcp takes over then); status, job_list, job_status, \
                         job_wait and job_cancel still answer";
 
@@ -104,7 +104,7 @@ impl Conn {
         }
     }
 
-    /// x5desk's window's own connection, client `window` ([`Host::serve_window`]).
+    /// X5Desk's window's own connection, client `window` ([`Host::serve_window`]).
     pub fn window(host: Arc<Host>) -> Conn {
         Conn {
             privileged: true,
@@ -117,7 +117,7 @@ impl Conn {
         &self.client
     }
 
-    /// Whether it is x5desk's window's own ([`Host::serve_window`]).
+    /// Whether it is X5Desk's window's own ([`Host::serve_window`]).
     pub fn is_window(&self) -> bool {
         self.privileged
     }
@@ -149,13 +149,13 @@ pub(crate) fn left_out(name: &str, tier: Tier, narrow: Tiers) -> String {
 }
 
 /// What the server says before any tool is enabled.
-const OFF: &str = "x5desk (Insta360 X5 camera control) has no tools enabled. The user enables them once, in a \
+const OFF: &str = "X5Desk (Insta360 X5 camera control) has no tools enabled. The user enables them once, in a \
                    terminal: `x5desk mcp enable --tiers read,local` (add `camera` to let agents connect to the \
-                   camera and capture; `delete`, `untested` and `player` only by name: `player` drives x5desk's \
+                   camera and capture; `delete`, `untested` and `player` only by name: `player` drives X5Desk's \
                    window's Viewer). Enabled tiers show up here without a restart.";
 
 /// What the instructions add with the player tier.
-const PLAYER: &str = " With the player tier, x5desk's window's Viewer (the window open): open_file, then seek, \
+const PLAYER: &str = " With the player tier, X5Desk's window's Viewer (the window open): open_file, then seek, \
                       set_view, view_frame (its picture), play, pause; status, in the read tier, says what it shows.";
 
 /// What the instructions add with a GPU backend.
@@ -188,7 +188,7 @@ pub struct Def {
     ann: Option<(bool, bool)>,
     /// needs the GPU backend: listed only with one ([`crate::render::Backend`])
     pub gpu: bool,
-    /// drives x5desk's window's player: listed with its tier on every host, run only by the window's
+    /// drives X5Desk's window's player: listed with its tier on every host, run only by the window's
     /// ([`crate::host::Attach::player`]; elsewhere refused, [`player::NO_WINDOW`])
     pub gui: bool,
 }
@@ -301,9 +301,9 @@ pub const TOOLS: &[Def] = &[
     Def {
         name: "status",
         tier: Tier::Read,
-        desc: "Start here: the x5desk host, the enabled tiers, a camera summary, the jobs, the agent folder (where \
+        desc: "Start here: the X5Desk host, the enabled tiers, a camera summary, the jobs, the agent folder (where \
                downloads go) and the read roots (what file_info and open_file may read); with the player tier, what \
-               x5desk's Viewer shows.",
+               X5Desk's Viewer shows.",
         schema: schema_for_empty_input,
         ann: None,
         gpu: false,
@@ -345,7 +345,7 @@ pub const TOOLS: &[Def] = &[
         name: "capture_status",
         tier: Tier::Read,
         desc: "The camera's capture state: its mode (and the modes it has: name, label, photo/record/timelapse/live, \
-               whether x5desk ran it on an X5), the mode's settings with their values and the values allowed now, \
+               whether X5Desk ran it on an X5), the mode's settings with their values and the values allowed now, \
                whether it captures and since when, whether this host started it, battery, storage, remaining photos \
                and video time, temperature, recent capture notes. Needs the camera connected (camera_connect).",
         schema: schema_for_empty_input,
@@ -499,8 +499,8 @@ pub const TOOLS: &[Def] = &[
         tier: Tier::Camera,
         desc: "Connects to the X5 over USB (in its Android App USB mode), or over Wi-Fi at wifi_ip (the camera's \
                address on this local network: private or link-local, nothing else; it gets the client id the camera \
-               authorized for x5desk, so give only the camera's). Never sets the camera's clock. The album then \
-               shows the camera's files. Fails while another app (the x5desk window, the phone app) holds the camera.",
+               authorized for X5Desk, so give only the camera's). Never sets the camera's clock. The album then \
+               shows the camera's files. Fails while another app (the X5Desk window, the phone app) holds the camera.",
         schema: input::<ConnectArgs>,
         ann: Some((false, true)),
         gpu: false,
@@ -520,7 +520,7 @@ pub const TOOLS: &[Def] = &[
         name: "capture_mode",
         tier: Tier::Camera,
         desc: "Switches the camera to a photo or video mode (a name or label from capture_status), not while it \
-               captures. Modes x5desk has not run on an X5 need the user's `untested` tier; live modes are not for \
+               captures. Modes X5Desk has not run on an X5 need the user's `untested` tier; live modes are not for \
                agents.",
         schema: input::<ModeArgs>,
         ann: Some((false, true)),
@@ -531,7 +531,7 @@ pub const TOOLS: &[Def] = &[
         name: "capture_set",
         tier: Tier::Camera,
         desc: "Sets one setting of the current mode to one of the values capture_status lists as allowed now, not \
-               while the camera captures; answers once the camera reports it. Settings x5desk has not written on an \
+               while the camera captures; answers once the camera reports it. Settings X5Desk has not written on an \
                X5 need the user's `untested` tier.",
         schema: input::<SetArgs>,
         ann: Some((false, true)),
@@ -598,10 +598,10 @@ pub const TOOLS: &[Def] = &[
     Def {
         name: "open_file",
         tier: Tier::Player,
-        desc: "Opens an X5 recording (a path under the read roots: its .insv, or the .lrv proxy alone) in x5desk's \
+        desc: "Opens an X5 recording (a path under the read roots: its .insv, or the .lrv proxy alone) in X5Desk's \
                Viewer in place of what it shows, without switching the window's tab, raising it or adding to the \
                user's recent files. Answers once its first frame shows (paused): length, frames, rate, size, the \
-               view. Needs x5desk's window open (a headless x5desk mcp refuses it). Refused while a live output of \
+               view. Needs X5Desk's window open (a headless x5desk mcp refuses it). Refused while a live output of \
                the window streams the Viewer, and while the Viewer runs a Deep Track, auto framing or a frame grab \
                on the file it shows.",
         schema: input::<player::OpenArgs>,
@@ -624,7 +624,7 @@ pub const TOOLS: &[Def] = &[
         name: "play",
         tier: Tier::Player,
         desc: "Plays the Viewer's recording from the frame shown (from the start once at its end), with its sound \
-               on the user's speakers. Refused while the system reports x5desk's window not on screen (minimised or \
+               on the user's speakers. Refused while the system reports X5Desk's window not on screen (minimised or \
                hidden; on macOS also covered or on another Space: only the sound would play) and while a live \
                output streams the Viewer.",
         schema: schema_for_empty_input,
@@ -802,7 +802,7 @@ fn session(s: &State, sh: &Shared) -> Option<&'static str> {
             .is_some_and(|l| s.info.id.as_ref().is_some_and(|i| i.serial == l.serial));
         match mine {
             true => "an agent's (camera_connect)",
-            false => "x5desk's window's",
+            false => "X5Desk's window's",
         }
     })
 }
@@ -813,7 +813,7 @@ fn why(m: &str) -> String {
     let l = m.to_ascii_lowercase();
     if l.contains("another client holds the session") {
         format!(
-            "another client holds the camera's session (the Insta360 app, or x5desk over Wi-Fi?): close \
+            "another client holds the camera's session (the Insta360 app, or X5Desk over Wi-Fi?): close \
              it there, then try again ({m})"
         )
     } else if [
@@ -828,7 +828,7 @@ fn why(m: &str) -> String {
     .any(|s| l.contains(s))
     {
         format!(
-            "the camera is in use by another app (x5desk?): disconnect it there, then try again ({m})"
+            "the camera is in use by another app (X5Desk?): disconnect it there, then try again ({m})"
         )
     } else if l.contains("no camera in usb app mode") {
         format!("no X5 in USB app mode: plug it in and choose Android App on its USB menu ({m})")
@@ -1229,7 +1229,7 @@ impl Conn {
         });
         if let Some(w) = &sh.win {
             host["note"] = format!(
-                "x5desk's window hosts: agents share its camera session and its camera tools; its auto-connect is \
+                "X5Desk's window hosts: agents share its camera session and its camera tools; its auto-connect is \
                  {}",
                 match w.auto.load(Relaxed) {
                     true => "on: it also reconnects an agent's session after a lost link",
@@ -1352,7 +1352,7 @@ impl Conn {
         };
         let root =
             root.ok_or_else(|| format!("{}: not a mounted X5 card; card_list lists them", a.path))?;
-        // this host's from here, while the album shows it (x5desk's window says so); seen once the worker reports it
+        // this host's from here, while the album shows it (X5Desk's window says so); seen once the worker reports it
         // after this (it reports each source it is sent): the album may show it still while the window's pick of
         // another source, sent before this, has yet to come back
         sh.st.lock().unwrap().opened = Some((root.clone(), false));
@@ -1424,7 +1424,7 @@ impl Conn {
             Which::Render(i) => {
                 let (r, p) = (&jobs.r.v[i], jobs.r.prog(i));
                 let mut v = render::render_dto(r, &p);
-                // held back while x5desk's window encodes: what it encodes
+                // held back while X5Desk's window encodes: what it encodes
                 if let Some(w) = jobs.r.waits.get(&r.h).filter(|_| !p.finished()) {
                     v["waiting_for"] = w.as_str().into()
                 }
@@ -1625,7 +1625,7 @@ impl Conn {
         if sh.ending() {
             return Err(SHUTTING.into());
         }
-        // nor one whose turn came after the camera was lent to x5desk's window
+        // nor one whose turn came after the camera was lent to X5Desk's window
         if sh.leased().is_some_and(|l| l.lent) {
             return Err(crate::host::LENT.into());
         }
@@ -1681,7 +1681,7 @@ impl Conn {
             s.since(seq).find(|n| fail(&n.1)).map(|n| Err(n.1.clone()))
         });
         let r = r.await;
-        // x5desk's window's own connect began just before this one, which the worker then left (it sets the clock,
+        // X5Desk's window's own connect began just before this one, which the worker then left (it sets the clock,
         // an agent's never does): the session is the window's
         let theirs = (sh.st.lock().unwrap().since(seq))
             .any(|n| n.1.starts_with("connected") && n.1.contains("camera clock set to"));
@@ -1697,7 +1697,7 @@ impl Conn {
             match l {
                 Some(_) if theirs => sh
                     .log
-                    .line("camera: connected by x5desk's window (its own session)"),
+                    .line("camera: connected by X5Desk's window (its own session)"),
                 Some(l) => sh.log.line(&format!("camera: {l}")),
                 None => {}
             }
@@ -1728,7 +1728,7 @@ impl Conn {
         match (conn, card.filter(|_| sh.win.is_some())) {
             (_, Some(c)) => {
                 v["note"] = format!(
-                    "{}the album shows the card {} (x5desk's window shows it): card_close shows the camera's files",
+                    "{}the album shows the card {} (X5Desk's window shows it): card_close shows the camera's files",
                     if conn == Link::On {
                         "connected already; "
                     } else {
@@ -1776,8 +1776,8 @@ impl Conn {
                     // the connecting note only for the window's own connect (an agent's session's reconnect or an
                     // agent's late opening is kept for the window's other uses)
                     v["note"] = match conn == Link::Connecting && acting {
-                        true => "x5desk's window is connecting the camera; its connect goes on",
-                        false => "x5desk's window still uses the camera; it stays connected",
+                        true => "X5Desk's window is connecting the camera; its connect goes on",
+                        false => "X5Desk's window still uses the camera; it stays connected",
                     }
                     .into();
                     return ok(v);
@@ -1847,12 +1847,12 @@ impl ServerHandler for Conn {
         let (all, t) = (self.host.tiers(), self.tiers());
         let ins = match (t.is_empty(), self.narrow) {
             (true, Some(n)) if !all.is_empty() => format!(
-                "x5desk (Insta360 X5 camera control): this client's --tiers ({n}) leaves out every enabled tier \
+                "X5Desk (Insta360 X5 camera control): this client's --tiers ({n}) leaves out every enabled tier \
                  ({all}), so it has no tools."
             ),
             (true, _) => OFF.to_string(),
             (false, _) => format!(
-                "x5desk controls an Insta360 X5 360° camera and its files. Enabled tiers: {t}. Start with status; \
+                "X5Desk controls an Insta360 X5 360° camera and its files. Enabled tiers: {t}. Start with status; \
                  connect the camera (camera_connect) or open a card (card_open), list the album (album_list), and \
                  download into the agent folder (album_download, then job_wait). With the camera tier: \
                  capture_status, then capture_mode, capture_set, capture_photo, capture_record. The camera's clock \
@@ -1910,7 +1910,7 @@ impl ServerHandler for Conn {
         };
         if !skip.is_empty() && !self.warned.swap(true, Relaxed) {
             self.sh().log.line(&format!(
-                "{}: unknown tiers {skip:?} in a call's {} skipped (a later x5desk's front?)",
+                "{}: unknown tiers {skip:?} in a call's {} skipped (a later X5Desk's front?)",
                 self.client,
                 crate::front::NARROW
             ))
@@ -1919,7 +1919,7 @@ impl ServerHandler for Conn {
         let free = self.privileged && matches!(name.as_str(), "job_list" | "job_cancel");
         // paused, or the window quits: why
         let off = held_off(self.sh()).filter(|_| !PAUSED_OK.contains(&name.as_str()));
-        // x5desk's window takes over (or, attached, closes): before anything else
+        // X5Desk's window takes over (or, attached, closes): before anything else
         let gone = self.sh().yielding.load(Relaxed);
         let r = CALL.scope(call, async {
             let _c = self.sh().call();
@@ -1962,7 +1962,7 @@ impl ServerHandler for Conn {
         .into())
     }
 
-    /// `x5desk/yield` ([`crate::endpoint::YIELD`]): x5desk's window asks to take the endpoint over (`takeover`);
+    /// `x5desk/yield` ([`crate::endpoint::YIELD`]): X5Desk's window asks to take the endpoint over (`takeover`);
     /// `x5desk/look` ([`crate::endpoint::LOOK`]): what hosts, nothing yielded; any other method is not found, as rmcp's
     /// default answers.
     async fn on_custom_request(
@@ -2009,7 +2009,7 @@ mod tests {
     fn usb_x6() {
         assert_eq!(
             plug(Some(Plug::X6)),
-            "an Insta360 X6 in app mode, which x5desk doesn't connect to yet (`x5desk --x6-status` reads its status)"
+            "an Insta360 X6 in app mode, which X5Desk doesn't connect to yet (`x5desk --x6-status` reads its status)"
         );
     }
 

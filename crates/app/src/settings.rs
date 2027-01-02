@@ -518,7 +518,7 @@ pub struct Check {
     pub auto: Option<Choice>,
 }
 
-/// The alert's choice `c` with x5desk on the adapter named `run`: Always makes it the GPU to use (`p` saved); Always
+/// The alert's choice `c` with X5Desk on the adapter named `run`: Always makes it the GPU to use (`p` saved); Always
 /// and Again clear the marker `f` (decided; Keep leaves it, to ask at the next start again). Err: the marker stays.
 pub fn chosen(c: Choice, p: &mut Prefs, f: &Path, run: &str) -> Result<(), String> {
     match c {
@@ -771,7 +771,7 @@ const TIERS: [(Tier, &str, &str); 6] = [
     (
         Tier::Untested,
         "Untested",
-        "Modes, settings and shutters x5desk has not run on an X5, and favorites",
+        "Modes, settings and shutters X5Desk has not run on an X5, and favorites",
     ),
     (
         Tier::Player,
@@ -781,7 +781,7 @@ const TIERS: [(Tier, &str, &str); 6] = [
 ];
 
 /// What AI agents says while the player tier is on: an older x5desk mcp (an agent's own install) does not know it.
-const OLDER: &str = "An x5desk mcp older than this x5desk does not know Player: it leaves it off, and one from \
+const OLDER: &str = "An x5desk mcp older than this X5Desk does not know Player: it leaves it off, and one from \
                      before agents could work through this window enables no tier at all while Player is on.";
 
 /// AI agents' line on this window's hosting: what it says, its tooltip (the reason in full), whether it says that the
@@ -826,7 +826,7 @@ pub fn hosts(st: &mcp::window::HostSt) -> Hosts {
             n = *clients
         )),
         window::HostSt::Client { why } if why == endpoint::WINDOW || why == endpoint::ANOTHER => line(
-            t("Another x5desk window hosts agents; this one takes over once it closes").into(),
+            t("Another X5Desk window hosts agents; this one takes over once it closes").into(),
         ),
         window::HostSt::Client { why } if why == window::OLD => line(
             t("An older x5desk mcp hosts agents and cannot hand them to this window; restart the agent's session")
@@ -857,7 +857,7 @@ const CHEVRON: &str = "M6 9l6 6 6-6";
 const WARN: &str = "M12 3.5l9.5 16.5h-19z M12 10v4.5 M12 17.2v.3";
 
 /// What agents may do: the tiers file of `mcp::config` (`<config>/x5desk/mcp`), read as a host reads it
-/// ([`config::Watch::host`]: a tier name this x5desk does not know, a later x5desk's, is skipped and said, the others
+/// ([`config::Watch::host`]: a tier name this X5Desk does not know, a later X5Desk's, is skipped and said, the others
 /// count; again when the file changes: `x5desk mcp enable` in a terminal) and written as `x5desk mcp enable` writes it
 /// (the `tiers` line whole, the file's other lines kept), the names it does not know kept in the line; without a file
 /// (a test hook's run without `agents=`) only on the page.
@@ -865,7 +865,7 @@ struct Mcp {
     file: Option<PathBuf>,
     watch: Option<config::Watch>,
     on: Tiers,
-    /// the tier names the file holds that this x5desk does not know
+    /// the tier names the file holds that this X5Desk does not know
     unknown: Vec<String>,
     /// why the last write failed
     err: Option<String>,
@@ -897,7 +897,7 @@ impl Mcp {
     }
 
     /// `t` switched: the `tiers` line written whole (the file's other lines kept), as `enable` writes it, with the
-    /// names this x5desk does not know kept at its end; then read back as a host reads it.
+    /// names this X5Desk does not know kept at its end; then read back as a host reads it.
     fn flip(&mut self, t: Tier) {
         let n = (Tier::ALL.into_iter())
             .filter(|x| self.on.has(*x) != (*x == t))
@@ -925,12 +925,12 @@ pub struct Settings {
     /// the adapter running, and why the ones tried before it failed (`video::Gpu::first`, the test hook's `passed=`)
     run: wgpu::AdapterInfo,
     passed: Option<String>,
-    /// the GPU picked did not come up at this start: x5desk runs on Automatic's
+    /// the GPU picked did not come up at this start: X5Desk runs on Automatic's
     fell: bool,
     /// every adapter (`video::list`), listed on the device's instance when the page first shows
     cards: Option<Vec<(wgpu::AdapterInfo, [String; 2], bool)>>,
     inst: wgpu::Instance,
-    /// the GPU picked when x5desk started
+    /// the GPU picked when X5Desk started
     gpu0: Option<String>,
     /// its decode checks' counts, which change ([`checks`])
     #[cfg(target_os = "linux")]
@@ -947,7 +947,7 @@ pub struct Settings {
     /// the frame it was last drawn in
     shown: Option<u64>,
     mcp: Mcp,
-    /// the agent folder; the Claude Code command for this x5desk, or why there is none; when Copy copied it
+    /// the agent folder; the Claude Code command for this X5Desk, or why there is none; when Copy copied it
     agent: Option<PathBuf>,
     add: Result<String, String>,
     copied: Option<Instant>,
@@ -1307,34 +1307,34 @@ fn warn(ui: &mut Ui, title: &str, body: &str, more: &str) {
         });
 }
 
-/// What x5desk does when no GPU passed the start check (`run`: the one it runs on; `flag`: `--gpu`'s value when it
+/// What X5Desk does when no GPU passed the start check (`run`: the one it runs on; `flag`: `--gpu`'s value when it
 /// chose that one), as Graphics and the alert say it.
 fn anyway(run: &str, flag: &Option<String>) -> String {
     match flag {
         Some(f) => tr!(
-            "This start took --gpu {f}: x5desk runs on the {run} although it failed the check, and video may not \
+            "This start took --gpu {f}: X5Desk runs on the {run} although it failed the check, and video may not \
              decode or show right.",
             f,
             run
         ),
         None => tr!(
-            "No GPU passed it at this start: x5desk runs on the {run} anyway, and video may not decode or show right. \
+            "No GPU passed it at this start: X5Desk runs on the {run} anyway, and video may not decode or show right. \
              It checks again at the next start.",
             run
         ),
     }
 }
 
-/// Whether [`alerts`] has one to show: the lost GPU's, else the start check's, not once x5desk starts again for the
+/// Whether [`alerts`] has one to show: the lost GPU's, else the start check's, not once X5Desk starts again for the
 /// lost one.
 fn alerting(lost: Option<&Gone>, check: Option<&Check>) -> bool {
     let again = lost.is_some_and(|g| g.chose == Some(Choice::Again));
     lost.is_some_and(Gone::alerting) || (!again && check.is_some_and(|k| k.chose.is_none()))
 }
 
-/// The alerts at a start ([`Settings::alert`]) with x5desk on the GPU named `run`, one at a time, each until answered:
+/// The alerts at a start ([`Settings::alert`]) with X5Desk on the GPU named `run`, one at a time, each until answered:
 /// the lost GPU's first ([`gpu::Ask::Other`]: what happened, the GPU and when; [`chosen`]), as its Try the lost one
-/// again starts x5desk again, whose start checks the GPUs again; then the start check's ([`Check`]: the GPU it passed
+/// again starts X5Desk again, whose start checks the GPUs again; then the start check's ([`Check`]: the GPU it passed
 /// over and why, the one picked in Settings when `fell`, keep using this one or always use it (`p` saved); none
 /// passing, why and OK). True: start again (Try the lost one again).
 fn alerts(
@@ -1351,18 +1351,18 @@ fn alerts(
         let l = &g.l;
         let s = match here {
             true => tr!(
-                "It stopped answering while x5desk ran on it (a driver reset, a timeout, or the GPU went away), \
-                 and x5desk had to close. x5desk runs on the {run} now.",
+                "It stopped answering while X5Desk ran on it (a driver reset, a timeout, or the GPU went away), \
+                 and X5Desk had to close. X5Desk runs on the {run} now.",
                 run
             ),
             false => tr!(
-                "It stopped answering while x5desk ran on it, and it is not here now (unplugged, or its driver \
-                 did not load). x5desk runs on the {run} now.",
+                "It stopped answering while X5Desk ran on it, and it is not here now (unplugged, or its driver \
+                 did not load). X5Desk runs on the {run} now.",
                 run
             ),
         };
         let again = match here {
-            true => tr!("Restarts x5desk on the {name}.", name = l.name),
+            true => tr!("Restarts X5Desk on the {name}.", name = l.name),
             false => t("It is not here now.").into(),
         };
         let h = tr!("The {name} was lost", name = l.name);
@@ -1402,7 +1402,7 @@ fn alerts(
             }
         };
     }
-    // x5desk starts again, and checks again then
+    // X5Desk starts again, and checks again then
     if (lost.as_ref()).is_some_and(|g| g.chose == Some(Choice::Again)) {
         return false;
     }
@@ -1413,12 +1413,12 @@ fn alerts(
         gpu::Failed::Over(n, w) => {
             let s = match fell {
                 true => tr!(
-                    "x5desk checks its GPU at every start, and the one picked under GPU to use in Settings did \
-                     not pass. x5desk runs on the {run} now.",
+                    "X5Desk checks its GPU at every start, and the one picked under GPU to use in Settings did \
+                     not pass. X5Desk runs on the {run} now.",
                     run
                 ),
                 false => tr!(
-                    "x5desk checks its GPU at every start, and the one it would have started on did not pass. x5desk \
+                    "X5Desk checks its GPU at every start, and the one it would have started on did not pass. X5Desk \
                      runs on the {run} now.",
                     run
                 ),
@@ -1565,7 +1565,6 @@ impl Settings {
             vec![
                 ("Video decode", "VideoToolbox: H.264, H.265".into()),
                 ("Video encode", "VideoToolbox: H.264, H.265".into()),
-                ("DMA-BUF export", "no (PipeWire camera: Linux only)".into()),
             ],
         ]
         .concat();
@@ -1727,7 +1726,7 @@ impl Settings {
                 lab(ui, "Language");
                 let mut v = vec!["System"];
                 v.extend(l10n::LOCALES.map(|l| l.1));
-                let tip = "The system's language where x5desk has it, else English (US)";
+                let tip = "The system's language where X5Desk has it, else English (US)";
                 let cur = Some(self.p.lang.map_or(0, |i| i + 1));
                 let pick = viewer::seg(ui, "set lang", &v, cur, v.len(), 12.0, &[tip]);
                 if let Some(i) = pick.filter(|&i| Some(i) != cur) {
@@ -1876,11 +1875,11 @@ impl Settings {
             if let Some(w) = &self.passed {
                 let s = match self.fell {
                     true => {
-                        "This is the GPU picked under GPU to use. x5desk runs on Automatic's choice instead, the \
+                        "This is the GPU picked under GPU to use. X5Desk runs on Automatic's choice instead, the \
                          fastest GPU that came up, and tries the one picked first again at the next start."
                     }
                     false => {
-                        "x5desk runs on the next GPU instead, and tries the faster one first again at the next \
+                        "X5Desk runs on the next GPU instead, and tries the faster one first again at the next \
                          start."
                     }
                 };
@@ -1898,24 +1897,24 @@ impl Settings {
                 let s = match (g.ask, g.chose) {
                     (_, Some(Choice::Always)) => {
                         tr!(
-                            "x5desk runs on the {run} from now on: it is the GPU to use below.",
+                            "X5Desk runs on the {run} from now on: it is the GPU to use below.",
                             run
                         )
                     }
                     (gpu::Ask::Only, _) => {
-                        t("It is the only GPU here: x5desk runs on it again.").into()
+                        t("It is the only GPU here: X5Desk runs on it again.").into()
                     }
                     (gpu::Ask::Other { here: false }, _) => tr!(
-                        "It is not here now: x5desk runs on the {run} and asks again at the next start.",
+                        "It is not here now: X5Desk runs on the {run} and asks again at the next start.",
                         run
                     ),
                     (gpu::Ask::Other { .. }, _) => {
                         tr!(
-                            "x5desk runs on the {run} for now and asks again at the next start.",
+                            "X5Desk runs on the {run} for now and asks again at the next start.",
                             run
                         )
                     }
-                    (gpu::Ask::No, _) => t("x5desk asks before it runs on it again.").into(),
+                    (gpu::Ask::No, _) => t("X5Desk asks before it runs on it again.").into(),
                 };
                 warn(
                     ui,
@@ -1942,7 +1941,7 @@ impl Settings {
                 ui,
                 "Where the driver reports how each decode ended (NVIDIA), a picture it left unfinished is decoded \
                  again before it is shown or exported; one still unfinished after three tries is used as it came \
-                 out. Decode checks counts them since x5desk started.",
+                 out. Decode checks counts them since X5Desk started.",
             );
             rule(ui);
             pick = ui
@@ -2014,7 +2013,7 @@ impl Settings {
         }
         if let Some(n) = (self.p.gpu.clone()).filter(|n| !v.iter().any(|x| x.0.as_ref() == Some(n)))
         {
-            let s = t("x5desk starts on Automatic while it is missing").to_string();
+            let s = t("X5Desk starts on Automatic while it is missing").to_string();
             v.push((Some(n.clone()), n, t("not here").into(), s));
         }
         for (k, name, tag, sub) in v {
@@ -2025,17 +2024,17 @@ impl Settings {
         }
         let s = match FLAG.get() {
             Some(w) => tr!(
-                "This start took --gpu {w}: x5desk runs on the {name}. The choice here applies at the next start \
+                "This start took --gpu {w}: X5Desk runs on the {name}. The choice here applies at the next start \
                  without --gpu.",
                 w,
                 name = run.name
             ),
             None if self.p.gpu == self.gpu0 => {
-                t("A change applies at the next start: the GPU's device opens when x5desk starts.")
+                t("A change applies at the next start: the GPU's device opens when X5Desk starts.")
                     .into()
             }
             None => tr!(
-                "Applies at the next start, when the GPU's device opens. Until then x5desk stays on the {name}.",
+                "Applies at the next start, when the GPU's device opens. Until then X5Desk stays on the {name}.",
                 name = run.name
             ),
         };
@@ -2045,11 +2044,11 @@ impl Settings {
             ui,
             match cfg!(target_os = "macos") {
                 true => {
-                    "--gpu on the command line overrides this: x5desk --gpu apple, or a GPU's number from x5desk \
+                    "--gpu on the command line overrides this: x5desk --gpu apple, or a GPU's number from X5Desk \
                      --gpu list. x5desk mcp takes --gpu too."
                 }
                 false => {
-                    "--gpu on the command line overrides this: x5desk --gpu radeon, or a GPU's number from x5desk \
+                    "--gpu on the command line overrides this: x5desk --gpu radeon, or a GPU's number from X5Desk \
                      --gpu list. x5desk mcp takes --gpu too."
                 }
             },
@@ -2135,7 +2134,7 @@ impl Settings {
                 }
                 if !self.mcp.unknown.is_empty() {
                     let s = tr!(
-                        "The tiers file also names {names}, which this x5desk does not know (a later x5desk's): \
+                        "The tiers file also names {names}, which this X5Desk does not know (a later X5Desk's): \
                          left off here, kept in the file",
                         names = self.mcp.unknown.join(", ")
                     );
@@ -2163,7 +2162,7 @@ impl Settings {
             );
             rule(ui);
             field(ui, |ui| {
-                ui.label(RichText::new(t("Add x5desk to an agent")).font(semibold(13.0)));
+                ui.label(RichText::new(t("Add X5Desk to an agent")).font(semibold(13.0)));
                 match &self.add {
                     Ok(c) => {
                         let done = self
@@ -2176,7 +2175,7 @@ impl Settings {
                         }
                         note(
                             ui,
-                            "The Claude Code command for this x5desk; x5desk mcp --print-config prints it and Claude \
+                            "The Claude Code command for this X5Desk; x5desk mcp --print-config prints it and Claude \
                              Desktop's entry.",
                         );
                     }
@@ -2198,7 +2197,7 @@ mod tests {
     /// A start's alerts ask (the menus' modal state, `Settings::alerting`) exactly while [`alerts`] shows one: the lost
     /// GPU's only while the start avoided that GPU and nothing was chosen yet (not after a choice, `lost` staying for
     /// Graphics; not when the start took another GPU or the lost one as the only one); the start check's until
-    /// answered, after the lost GPU's, not once x5desk starts again.
+    /// answered, after the lost GPU's, not once X5Desk starts again.
     #[test]
     fn alerting() {
         let l = || gpu::Lost {
@@ -2525,7 +2524,7 @@ mod tests {
     }
 
     /// The lost GPU alert's choices: Keep changes nothing, the marker stays; Always makes the GPU running now the GPU
-    /// to use (saved, read back as the next start's pick) and clears the marker; Again clears it alone (x5desk then
+    /// to use (saved, read back as the next start's pick) and clears the marker; Again clears it alone (X5Desk then
     /// starts again: `main::again`). A marker gone already is no error; one that can't go is, and stays.
     #[test]
     fn lost_choices() {
@@ -2589,7 +2588,7 @@ mod tests {
         crate::theme::apply(&ctx);
         ctx.enable_accesskit();
         let now = std::cell::Cell::new(0.0);
-        // a pass at 10 a second: whether x5desk starts again; the texts; the buttons (label, centre, can be pressed)
+        // a pass at 10 a second: whether X5Desk starts again; the texts; the buttons (label, centre, can be pressed)
         type Btns = Vec<(String, Pos2, bool)>;
         let pass = |s: &mut St, ev: Vec<Event>| -> (bool, Vec<String>, Btns) {
             now.set(now.get() + 0.1);
@@ -2673,7 +2672,7 @@ mod tests {
         set(&mut s, over(), None);
         let (r, x, b) = show(&mut s);
         let auto = format!(
-            "x5desk checks its GPU at every start, and the one it would have started on did not pass. x5desk runs on \
+            "X5Desk checks its GPU at every start, and the one it would have started on did not pass. X5Desk runs on \
              the {run} now."
         );
         has(
@@ -2701,8 +2700,8 @@ mod tests {
         set(&mut s, over(), None);
         let (_, x, _) = show(&mut s);
         let pick = format!(
-            "x5desk checks its GPU at every start, and the one picked under GPU to use in Settings did not pass. \
-             x5desk runs on the {run} now."
+            "X5Desk checks its GPU at every start, and the one picked under GPU to use in Settings did not pass. \
+             X5Desk runs on the {run} now."
         );
         has(&x, &[&head, why, &pick]);
         let esc = Event::Key {
@@ -2740,7 +2739,7 @@ mod tests {
         // none passed: why up to its first `; `, OK alone
         let w = "this GPU cannot decode; passed over RTX A: the GPU check crashed (signal: 11 (SIGSEGV))";
         let none = format!(
-            "No GPU passed it at this start: x5desk runs on the {run} anyway, and video may not decode or show right. \
+            "No GPU passed it at this start: X5Desk runs on the {run} anyway, and video may not decode or show right. \
              It checks again at the next start."
         );
         assert_eq!(anyway(run, &None), none, "Graphics' note's");
@@ -2757,7 +2756,7 @@ mod tests {
         gone(&mut s);
         // --gpu's failed; the hook's always is its OK: nothing picked
         let flag = format!(
-            "This start took --gpu 1: x5desk runs on the {run} although it failed the check, and video may not \
+            "This start took --gpu 1: X5Desk runs on the {run} although it failed the check, and video may not \
              decode or show right."
         );
         assert_eq!(anyway(run, &Some("1".into())), flag, "Graphics' note's");
@@ -2813,7 +2812,7 @@ mod tests {
         assert!(!press(&mut s, &b, keep));
         assert_eq!(chose(&s), Some(Choice::Keep));
         gone(&mut s);
-        // Try the lost one again: x5desk starts again, the check's not shown
+        // Try the lost one again: X5Desk starts again, the check's not shown
         s.lost = gone_l();
         set(&mut s, over(), None);
         let (_, _, b) = show(&mut s);
@@ -2823,7 +2822,7 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// AI agents' tiers: read from the tiers file as a host reads it (none when it is missing; a name this x5desk does
+    /// AI agents' tiers: read from the tiers file as a host reads it (none when it is missing; a name this X5Desk does
     /// not know, a later one's, left off and said), a switch writing the line whole as `enable` does (the file's other
     /// lines kept, the names it does not know kept in the line), a change from elsewhere (`x5desk mcp enable`) picked
     /// up; without a file only on the page.
@@ -2840,7 +2839,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "tiers = read,local\n");
         m.flip(Tier::Read);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "tiers = local\n");
-        // a tier this x5desk does not know (a later one's): the others on, that one said; a switch keeps the other
+        // a tier this X5Desk does not know (a later one's): the others on, that one said; a switch keeps the other
         // tiers and that name, and the file's other lines
         std::fs::write(&f, "id = keep\ntiers = read,later,local\n").unwrap();
         let mut m = Mcp::new(Some(f.clone()));
@@ -3030,7 +3029,7 @@ mod tests {
             false,
             &p,
             None,
-            (crate::bt::sim(false), vec![]),
+            (crate::bt::sim(), ::ble::wlan::none(), vec![]),
             false,
             false,
         );
@@ -3140,7 +3139,7 @@ mod tests {
             l(Hosting { clients: 1 }),
             ok("Agents work through this window: 1 agent connected")
         );
-        let other = ok("Another x5desk window hosts agents; this one takes over once it closes");
+        let other = ok("Another X5Desk window hosts agents; this one takes over once it closes");
         for why in [endpoint::WINDOW, endpoint::ANOTHER] {
             assert_eq!(l(Client { why: why.into() }), other);
         }
@@ -3201,7 +3200,7 @@ mod tests {
     /// AI agents says that agents work through this window while it is open, then draws the line on its hosting (the
     /// text colour while it hosts; the danger colour for the split endpoint, mcp's reason as its tooltip on hover) and
     /// the note that Auto-connect also reconnects an agent's session; no line while it has none (a window that hosts
-    /// nothing of its own); the note on a tier name the tiers file holds that this x5desk does not know.
+    /// nothing of its own); the note on a tier name the tiers file holds that this X5Desk does not know.
     #[cfg(unix)]
     #[test]
     fn agents_card() {
@@ -3279,7 +3278,7 @@ mod tests {
         // hovered: its tooltip (an area sized in a pass of its own first)
         let tip = (0..4).any(|_| find(&texts(frame(&mut s, Some(r.center()))), &why).is_some());
         assert!(tip, "no tooltip with mcp's reason");
-        // the Player row; the warning on older x5desk mcps while it is on, in amber
+        // the Player row; the warning on older X5Desk mcps while it is on, in amber
         let v = texts(frame(&mut s, None));
         let row =
             "Agents may open files in the Viewer, play, seek, turn the view and see its picture";
@@ -3297,8 +3296,8 @@ mod tests {
         s.mcp.flip(Tier::Player);
         assert!(find(&texts(frame(&mut s, None)), OLDER).is_none());
         std::fs::remove_dir_all(&d).unwrap();
-        // a tiers file naming a tier this x5desk does not know (a later one's): said under the switches
-        let later = "The tiers file also names later, which this x5desk does not know (a later x5desk's): left off \
+        // a tiers file naming a tier this X5Desk does not know (a later one's): said under the switches
+        let later = "The tiers file also names later, which this X5Desk does not know (a later X5Desk's): left off \
                      here, kept in the file";
         assert!(!texts(frame(&mut s, None)).iter().any(|x| x.0 == later));
         let d = tmp("agentscard");

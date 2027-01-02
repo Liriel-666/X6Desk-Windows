@@ -1,4 +1,4 @@
-// Interface messages for talking to the X5 camera over USB, Wi-Fi and Bluetooth, written for x5desk for
+// Interface messages for talking to the X5 camera over USB, Wi-Fi and Bluetooth, written for X5Desk for
 // interoperability: notifications the camera sends on its own.
 syntax = "proto3";
 

@@ -416,7 +416,7 @@ async fn narrowed_connection() {
     h.shutdown().await;
 }
 
-/// Tier names this x5desk does not know (a later one's; "later" stands in for one such as M4b's player) are skipped
+/// Tier names this X5Desk does not know (a later one's; "later" stands in for one such as M4b's player) are skipped
 /// with a warning and the others count: in the tiers file, and in a call's `_meta` from a later front (said once per
 /// connection), which narrows by the rest.
 #[tokio::test(flavor = "multi_thread")]
@@ -462,7 +462,7 @@ async fn unknown_tiers() {
     assert!(text(&r).contains("--tiers leaves out"), "{}", text(&r));
     let log = std::fs::read_to_string(&h.sim().unwrap().log).unwrap();
     assert!(
-        log.contains("unknown tiers [\"later\"] skipped (written by a later x5desk?)"),
+        log.contains("unknown tiers [\"later\"] skipped (written by a later X5Desk?)"),
         "{log}"
     );
     assert_eq!(
@@ -586,7 +586,7 @@ async fn camera() {
     // the camera, held by another process first
     sim.held.store(true, Relaxed);
     let e = err(&c, "camera_connect", json!({})).await;
-    assert!(e.contains("in use by another app (x5desk?)"), "{e}");
+    assert!(e.contains("in use by another app (X5Desk?)"), "{e}");
     sim.held.store(false, Relaxed);
     let s = ok(&c, "camera_connect", json!({})).await;
     assert_eq!(

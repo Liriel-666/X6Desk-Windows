@@ -2406,7 +2406,7 @@ fn x5_blur() {
     assert_eq!(record(&kept(&t, &k), &h)["end"]["state"], "cancelled");
 }
 
-// The render worker of a host of x5desk's window: the real `x5desk mcp render-worker` (this binary's engine, this
+// The render worker of a host of X5Desk's window: the real `x5desk mcp render-worker` (this binary's engine, this
 // machine's GPU) driven through `mcp::remote::Remote`, as the window's host drives it, the `.part`s reserved here.
 
 /// A Remote over `x5desk mcp render-worker` with `t`'s dirs (its catalog is not read here) and a start whose log lines

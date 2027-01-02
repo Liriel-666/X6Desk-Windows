@@ -187,6 +187,11 @@ impl Capture {
         }
     }
 
+    /// Starts the live preview, as its button would.
+    pub fn start(&mut self) {
+        (self.src, self.want) = (Src::Preview, true)
+    }
+
     /// The menus' shutter (`menu::Cmd::Shutter`), for this pass's shutter: it presses only if it is drawn and usable
     /// and still does what the item said (`want`), else the press is dropped ([`menu_press`]).
     pub fn menu_shutter(&mut self, want: u8) {

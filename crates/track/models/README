@@ -84,7 +84,8 @@ plates-yolox-nano-256.onnx
           one's best (AP 49.72, AP50 ~0.835, on a public validation slice of 1,149 crops; sha256 4408c8e9...); 40 with
           Vietnamese street photos added for two-line plates, from that one's best (AP 49.03 on the same slice; sha256
           57a8627e...); 40 with crops of the detection review added (hard negatives, below), from that one's best (AP
-          49.58). Scripts, data and checkpoints are in target/plates-train and target/neg-scratch, not in git.
+          49.58). Scripts, data and checkpoints are in
+          worktable:/archive/x5desk/plates-train and worktable:/archive/x5desk/measurements/neg-scratch, not in git.
           sha256 ebada5d0f3ec33fc30d7f27e542bc464d15ff8f007c8fa5b0bc07161e2154562.
   Licence: YOLOX and its base weights Apache-2.0, Copyright (c) 2021-2022 Megvii Inc. -> LICENSE-yolox. No YOLOv9 code
            or weights in its line.
@@ -106,7 +107,8 @@ plates-yolox-nano-256.onnx
   wide or more still blurred 203 of 216, marked plates uncovered 0; `plates_rides` 2 of 85 uncovered (tier C, 32 and
   49 px), readable 0 of 32; `plates` 61 of 100 uncovered, regions holding no labelled plate, v635 / v606 / v627,
   0 / 0.11 / 0.20 deg^2 per labelled frame, plate search 25.1 / 28.0 / 33.1 ms a searched frame (median). The same as
-  on 2026-11-29 with `FINER` (crates track, stitch and stab unchanged since). The still photos (target/neg-scratch's
+  on 2026-11-29 with `FINER` (crates track, stitch and stab unchanged since). The still photos
+  (worktable:/archive/x5desk/measurements/neg-scratch's
   py/stills_add.py, plates-train's score_stills_add.py on the stored vehicle crops, onnxruntime on the CPU): every box
   the same as at the fine-tune; covered at 0.1 (scripts/stills_report.py), plates in a vehicle crop of the held-out
   street photos and the close-ups, two-line 1,482 of 1,493, one-line 1,085 of 1,093; car photos 243 of 299.

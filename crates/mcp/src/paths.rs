@@ -116,7 +116,7 @@ pub fn readable(s: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     let out = || {
         format!(
             "{s}: not under a read root (the agent folder, the download folders, a mounted card, an --allow-dir of \
-             the x5desk that hosts: a client's own --allow-dir counts only while its process hosts; see status)"
+             the X5Desk that hosts: a client's own --allow-dir counts only while its process hosts; see status)"
         )
     };
     let c = match std::fs::canonicalize(p) {

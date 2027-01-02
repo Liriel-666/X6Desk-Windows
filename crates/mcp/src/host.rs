@@ -25,7 +25,7 @@
 //! 2026-07-28 to its `subscriptions/listen` streams). Each connection is one rmcp service over the shared host
 //! ([`Host::serve`]), its output scrubbed ([`crate::scrub::Writer`]).
 //!
-//! x5desk's window runs a host of [`Kind::Window`] over its own camera and capture workers instead ([`Host::attach`]):
+//! X5Desk's window runs a host of [`Kind::Window`] over its own camera and capture workers instead ([`Host::attach`]):
 //! copies of their reports feed the pump and the capture thread, the capture worker follows the camera's session
 //! without reloading it, and the agents' queue runs on the window's camera worker beside the window's own (cam's
 //! `Cmd::Lane`), its finished files never in the window's reports. The camera stays the window's: never released
@@ -41,7 +41,7 @@
 //! `window_encoding`, never stuck), stills don't. The player tools drive the window's Viewer through the player it
 //! hands in ([`Attach::player`], `server::player`); a headless host lists them and refuses them.
 //!
-//! A headless host yields the endpoint to x5desk's window when the window asks (`x5desk/yield`, the server's
+//! A headless host yields the endpoint to X5Desk's window when the window asks (`x5desk/yield`, the server's
 //! `takeover`): at once when idle or asked with `force` ([`Shared::yielding`]: every call refused, then its serving
 //! ends and its front shuts it down), else once its jobs end, the window's wait ([`Lease`]) keeping new renders and
 //! recordings off and the camera perhaps lent meanwhile; the timer ends a wait no ask renews.
@@ -168,16 +168,16 @@ const STOP_ANSWER: Duration = Duration::from_millis(500);
 pub const WORKER: Duration = Duration::from_secs(1);
 
 /// Why an attached host's renders end with it.
-pub const CLOSED: &str = "x5desk's window closed";
+pub const CLOSED: &str = "X5Desk's window closed";
 
 /// What an attached host's end says of the window's camera worker gone before it let go of the agents' queue.
 const GONE: &str =
-    "x5desk's window's camera worker is gone: its end stopped and saved the agents' queue";
+    "X5Desk's window's camera worker is gone: its end stopped and saved the agents' queue";
 
 /// A camera write refused once the host's end began ([`Shared::ending`]).
 pub(crate) const SHUTTING: &str = "the host is shutting down: nothing sent to the camera";
 
-/// How long x5desk's window's wait to take over a busy host lasts without another ask of its ([`Lease`]). The test
+/// How long X5Desk's window's wait to take over a busy host lasts without another ask of its ([`Lease`]). The test
 /// build's leaves its window's asks ([`RETRY`]) 3 s for a delay, as a stall of the whole test process under load took
 /// 2 s (the app's leaves 10 s).
 #[cfg(not(test))]
@@ -198,24 +198,24 @@ pub const ACT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 pub const ACT: Duration = Duration::from_millis(1800);
 
-/// Why a host's renders end when x5desk's window took over with `force` ("Take over now").
-pub const TOOK: &str = "x5desk's window took over";
+/// Why a host's renders end when X5Desk's window took over with `force` ("Take over now").
+pub const TOOK: &str = "X5Desk's window took over";
 
-/// What a host that yields to x5desk's window answers every call ([`Shared::yielding`]).
-pub const YIELDING: &str = "x5desk moves into its window; call again in a few seconds";
+/// What a host that yields to X5Desk's window answers every call ([`Shared::yielding`]).
+pub const YIELDING: &str = "X5Desk moves into its window; call again in a few seconds";
 
 /// What the window's host answers every call once its end began (the window closes).
 pub const CLOSING: &str =
-    "x5desk's window is closing; call again in a few seconds (an agent's x5desk mcp takes over)";
+    "X5Desk's window is closing; call again in a few seconds (an agent's x5desk mcp takes over)";
 
-/// What a host waiting for x5desk's window refuses new renders and recordings with ([`Lease`]).
+/// What a host waiting for X5Desk's window refuses new renders and recordings with ([`Lease`]).
 pub const LEASED: &str =
-    "x5desk's window is taking over once the running jobs end; try again shortly";
+    "X5Desk's window is taking over once the running jobs end; try again shortly";
 
-/// What a host that lent x5desk's window the camera refuses camera calls with ([`Lease::lent`]).
-pub const LENT: &str = "x5desk's window is taking the camera over";
+/// What a host that lent X5Desk's window the camera refuses camera calls with ([`Lease::lent`]).
+pub const LENT: &str = "X5Desk's window is taking the camera over";
 
-/// x5desk's window waiting to take over this host, which finishes its jobs first: whose wait it is (the first asker's
+/// X5Desk's window waiting to take over this host, which finishes its jobs first: whose wait it is (the first asker's
 /// token), until when (renewed by each of its asks, [`LEASE`]), whether the camera was lent it, and whether this host
 /// had a session then (it connects again, without the clock, when the wait lapses). New renders and recordings are
 /// refused meanwhile ([`LEASED`]); with the camera lent, camera calls too ([`LENT`]). Kept while the host yields.
@@ -322,7 +322,7 @@ impl Default for Opts {
     }
 }
 
-/// Who a host runs for: an `x5desk mcp` process, with workers of its own ([`Host::new`]), or x5desk's window, over
+/// Who a host runs for: an `x5desk mcp` process, with workers of its own ([`Host::new`]), or X5Desk's window, over
 /// the window's workers ([`Host::attach`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -330,7 +330,7 @@ pub enum Kind {
     Window,
 }
 
-/// What x5desk's window gives the host it runs ([`Host::attach`]); cloned for each attach of a hosting window.
+/// What X5Desk's window gives the host it runs ([`Host::attach`]); cloned for each attach of a hosting window.
 #[derive(Clone)]
 pub struct Attach {
     /// its camera worker's commands (the host sends its tee and the agents' queue there itself, after the kept files)
@@ -380,7 +380,7 @@ pub struct Lineage {
 }
 
 /// What a quit would end of an agent's: this host's unfinished render jobs (handle, `still` or `export`, the share of
-/// its frames made, 0 to 1, the name of the file it makes), those of them held back while x5desk's window encodes, and
+/// its frames made, 0 to 1, the name of the file it makes), those of them held back while X5Desk's window encodes, and
 /// a recording it started; and how many agents' downloads are unfinished, which a quit does not end (the next host
 /// resumes them).
 #[derive(Clone, Debug, Default)]
@@ -439,7 +439,7 @@ pub struct State {
     /// an agent's `capture_photo` is past its checks, in its self-timer or waiting for its shutter's outcome
     /// ([`Host::shooting`])
     pub photo: bool,
-    /// the card this host's `card_open` showed in the album (x5desk's window's Library says so, [`Host::opened`]), and
+    /// the card this host's `card_open` showed in the album (X5Desk's window's Library says so, [`Host::opened`]), and
     /// whether the camera worker reported it shown since; once it reports another source after that, none
     pub opened: Option<(PathBuf, bool)>,
     /// the note number the newest listing came after, whether it listed the camera (not a card), when it began
@@ -507,7 +507,7 @@ impl Rec {
         }
     }
 
-    /// [`Rec::left`] for x5desk's window ([`Host::recording`]: Quit when done, its questions), bounded: a timed one the
+    /// [`Rec::left`] for X5Desk's window ([`Host::recording`]: Quit when done, its questions), bounded: a timed one the
     /// camera has not shown capturing counts its seconds from [`LATE`] after its start's answer (else its ask) at the
     /// latest, so it runs out also when the camera went meanwhile and no report says either way (agents' `stops_in_s`
     /// stays [`Rec::left`]).
@@ -611,7 +611,7 @@ pub(crate) struct Shared {
     pub keep: Mutex<Option<cam::awake::Keep>>,
     /// when this host's start task found the GPU up
     pub gpu_at: OnceLock<SystemTime>,
-    /// headless, or attached to x5desk's window
+    /// headless, or attached to X5Desk's window
     pub kind: Kind,
     /// the window's side, attached
     pub win: Option<Win>,
@@ -625,12 +625,12 @@ pub(crate) struct Shared {
     pub(crate) why: OnceLock<&'static str>,
     /// the capture thread, which an attached host's end waits for (its copy of the window's reports let go of)
     cap: Mutex<Option<JoinHandle<()>>>,
-    /// x5desk's window takes over (or, attached, the window closes): every call refused ([`YIELDING`], [`CLOSING`])
+    /// X5Desk's window takes over (or, attached, the window closes): every call refused ([`YIELDING`], [`CLOSING`])
     /// and the end follows; set under `jobs` and `st`, where renders, recordings and deletes begin
     pub yielding: AtomicBool,
-    /// x5desk's window waits to take over ([`Lease`])
+    /// X5Desk's window waits to take over ([`Lease`])
     pub lease: Mutex<Option<Lease>>,
-    /// x5desk's window's own connections now ([`Host::serve_window`])
+    /// X5Desk's window's own connections now ([`Host::serve_window`])
     wins: AtomicUsize,
     /// one [`stop_own`] at a time: another waits for its outcome within its own bound (then nothing more to stop
     /// unless it failed)
@@ -662,7 +662,7 @@ pub(crate) struct Stuck {
     pub lane: bool,
 }
 
-/// Where a render job is: parked until the GPU is up, an export waiting while x5desk's window encodes
+/// Where a render job is: parked until the GPU is up, an export waiting while X5Desk's window encodes
 /// ([`Attach::encoding`]: the poller submits it once the window is done, [`crate::server::render::release`]), being
 /// submitted, or on its lane.
 pub(crate) enum LiveSt {
@@ -709,18 +709,18 @@ impl Shared {
     }
 
     /// Whether the host's end began ([`Host::shutdown`], its drop, the window's camera worker gone, a yield to
-    /// x5desk's window): camera writes are refused from then on ([`SHUTTING`]), also those of calls that were waiting
+    /// X5Desk's window): camera writes are refused from then on ([`SHUTTING`]), also those of calls that were waiting
     /// for their turn (the window's workers outlive an attached host).
     pub fn ending(&self) -> bool {
         self.stop.load(Relaxed) || self.ct.is_cancelled() || self.yielding.load(Relaxed)
     }
 
-    /// What x5desk's window encodes now ([`Attach::encoding`]); none headless.
+    /// What X5Desk's window encodes now ([`Attach::encoding`]); none headless.
     pub fn encoding(&self) -> Option<String> {
         self.win.as_ref().and_then(|w| (w.encoding)())
     }
 
-    /// x5desk's window's player ([`Attach::player`]), its calls under way counted; none headless.
+    /// X5Desk's window's player ([`Attach::player`]), its calls under way counted; none headless.
     pub(crate) fn player(&self) -> Option<crate::server::player::Seat> {
         self.win.as_ref().and_then(|w| w.player.clone())
     }
@@ -734,7 +734,7 @@ impl Shared {
         }
     }
 
-    /// x5desk's window's wait, while it lasts ([`Lease`]).
+    /// X5Desk's window's wait, while it lasts ([`Lease`]).
     pub fn leased(&self) -> Option<Lease> {
         let l = self.lease.lock().unwrap();
         l.clone().filter(|l| l.until > Instant::now())
@@ -755,8 +755,8 @@ impl Shared {
         };
         let Some(x) = gone else { return };
         self.log.line(match x.lent {
-            true => "x5desk's window no longer waits to take over: the camera is this host's again",
-            false => "x5desk's window no longer waits to take over",
+            true => "X5Desk's window no longer waits to take over: the camera is this host's again",
+            false => "X5Desk's window no longer waits to take over",
         });
         if x.lent && x.had && self.st.lock().unwrap().info.conn == Link::Off {
             self.cmd(Cmd::Connect { clock: false })
@@ -1119,14 +1119,14 @@ impl Shared {
     /// headless, one being submitted is marked too (its submit cancels the run it gets back, settled likewise). A run
     /// on another device goes on (the window's render worker: a retired one finishing its renders beside its stuck
     /// lane). A parked or waiting job never touched it: it is submitted once the GPU reads up again (the window's
-    /// render worker: a new one's device), else refused then. On a host of x5desk's window a submit under way is left
+    /// render worker: a new one's device), else refused then. On a host of X5Desk's window a submit under way is left
     /// too: its render worker, retired, fails what it takes itself, else the submit goes to the next worker.
     pub(crate) fn lost(&self, why: &str, dev: u64) {
         let win = self.win.is_some();
         self.log.line(&match win {
             false => format!("the GPU device was lost ({why}): this host's renders stop"),
             true => format!(
-                "the GPU device was lost ({why}): the renders of x5desk's GPU worker for agents that had it stop"
+                "the GPU device was lost ({why}): the renders of X5Desk's GPU worker for agents that had it stop"
             ),
         });
         let now = Instant::now();
@@ -1302,7 +1302,7 @@ impl Shared {
                 {
                     s.agent = None
                 }
-                // x5desk's window's own connect sets the camera's clock (an agent's and its reconnects never do): the
+                // X5Desk's window's own connect sets the camera's clock (an agent's and its reconnects never do): the
                 // session is the window's from then on
                 if n.starts_with("connected") && n.contains("camera clock set to") {
                     s.agent = None
@@ -1619,7 +1619,7 @@ fn cap_pump(sh: Arc<Shared>, w: CapFeed) {
 /// The stops of recordings this host started with `seconds` (`capture_record`; due `seconds` after the camera began
 /// capturing, [`Rec::until`]), or stopped before they began ([`Rec::due`]): once one is due and its start went out, its
 /// stop, again every 5 s while it fails (the link lost meanwhile, or the camera not capturing yet: once it is), until
-/// the host ends. x5desk's window's wait lapsing too ([`Shared::lapse`]).
+/// the host ends. X5Desk's window's wait lapsing too ([`Shared::lapse`]).
 async fn timer(h: std::sync::Weak<Host>) {
     let mut t = tokio::time::interval(Duration::from_millis(250));
     let mut next = None;
@@ -1874,7 +1874,7 @@ async fn tick(sh: &Arc<Shared>, r: &Arc<dyn Render>, p: &mut Poller) {
                 x.why
             ),
             (true, true) => format!(
-                "{}; x5desk's GPU worker for agents that ran it ends, the next GPU call starts another",
+                "{}; X5Desk's GPU worker for agents that ran it ends, the next GPU call starts another",
                 x.why
             ),
             (false, _) => x.why.clone(),
@@ -1893,7 +1893,7 @@ async fn tick(sh: &Arc<Shared>, r: &Arc<dyn Render>, p: &mut Poller) {
                     x.why
                 ),
                 true => format!(
-                    "the GPU's {n} lane is stuck ({}) in x5desk's GPU worker for agents, which ends: the next GPU \
+                    "the GPU's {n} lane is stuck ({}) in X5Desk's GPU worker for agents, which ends: the next GPU \
                      call starts another",
                     x.why
                 ),
@@ -2022,7 +2022,7 @@ fn pump(sh: Arc<Shared>, f: Feed) {
                 Err(RecvTimeoutError::Disconnected) => {
                     // the window's: this host serves no more (its queue closes, its kept files go to the next host)
                     if sh.kind == Kind::Window {
-                        sh.log.line("x5desk's window's camera worker ended");
+                        sh.log.line("X5Desk's window's camera worker ended");
                         sh.stop.store(true, Relaxed);
                         sh.ct.cancel()
                     }
@@ -2120,7 +2120,7 @@ fn detach(sh: &Shared, rx: Receiver<Up>) -> Option<String> {
     match r {
         Ok(()) => None,
         Err(RecvTimeoutError::Timeout) => Some(format!(
-            "x5desk's window's camera worker did not let go of the agents' queue within {} s: it goes to the next \
+            "X5Desk's window's camera worker did not let go of the agents' queue within {} s: it goes to the next \
              host without it",
             LANE.as_secs()
         )),
@@ -2413,7 +2413,7 @@ fn uuid() -> String {
     )
 }
 
-/// The Wi-Fi client id: the app's (the camera already knows it if its user allowed x5desk), else one of the agents'
+/// The Wi-Fi client id: the app's (the camera already knows it if its user allowed X5Desk), else one of the agents'
 /// own, kept as `id` in `<config>/x5desk/mcp` (looked up or made under the file's lock, so hosts agree on one).
 fn wifi_id() -> String {
     if let (Some(id), ..) = app_settings() {
@@ -2663,7 +2663,7 @@ impl Host {
         Host::launch(&rt, k, p, Feed::Own(w), CapFeed::Own(cw), sim)
     }
 
-    /// A host of x5desk's window ([`Kind::Window`]) over its workers (`a`), with `o`'s tiers, folders (`dir`: the
+    /// A host of X5Desk's window ([`Kind::Window`]) over its workers (`a`), with `o`'s tiers, folders (`dir`: the
     /// agent folder, log and kept files under it, as for [`Host::new`]; else the user's), allowed dirs and render
     /// backend. In this order: the kept queue and jobs taken (waiting up to [`HANDOVER`] for a host that ends; still
     /// another's: in memory, [`Host::memory`]), copies of both workers' reports asked for, the agents' queue handed
@@ -2699,8 +2699,8 @@ impl Host {
             None => config::file().and_then(|f| f.parent().map(Path::to_path_buf)),
         };
         let what = match a.sim {
-            true => " in x5desk's window (simulated camera)",
-            false => " in x5desk's window",
+            true => " in X5Desk's window (simulated camera)",
+            false => " in X5Desk's window",
         };
         let mut k = keep(&o, src, state.as_deref(), &agent, logp, &secrets, what).await;
         // the copies of the window's workers' reports (not before the kept files: they would pile up while a host
@@ -2724,12 +2724,12 @@ impl Host {
             Ok(Ok(())) => {}
             // its commands' channel closed: a host on it would serve nothing (the queue let go of by `g`)
             Ok(Err(RecvTimeoutError::Disconnected)) => {
-                let e = "x5desk's window's camera worker is gone: no host attached";
+                let e = "X5Desk's window's camera worker is gone: no host attached";
                 k.log.line(e);
                 return Err(e.into());
             }
             _ => k.log.line(&format!(
-                "x5desk's window's camera worker did not take the agents' queue within {} s: their downloads start \
+                "X5Desk's window's camera worker did not take the agents' queue within {} s: their downloads start \
                  once it does",
                 LANE.as_secs()
             )),
@@ -2950,18 +2950,18 @@ impl Host {
         self.sh.ct.is_cancelled()
     }
 
-    /// Headless, or x5desk's window's.
+    /// Headless, or X5Desk's window's.
     pub fn kind(&self) -> Kind {
         self.sh.kind
     }
 
-    /// Whether it yielded to x5desk's window (`x5desk/yield`), or, attached, the window's end began: every call is
+    /// Whether it yielded to X5Desk's window (`x5desk/yield`), or, attached, the window's end began: every call is
     /// refused, and the end follows.
     pub fn yielded(&self) -> bool {
         self.sh.yielding.load(Relaxed)
     }
 
-    /// Agents' connections now: every one but x5desk's window's own ([`Host::serve_window`]).
+    /// Agents' connections now: every one but X5Desk's window's own ([`Host::serve_window`]).
     pub fn clients(&self) -> usize {
         (self.sh.conns.load(Relaxed)).saturating_sub(self.sh.wins.load(Relaxed))
     }
@@ -2978,8 +2978,8 @@ impl Host {
     pub fn pause(&self, on: bool) {
         if self.sh.paused.swap(on, Relaxed) != on {
             self.sh.log.line(match on {
-                true => "x5desk's window paused agents",
-                false => "x5desk's window let agents on again",
+                true => "X5Desk's window paused agents",
+                false => "X5Desk's window let agents on again",
             })
         }
     }
@@ -2994,9 +2994,9 @@ impl Host {
         if self.sh.quitting.swap(on, Relaxed) != on {
             self.sh.log.line(match on {
                 true => {
-                    "x5desk's window quits once its running work ends: agents' new calls refused"
+                    "X5Desk's window quits once its running work ends: agents' new calls refused"
                 }
-                false => "x5desk's window stays open: agents' calls answered again",
+                false => "X5Desk's window stays open: agents' calls answered again",
             })
         }
     }
@@ -3057,14 +3057,14 @@ impl Host {
     }
 
     /// How many files an agent's delete on the camera deletes, while it runs (`album_delete`, until its outcome
-    /// came): x5desk's window's Camera place says so.
+    /// came): X5Desk's window's Camera place says so.
     pub fn deleting(&self) -> Option<usize> {
         let s = self.sh.st.lock().unwrap();
         s.deleting.map(|_| s.dels)
     }
 
     /// The card an agent's `card_open` showed in the album (asked of the camera worker, or reported shown since): none
-    /// once the album showed another source after it. x5desk's window's Library says so while its album shows it.
+    /// once the album showed another source after it. X5Desk's window's Library says so while its album shows it.
     pub fn opened(&self) -> Option<PathBuf> {
         self.sh
             .st
@@ -3114,7 +3114,7 @@ impl Host {
         }
         if n > 0 {
             sh.log
-                .line(&format!("x5desk's window stopped agents' jobs: {n}"))
+                .line(&format!("X5Desk's window stopped agents' jobs: {n}"))
         }
         n
     }
@@ -3151,7 +3151,7 @@ impl Host {
             .await
     }
 
-    /// Serves x5desk's window's own connection (its Activity pane) as client `window`: as [`Host::serve`], but its
+    /// Serves X5Desk's window's own connection (its Activity pane) as client `window`: as [`Host::serve`], but its
     /// `job_list` and `job_cancel` work whatever the tiers say (turning the tiers off never takes away its Cancel
     /// buttons), and its `job_list` calls are not logged one by one. No other connection can claim this, whatever it
     /// calls itself.
@@ -3558,7 +3558,7 @@ mod tests {
         assert!(h.with(|s| s.rec.is_some() && s.csid == 7 && !capturing(s)));
     }
 
-    /// A timed recording the camera has not shown capturing: x5desk's window's view of it (Quit when done's wait) runs
+    /// A timed recording the camera has not shown capturing: X5Desk's window's view of it (Quit when done's wait) runs
     /// out at most `LATE` and its seconds after its start's answer (else its ask), also with no camera to say more,
     /// while agents' `stops_in_s` (`Rec::left`) keeps all its seconds; one begun counts to its stop; untimed, none.
     #[tokio::test(flavor = "multi_thread")]

@@ -657,7 +657,7 @@ fn exec_fails() {
     let r = Remote::new(cat(), || Command::new("/nonexistent/x5desk"));
     match r.kid(true) {
         Err(Fail::Said(w)) => assert!(
-            w.starts_with("x5desk's GPU worker for agents did not start: "),
+            w.starts_with("X5Desk's GPU worker for agents did not start: "),
             "{w}"
         ),
         Err(Fail::Ended { why, .. }) => panic!("ended: {why}"),
@@ -962,7 +962,7 @@ async fn dies_at_once() {
     assert!(
         until(2.0, || {
             let l = d.log();
-            l.contains("gpu: x5desk's GPU worker for agents started (pid ")
+            l.contains("gpu: X5Desk's GPU worker for agents started (pid ")
                 && l.contains(&format!("gpu: {e}; the window's GPU is untouched"))
         })
         .await,
@@ -1078,7 +1078,7 @@ async fn idle() {
     h.shutdown().await;
 }
 
-/// Exports of a host attached to x5desk's window wait while the window encodes: job_status says so (`window_encoding`
+/// Exports of a host attached to X5Desk's window wait while the window encodes: job_status says so (`window_encoding`
 /// and what it encodes), the watchdog leaves it past its quiet and grace periods, a still renders meanwhile, the quit
 /// question lists it (held back), `job_cancel` ends a waiting export at once; once the window is done it goes to its
 /// lane (not held back any more) and ends done.
@@ -1101,7 +1101,7 @@ async fn encoder() {
         .unwrap();
     let held = |v: &Value| v["phase"] == "window_encoding";
     let v = status(&c, &x["job"], 10.0, held).await;
-    let said = "x5desk's window is encoding: a live output (RTMP)";
+    let said = "X5Desk's window is encoding: a live output (RTMP)";
     assert_eq!(
         (&v["state"], &v["waiting_for"]),
         (&json!("queued"), &json!(said)),
@@ -1153,7 +1153,7 @@ async fn encoder() {
         l.contains(&format!("export {} waits: {said}", bare(&x["job"]))),
         "{l}"
     );
-    assert!(l.contains("x5desk's window no longer encodes"), "{l}");
+    assert!(l.contains("X5Desk's window no longer encodes"), "{l}");
     drop(c);
     h.shutdown().await;
 }
@@ -1163,7 +1163,7 @@ fn bare(v: &Value) -> String {
 }
 
 /// The hand-back with a run in the child: the window's end (`Hosting::end_blocking`) within `window::END`, the child
-/// gone, the render settled cancelled ("x5desk's window closed") with no file left; again with the child stopped
+/// gone, the render settled cancelled ("X5Desk's window closed") with no file left; again with the child stopped
 /// (SIGSTOP), which the end kills after `host::WORKER`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hand_back() {
@@ -1285,7 +1285,7 @@ async fn encoder_idle() {
         "{v}"
     );
     *flag.lock().unwrap() = Some("the user's export".into());
-    let said = json!("x5desk's window is encoding: the user's export");
+    let said = json!("X5Desk's window is encoding: the user's export");
     let v = status(&c, &x["job"], 5.0, |v| v["waiting_for"] == said).await;
     assert_eq!(v["waiting_for"], said, "{v}");
     *flag.lock().unwrap() = None;
@@ -1301,7 +1301,7 @@ async fn encoder_idle() {
 }
 
 /// The hand-back with an export waiting while the window encodes: settled at once by the end's sweep (cancelled,
-/// "x5desk's window closed", nothing left), not wound down for `host::RENDERS`; its worker gone.
+/// "X5Desk's window closed", nothing left), not wound down for `host::RENDERS`; its worker gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hand_back_waiting() {
     let d = Dir::new("rbackw");
@@ -1440,7 +1440,7 @@ fn halted() {
     }
 }
 
-/// On a host of x5desk's window, a job cancelled while the parked jobs are submitted one after another (its own submit
+/// On a host of X5Desk's window, a job cancelled while the parked jobs are submitted one after another (its own submit
 /// not begun) ends cancelled without the plan's check again that a GPU without RAFT would have made it go through
 /// (RAFT left to its default); the job submitted before it checked again and rendered.
 #[tokio::test(flavor = "multi_thread")]
@@ -1534,7 +1534,7 @@ async fn lost() {
         assert_eq!(n.load(SeqCst), i);
     }
     let l = d.log();
-    let retired = format!("x5desk's GPU worker for agents lost its device ({w}): it ends");
+    let retired = format!("X5Desk's GPU worker for agents lost its device ({w}): it ends");
     assert_eq!(l.matches(&retired).count(), 2, "{l}");
     assert!(!matches!(r.gpu(), GpuSt::Dead(_)), "{:?}", r.gpu());
     let r2 = r.clone();
@@ -1586,7 +1586,7 @@ async fn stuck() {
     );
     let l = d.log();
     assert!(
-        l.contains("gpu: x5desk's GPU worker for agents has a stuck lane (export): it ends")
+        l.contains("gpu: X5Desk's GPU worker for agents has a stuck lane (export): it ends")
             && l.contains(said),
         "{l}"
     );
@@ -1606,7 +1606,7 @@ async fn stuck() {
 
 /// A worker with a stuck lane ends only once its other renders did: a still stuck there (taking no cancel) wedges its
 /// lane while an export runs on the other; the worker is retired at once (a still renders meanwhile in a new one), the
-/// export ends done in it, then it ends. On a host of x5desk's window the stuck still's error says its worker ends.
+/// export ends done in it, then it ends. On a host of X5Desk's window the stuck still's error says its worker ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn wedged_waits() {
     let d = Dir::new("rwedge");
@@ -1640,7 +1640,7 @@ async fn wedged_waits() {
         v["state"] == "failed"
             && e.starts_with("stuck in frames: nothing for 1 s")
             && e.ends_with(
-                "x5desk's GPU worker for agents that ran it ends, the next GPU call starts another"
+                "X5Desk's GPU worker for agents that ran it ends, the next GPU call starts another"
             ),
         "{v}"
     );
@@ -1699,7 +1699,7 @@ fn sticky() {
 }
 
 /// The hand-back while a submit is under way in the worker: the worker ends with the host, its call fails, and the
-/// render reads cancelled "x5desk's window closed" (the sweep's cancel), not failed with the worker's end.
+/// render reads cancelled "X5Desk's window closed" (the sweep's cancel), not failed with the worker's end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn closing_submit() {
     let d = Dir::new("rclsub");
@@ -1811,7 +1811,7 @@ fn version() {
         .unwrap_err();
     assert_eq!(
         e,
-        "x5desk's GPU worker for agents speaks version 2 of its protocol, this x5desk 1"
+        "X5Desk's GPU worker for agents speaks version 2 of its protocol, this X5Desk 1"
     );
     assert!(r.pid().is_none());
 }
@@ -1823,7 +1823,7 @@ async fn version_logged() {
     let d = Dir::new("rver");
     let (r, _) = sh(r#"echo '{"v":2,"gpu":"Off"}'; exec cat >/dev/null"#);
     let (h, c) = headless(&d, &r).await;
-    let said = "x5desk's GPU worker for agents speaks version 2 of its protocol, this x5desk 1";
+    let said = "X5Desk's GPU worker for agents speaks version 2 of its protocol, this X5Desk 1";
     let e = call(&c, "export", json!({ "path": rec(&d) }))
         .await
         .unwrap_err();
@@ -2049,7 +2049,7 @@ fn bye_late() {
     assert!(!l.contains("ended (exit"), "{l}");
 }
 
-/// A job_cancel while the export's submit waits in the worker, which then dies (SIGKILL): on a host of x5desk's window
+/// A job_cancel while the export's submit waits in the worker, which then dies (SIGKILL): on a host of X5Desk's window
 /// the job ends cancelled (what was asked), nothing left; on a headless host failed with the worker's end, as a failed
 /// submit always ended there.
 #[tokio::test(flavor = "multi_thread")]
@@ -2214,7 +2214,7 @@ fn held_crash() {
     assert_eq!(n.load(SeqCst), 2);
 }
 
-/// An export being submitted as the device is lost, then held back as x5desk's window encodes: it never reached that
+/// An export being submitted as the device is lost, then held back as X5Desk's window encodes: it never reached that
 /// device, so the loss's mark goes with the hold, and once the window is done it renders and ends done (not failed as
 /// lost a grace after its submit).
 #[tokio::test(flavor = "multi_thread")]
@@ -2309,7 +2309,7 @@ async fn release_none() {
     assert_eq!(v["state"], "cancelled", "{v}");
     tokio::time::sleep(Duration::from_millis(1000)).await;
     let l = d.log();
-    assert!(!l.contains("x5desk's window no longer encodes"), "{l}");
+    assert!(!l.contains("X5Desk's window no longer encodes"), "{l}");
     assert_eq!(
         (n.load(SeqCst), r.pid()),
         (first, None),
@@ -2319,7 +2319,7 @@ async fn release_none() {
     h.shutdown().await;
 }
 
-/// A loss handled while an export is being submitted on a host of x5desk's window: the submit goes to a worker that
+/// A loss handled while an export is being submitted on a host of X5Desk's window: the submit goes to a worker that
 /// works (the lost one, retired, fails what it takes itself), so the export is not settled failed as lost a grace later
 /// while it renders; it ends done.
 #[tokio::test(flavor = "multi_thread")]
@@ -2470,7 +2470,7 @@ async fn lost_beside() {
         "{t:?}"
     );
     let why = "the GPU device was lost (fake: the readback timed out)";
-    let said = format!("{why}: the renders of x5desk's GPU worker for agents that had it stop");
+    let said = format!("{why}: the renders of X5Desk's GPU worker for agents that had it stop");
     assert!(until(5.0, || d.log().contains(&said)).await, "{}", d.log());
     let v = status(&c, &y["job"], 10.0, |v| v["finished"] == true).await;
     assert_eq!(
@@ -2557,7 +2557,7 @@ async fn stuck_timed() {
     h.shutdown().await;
 }
 
-/// A host of x5desk's window that ended before it served (its camera another process's: a split endpoint) ended its
+/// A host of X5Desk's window that ended before it served (its camera another process's: a split endpoint) ended its
 /// backend too; the window's next host gets the backend again (`Render::reopen`), and its GPU calls start a worker.
 #[tokio::test(flavor = "multi_thread")]
 async fn split_reopen() {

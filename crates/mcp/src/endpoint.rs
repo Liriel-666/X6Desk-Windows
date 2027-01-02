@@ -1,4 +1,4 @@
-//! The per-user endpoint between x5desk processes: the first `x5desk mcp` binds it and hosts, later ones connect to
+//! The per-user endpoint between X5Desk processes: the first `x5desk mcp` binds it and hosts, later ones connect to
 //! it and proxy (`front`). Unix: a socket in an owner-only dir (Linux `$XDG_RUNTIME_DIR/x5desk/mcp.sock`, without it
 //! `<cache>/x5desk/mcp.sock`; macOS `<config>/x5desk/mcp.sock`; a path too long for `sun_path`
 //! `/tmp/x5desk-<uid>/mcp.sock`). The election is serialised by an `flock` on `<socket>.lock`: connect, else remove a
@@ -14,16 +14,16 @@
 use std::{io, path::PathBuf};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-/// The method x5desk's window asks a host to yield the endpoint with (`take`, unix): a host's own connections
+/// The method X5Desk's window asks a host to yield the endpoint with (`take`, unix): a host's own connections
 /// only, never a client's through a front (it answers -32601 itself).
 pub const YIELD: &str = "x5desk/yield";
 
-/// The method x5desk's window asks a host what it is with (`seen`, unix): its kind and whether it holds the camera,
+/// The method X5Desk's window asks a host what it is with (`seen`, unix): its kind and whether it holds the camera,
 /// nothing yielded; a host's own connections only, as [`YIELD`].
 pub const LOOK: &str = "x5desk/look";
 
-/// What a host attached to x5desk's window answers a yield ([`YIELD`]): it refuses.
-pub const WINDOW: &str = "x5desk's window already hosts";
+/// What a host attached to X5Desk's window answers a yield ([`YIELD`]): it refuses.
+pub const WINDOW: &str = "X5Desk's window already hosts";
 
 /// What another window's yield gets while a host waits for one window (or yields to it).
 pub const ANOTHER: &str = "another window is taking over";
@@ -236,7 +236,7 @@ mod unix {
         }
     }
 
-    /// How long x5desk's window holds the election's lock while it waits for a host's answer to its yield: then it lets
+    /// How long X5Desk's window holds the election's lock while it waits for a host's answer to its yield: then it lets
     /// go (fronts and new `x5desk mcp` starts elect meanwhile, not stalled toward their clients' startup timeouts) and
     /// takes it again for what follows, the socket looked at again before it binds.
     #[cfg(not(test))]
@@ -270,10 +270,10 @@ mod unix {
     /// elector that waited for it gets it first.
     const GAP: Duration = Duration::from_millis(50);
 
-    /// What x5desk's window asks a host in its yield ([`take`]).
+    /// What X5Desk's window asks a host in its yield ([`take`]).
     #[derive(Clone, Debug)]
     pub struct Ask {
-        /// take over now: the host's renders cancelled ("x5desk's window took over"), its recording stopped
+        /// take over now: the host's renders cancelled ("X5Desk's window took over"), its recording stopped
         pub force: bool,
         /// the window wants the camera (its auto-connect on, the camera plugged in for the app): a busy host lends it
         pub want_camera: bool,
@@ -308,7 +308,7 @@ mod unix {
         /// the endpoint is the window's: nobody hosted (a stale socket removed), or the host yielded; whether a host
         /// was there (one that yielded or dropped, or a stale socket): its USB claim may outlast it a moment
         Bound(Listener, bool),
-        /// the host stays: x5desk's window hosts, or another window is taking over
+        /// the host stays: X5Desk's window hosts, or another window is taking over
         Refused { why: String },
         /// the host finishes its jobs first; the window asks again after `retry`
         Busy(Busy),
@@ -395,7 +395,7 @@ mod unix {
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientCapabilities": {},
             "io.modelcontextprotocol/clientInfo": {
-                "name": "x5desk window", "version": env!("CARGO_PKG_VERSION"),
+                "name": "X5Desk window", "version": env!("CARGO_PKG_VERSION"),
             },
         });
         let m =
@@ -558,7 +558,7 @@ mod unix {
         }
     }
 
-    /// x5desk's window takes the endpoint at `p` over (blocking: on a runtime's blocking thread, which the listener
+    /// X5Desk's window takes the endpoint at `p` over (blocking: on a runtime's blocking thread, which the listener
     /// registers with). Under the election's lock: nobody there (a stale socket removed), it binds as `elect` does;
     /// a host of this user's is asked to yield (`x5desk/yield`, [`Ask`]), its answer read within [`ANSWER`], the lock
     /// let go once held for [`HOLD`] and taken again for what follows. The host refuses (the window hosts, another
@@ -708,7 +708,7 @@ mod unix {
     pub enum Seen {
         /// nobody: no socket, or nobody listens
         Nobody,
-        /// a host: x5desk's window's, or a headless one; whether it holds the camera (a session, or one opening)
+        /// a host: X5Desk's window's, or a headless one; whether it holds the camera (a session, or one opening)
         Host { window: bool, camera: bool },
         /// a host that does not say: an older x5desk mcp (METHOD_NOT_FOUND), one that closes the connection
         Unknown,

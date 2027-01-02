@@ -14,6 +14,7 @@
 //! Staging: a wait staged here may go out with another thread's earlier submit (wgpu-hal makes every submit wait
 //! for the one before through its relay semaphores, so the wait still orders every later submit), but a signal must
 //! not: `release` stages it only after its own barrier is submitted.
+use crate::barrier::barrier;
 use ash::{ext, vk};
 use std::{
     iter,
@@ -30,13 +31,6 @@ use wgpu_hal::api::Vulkan as Vk;
 pub const LINEAR: u64 = 0;
 const DMA_BUF: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
 const SYNC_FD: vk::ExternalSemaphoreHandleTypeFlags = vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD;
-const RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
-    aspect_mask: vk::ImageAspectFlags::COLOR,
-    base_mip_level: 0,
-    level_count: 1,
-    base_array_layer: 0,
-    layer_count: 1,
-};
 // <linux/dma-buf.h>
 const SYNC_WRITE: u32 = 2;
 const EXPORT_SYNC_FILE: u32 = 0xc008_6202; // _IOWR('b', 2, struct dma_buf_export_sync_file)
@@ -435,50 +429,8 @@ impl Image {
         }
     }
 
-    /// A wgpu encoder that moves wgpu's view of the image to `RESOURCE` (from whatever it last did), then a raw one
-    /// with the barrier `from` → `to`, `src` → `dst` family: PLAN.md §2.1 rule 5.
-    fn barrier(
-        &self,
-        from: vk::ImageLayout,
-        to: vk::ImageLayout,
-        src: u32,
-        dst: u32,
-    ) -> [wgpu::CommandBuffer; 2] {
-        let mut t = self.device.create_command_encoder(&Default::default());
-        t.transition_resources(
-            iter::empty(),
-            iter::once(wgpu::TextureTransition {
-                texture: &self.tex,
-                selector: None,
-                state: wgpu::TextureUses::RESOURCE,
-            }),
-        );
-        let mut e = self.device.create_command_encoder(&Default::default());
-        let b = vk::ImageMemoryBarrier::default()
-            .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
-            .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-            .old_layout(from)
-            .new_layout(to)
-            .src_queue_family_index(src)
-            .dst_queue_family_index(dst)
-            .image(self.img)
-            .subresource_range(RANGE);
-        unsafe {
-            e.as_hal_mut::<Vk, _, _>(|e| {
-                if let Some(e) = e {
-                    self.dev.cmd_pipeline_barrier(
-                        e.raw_handle(),
-                        vk::PipelineStageFlags::ALL_COMMANDS,
-                        vk::PipelineStageFlags::ALL_COMMANDS,
-                        vk::DependencyFlags::empty(),
-                        &[],
-                        &[],
-                        &[b],
-                    );
-                }
-            })
-        };
-        [t.finish(), e.finish()]
+    fn barrier(&self, lay: [vk::ImageLayout; 2], fam: [u32; 2]) -> [wgpu::CommandBuffer; 2] {
+        barrier(&self.device, &self.dev, &self.tex, self.img, lay, fam)
     }
 
     /// Call before the first submit that writes the image (on the thread that makes it): stages a wait for the
@@ -520,10 +472,11 @@ impl Image {
         }
         drop(q);
         let b = self.barrier(
-            vk::ImageLayout::UNDEFINED,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            vk::QUEUE_FAMILY_IGNORED,
-            vk::QUEUE_FAMILY_IGNORED,
+            [
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            ],
+            [vk::QUEUE_FAMILY_IGNORED; 2],
         );
         let i = self.queue.submit(b);
         if busy {
@@ -536,10 +489,11 @@ impl Image {
     /// once it is written; the same fence is on the DMA-BUF as a write fence.
     pub fn release(&self) -> Result<OwnedFd> {
         let b = self.barrier(
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            vk::ImageLayout::GENERAL,
-            self.gfx,
-            self.fam,
+            [
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::ImageLayout::GENERAL,
+            ],
+            [self.gfx, self.fam],
         );
         self.queue.submit(b);
         // staged only now: whichever submit takes it, ours below or another thread's, follows the barrier. wgpu

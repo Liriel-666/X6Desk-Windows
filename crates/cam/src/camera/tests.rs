@@ -2289,7 +2289,7 @@ fn asked_window_downloads() {
     w.tx.send(ask(2, &u[1..3])).unwrap();
     let e = acted(2).unwrap_err();
     assert!(
-        e.contains("x5desk's window is downloading") && e.contains(&names[1]),
+        e.contains("X5Desk's window is downloading") && e.contains(&names[1]),
         "{e}"
     );
     assert_eq!(count(&f, DELETE_FILES), d0, "nothing sent");
@@ -2520,7 +2520,7 @@ fn deferring(f: &Fake, tap: Taps) -> Worker {
     Worker::spawn(connect, q, Cache::at(None), auto, false, tap, || {})
 }
 
-/// A camera plugged in for the app while `Tap::defer` is set (x5desk's window takes its agents' endpoint over) is not
+/// A camera plugged in for the app while `Tap::defer` is set (X5Desk's window takes its agents' endpoint over) is not
 /// connected, also over the worker's idle ticks; once it is cleared the worker connects it as the plug would have,
 /// with the clock. Plugged out meanwhile, nothing is connected when it clears.
 #[test]
@@ -2645,7 +2645,7 @@ fn claimed(
     (w, n)
 }
 
-/// x5desk's window's look at the claim (`Cmd::Claim`): refused as another process's, it says nothing but the outcome
+/// X5Desk's window's look at the claim (`Cmd::Claim`): refused as another process's, it says nothing but the outcome
 /// (no Connecting, no note: `Info::held`, one try more); one that goes through connects as a connect with the clock.
 #[test]
 fn claim_quiet() {

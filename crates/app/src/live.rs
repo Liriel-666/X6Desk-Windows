@@ -16,15 +16,15 @@
 //!   no audio track, one the decoder refuses) and encoded again (`media::aacenc`).
 //! - OBS: `live::obs::Server` with sources `360` and `view`, each rendered only while a client watches it, into a
 //!   `live::dmabuf::Ring` in the modifiers its clients import; audio decoded to f32 on two channels. On macOS the
-//!   server is a Mach service and the ring `live::iosurf`'s BGRA IOSurfaces: the source draws into an RGBA scratch per
-//!   size, which a pass converts into the slot; the frame goes out once its GPU work is done (`iosurf::Done`, whose
-//!   completed handler wakes the thread). The OBS card also installs the plugin x5desk.app carries into OBS
-//!   ([`plugin`]).
+//!   server is a Mach service and the ring `live::iosurf`'s BGRA IOSurfaces, on Windows a named pipe and
+//!   `live::d3d11`'s shared BGRA textures (both `surf` here): the source draws into an RGBA scratch per size, which a
+//!   pass converts into the slot; the frame goes out once its GPU work is done (`surf::Done`, which wakes the thread).
+//!   There the OBS card also installs the plugin X5Desk carries into OBS ([`plugin`]).
 //! - Syphon (macOS): `live::syphon` servers `360` and `view` (OBS's Syphon Client source, other Syphon apps), off by
 //!   default; each published while live and a Syphon client is connected, from the same scratch as the plugin's (one
 //!   draw per size for both), on wgpu's queue after the draws; kept across Stop while the card is on (Stop clears
 //!   their pictures), retired once it is switched off or at the end; those without a client made again 7 s after the
-//!   start and 7 s after that (`REMAKE`: OBS on the servers of an x5desk that died); no audio (the OBS source carries
+//!   start and 7 s after that (`REMAKE`: OBS on the servers of an X5Desk that died); no audio (the OBS source carries
 //!   the sound).
 //! - PipeWire: `live::pw::Cam` at the clock's rate in the mode the consumer picked (flat 1920 × 1080 or the
 //!   3840 × 1920 equirect), NV12 / BGRx through a conversion pass.
@@ -39,25 +39,25 @@ use crate::{
     viewer,
 };
 use eframe::{egui, egui_wgpu::RenderState};
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+use live::d3d11 as surf;
+#[cfg(target_os = "linux")]
 use live::dmabuf::Ring;
-#[cfg(unix)]
-use live::obs::Frame;
 use live::{
     dmabuf::Fmt,
     flv,
-    obs::{self, Format, Server},
+    obs::{self, Format, Frame, Server},
     pw,
     rtmp::{self, Rtmp, State},
 };
 #[cfg(target_os = "macos")]
-use live::{iosurf, syphon};
+use live::{iosurf as surf, syphon};
 use media::{
     aacenc,
     audio::Aac,
     mp4::{Codec, Mp4},
 };
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 use std::collections::VecDeque;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
@@ -79,7 +79,7 @@ use std::{
 use video::{Encoder, Gpu, Input, Packet, Rate};
 
 mod follow;
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 mod plugin;
 
 /// What the outputs show.
@@ -101,11 +101,10 @@ pub trait Source {
     /// restarts on it for the overlap the next one needs (empty: nothing before it to decode, at a track's start or
     /// where a stream starts anew, `webcam::put`).
     fn audio(&mut self, f: &mut dyn FnMut(Option<u64>, &[u8]));
-    /// Linux and macOS: the outputs are short of GPU time this tick (a frame for the plugin, or on Linux the PipeWire
+    /// The outputs are short of GPU time this tick (a frame for the plugin, or on Linux the PipeWire
     /// camera, still waits for its GPU work a tick on, or RTMP's encoder is full while a frame waits for its GPU copy,
     /// [`copy_bound`]): optional GPU work backs off (the player's RAFT seams). Not when OBS holds the slots or the
     /// video encoder the frames: the GPU is not what they wait for.
-    #[cfg(unix)]
     fn strained(&mut self) {}
     /// A live 360° source's own view (what the flat outputs show), the number of the picture it holds (each new one a
     /// new number, 0 before the first) and the picture's size: following a person draws that picture as an equirect
@@ -234,24 +233,24 @@ const RES: [(&str, u32, u32, bool); 3] = [
 ];
 const FPS: [u32; 3] = [25, 30, 60];
 /// OBS sources (and the Syphon servers, macOS): id, name, size, 360. Never translated: OBS finds a source again by
-/// its name (a Syphon one, listed as `[x5desk] <name>`, by app and name).
+/// its name (a Syphon one, listed as `[X5Desk] <name>`, by app and name).
 const OBS: [(u32, &str, u32, u32, bool); 2] =
     [(1, "360", 3840, 1920, true), (2, "view", 1920, 1080, false)];
-const CAM: &str = "X5 Camera (x5desk)";
+const CAM: &str = "X5 Camera (X5Desk)";
 /// The PipeWire camera runs here: Linux only (elsewhere `live`'s stub refuses it); its card then says why.
 const LINUX: bool = cfg!(target_os = "linux");
-const ONLY: &str = "Linux only (PipeWire)";
-/// OBS runs here: our plugin, Linux and macOS; elsewhere its card says why.
-const OBS_HERE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
-const OBS_ONLY: &str = "Linux and macOS only";
+/// OBS runs here with our plugin; elsewhere its card says why.
+const OBS_HERE: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
+const OBS_ONLY: &str = "Linux, macOS and Windows only";
 /// The OBS output's name, and the Syphon output's (macOS).
 const OBS_NAME: &str = "OBS source";
 const SY_NAME: &str = "Syphon";
-/// The pixels OBS gets: RGBA DMA-BUFs (Linux), BGRA IOSurfaces (macOS: what OBS imports on both its renderers).
-const OBS_FMT: Fmt = if cfg!(target_os = "macos") {
-    Fmt::Bgra
-} else {
+/// The pixels OBS gets: RGBA DMA-BUFs (Linux), BGRA IOSurfaces (macOS: what OBS imports on both its renderers) or
+/// D3D11 textures (Windows).
+const OBS_FMT: Fmt = if cfg!(target_os = "linux") {
     Fmt::Rgba
+} else {
+    Fmt::Bgra
 };
 /// OBS's state while live, by the sources watched (none, 360, view, both).
 const WATCH: [&str; 4] = [
@@ -271,13 +270,13 @@ const SYW: [&str; 4] = [
 ];
 /// Syphon (macOS): this long (ns) after its servers start, then after that mark, each without a client is made again
 /// (a new UUID), and at the first every Syphon server is asked to announce itself. An OBS source still on a server of
-/// an x5desk that died takes an announce only once its directory retired that one, at the end of a ping round begun
+/// an X5Desk that died takes an announce only once its directory retired that one, at the end of a ping round begun
 /// after the death (6 s), and only of a server it didn't know. The framework's load asks for a round, which one
 /// already running swallows; the first mark's request begins the next, which the second mark follows even when the
 /// first came late (a busy start).
 #[cfg(target_os = "macos")]
 const REMAKE: [u64; 2] = [7_000_000_000, 7_000_000_000];
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const RING: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
     .union(wgpu::TextureUsages::TEXTURE_BINDING)
     .union(wgpu::TextureUsages::COPY_SRC);
@@ -748,56 +747,51 @@ fn encode(
 }
 
 /// An OBS source: its ring (and views, the modifiers asked for), its state.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Out {
     ring: Option<(Ring, Vec<wgpu::TextureView>, Vec<u64>)>,
     s: Os,
 }
 
-/// An OBS source (macOS): its ring while a client watches it, the frames converted whose GPU work isn't done yet
-/// (oldest first), its state.
-#[cfg(target_os = "macos")]
+/// An OBS source (macOS, Windows): its ring while a client watches it, the frames converted whose GPU work isn't done
+/// yet (oldest first), its state.
+#[cfg(not(target_os = "linux"))]
 #[derive(Default)]
 struct Out {
-    ring: Option<iosurf::Ring>,
+    ring: Option<surf::Ring>,
     pend: VecDeque<Pend>,
     s: Os,
 }
 
-/// A frame of the ring's slot `f.buf`, sent once `done` is ready (macOS); since when it waits.
-#[cfg(target_os = "macos")]
+/// A frame of the ring's slot `f.buf`, sent once `done` is ready (macOS, Windows); since when it waits.
+#[cfg(not(target_os = "linux"))]
 struct Pend {
     f: Frame,
-    done: iosurf::Done,
+    done: surf::Done,
     t: Instant,
 }
 
-/// macOS: the plugin's next slot of `ring` to render into, round robin: none a client holds (`held(buf)`) nor one whose
-/// frame waits in `pend` for its GPU work. None when every slot is either: the tick skips the plugin.
-#[cfg(target_os = "macos")]
-fn slot(
-    ring: &mut iosurf::Ring,
-    held: impl Fn(u32) -> bool,
-    pend: &VecDeque<Pend>,
-) -> Option<usize> {
+/// macOS and Windows: the plugin's next slot of `ring` to render into, round robin: none a client holds (`held(buf)`)
+/// nor one whose frame waits in `pend` for its GPU work. None when every slot is either: the tick skips the plugin.
+#[cfg(not(target_os = "linux"))]
+fn slot(ring: &mut surf::Ring, held: impl Fn(u32) -> bool, pend: &VecDeque<Pend>) -> Option<usize> {
     ring.next(|i| held(i as u32) || pend.iter().any(|p| p.f.buf == i as u32))
 }
 
-/// macOS: whether a plugin source is short of GPU time, so [`Source::strained`]: a frame still waits for GPU work
-/// submitted at least half a frame `period` ago (about 1 ms when the GPU keeps up; on a catch-up tick right after the
-/// last one, that frame's work had no time yet). Such frames reach OBS late and bunched, which costs frames there
-/// (dropped from its queue, or the client at HOLD) before any tick finds every slot taken. A client holding every
+/// macOS and Windows: whether a plugin source is short of GPU time, so [`Source::strained`]: a frame still waits for
+/// GPU work submitted at least half a frame `period` ago (about 1 ms when the GPU keeps up; on a catch-up tick right
+/// after the last one, that frame's work had no time yet). Such frames reach OBS late and bunched, which costs frames
+/// there (dropped from its queue, or the client at HOLD) before any tick finds every slot taken. A client holding every
 /// slot (OBS stalled) leaves the GPU idle.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn gpu_bound(pend: &VecDeque<Pend>, period: Duration) -> bool {
     pend.iter().any(|p| p.t.elapsed() >= period / 2)
 }
 
-/// Linux and macOS: whether RTMP's full encoder waits for the GPU, so [`Source::strained`]: of the `f` frames handed to
+/// Whether RTMP's full encoder waits for the GPU, so [`Source::strained`]: of the `f` frames handed to
 /// it, one before the last (on a catch-up tick that one had no time yet) still waits for its GPU copy (`filled` of them
 /// have it). Else the video encoder (VideoToolbox, Vulkan's encode queue) holds them back, which the GPU can't help.
-#[cfg(unix)]
 fn copy_bound(filled: u64, f: u64) -> bool {
     filled < f.saturating_sub(1)
 }
@@ -869,8 +863,8 @@ fn named(name: &str, sfx: Option<&str>) -> String {
     sfx.map_or(name.into(), |x| format!("{name} {x}"))
 }
 
-/// The lock on the Syphon names (macOS): `syphon[-<suffix>].lock` in [`sydir`]. One x5desk of the user's publishes
-/// them: OBS would take either of two `[x5desk] view`.
+/// The lock on the Syphon names (macOS): `syphon[-<suffix>].lock` in [`sydir`]. One X5Desk of the user's publishes
+/// them: OBS would take either of two `[X5Desk] view`.
 #[cfg(target_os = "macos")]
 fn sylock(suffix: Option<&str>) -> Result<Lock, String> {
     use std::fs::TryLockError;
@@ -890,7 +884,7 @@ fn sylock(suffix: Option<&str>) -> Result<Lock, String> {
             rm: suffix.map(|_| p),
         }),
         Err(TryLockError::WouldBlock) => {
-            Err(t("another x5desk publishes the Syphon sources").into())
+            Err(t("another X5Desk publishes the Syphon sources").into())
         }
         Err(TryLockError::Error(e)) => Err(tr!("Syphon: {path}: {e}", path = p.display(), e)),
     }
@@ -1114,9 +1108,7 @@ struct Bgs {
 /// The background behind the followed person on OBS's view source ([`Bg`]), while live, OBS shows the view and the
 /// view follows someone: a worker finds the person's mask on a recent output frame handed to it (`effects::Matte`, the
 /// network under `BURN`), and each frame fits the newest one to itself (`effects::Fit`): the output thread never
-/// waits for the worker. Dropping it ends the worker, which no one waits for either. Windows has no OBS output to draw
-/// it on.
-#[cfg_attr(windows, allow(dead_code))]
+/// waits for the worker. Dropping it ends the worker, which no one waits for either.
 struct Bgo {
     sh: Arc<Bsh>,
     th: thread::Thread,
@@ -1196,7 +1188,6 @@ impl Bgo {
 
     /// Frame `img` (drawn; `iv` its view, which this draws into) with the newest mask's background `b`, submitted; the
     /// frame goes to the idle worker too, with the subject's box `bx` on it. Whether a mask was there to apply.
-    #[cfg_attr(windows, allow(dead_code))]
     fn frame(
         &mut self,
         g: &Gpu,
@@ -1313,8 +1304,8 @@ struct Rs {
     err: Option<String>,
 }
 
-/// An OBS source: watched, its ring's modifier (none on macOS), frames sent, skipped (all buffers held), missed by its
-/// clients (each holds `obs::HOLD`), the ring's error (macOS: or the GPU's).
+/// An OBS source: watched, its ring's modifier (Linux), frames sent, skipped (all buffers held), missed by its
+/// clients (each holds `obs::HOLD`), the ring's error (macOS, Windows: or the GPU's).
 #[derive(Clone, Default)]
 struct Os {
     on: bool,
@@ -1378,13 +1369,14 @@ pub struct Live {
     since: u64,
     /// where settings go; None under the test hook
     file: Option<PathBuf>,
-    /// the OBS socket (Linux) or service name (macOS); why OBS doesn't run here, on or off: not Linux nor macOS
+    /// the OBS socket (Linux), service name (macOS) or pipe (Windows); why OBS doesn't run here, on or off
     sock: Option<PathBuf>,
     no: Option<&'static str>,
-    /// macOS: why Syphon doesn't run here (no Syphon.framework); the plugin x5desk carries and OBS's copy of it
+    /// macOS: why Syphon doesn't run here (no Syphon.framework)
     #[cfg(target_os = "macos")]
     syno: Option<&'static str>,
-    #[cfg(target_os = "macos")]
+    /// macOS and Windows: the plugin X5Desk carries and OBS's copy of it
+    #[cfg(not(target_os = "linux"))]
     plug: plugin::Plug,
     show_key: bool,
     /// the statistics shown: the output clock over the preview, each output's counts on its card
@@ -1415,11 +1407,16 @@ pub struct Live {
 /// Where the OBS output serves: the hook's socket or service name, else `live::obs::path` (Linux: the runtime folder's
 /// socket, as a hook run's too; the Linux e2e's app relies on it). On macOS a hook run without one serves a name of
 /// its own, `io.github.anlumo.x5desk.test.hook.<pid>`: Mach names are per user session, not per HOME, so a test never
-/// takes the user's x5desk's name nor reaches the user's OBS.
+/// takes the user's X5Desk's name nor reaches the user's OBS. On Windows the same with a pipe of its own.
 fn obs_sock(hook: Option<&Hook>) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     if let Some(h) = hook {
         let own = || format!("io.github.anlumo.x5desk.test.hook.{}", std::process::id()).into();
+        return Some(h.sock.clone().unwrap_or_else(own));
+    }
+    #[cfg(windows)]
+    if let Some(h) = hook {
+        let own = || format!(r"\\.\pipe\x5desk-test-hook-{}", std::process::id()).into();
         return Some(h.sock.clone().unwrap_or_else(own));
     }
     hook.and_then(|h| h.sock.clone())
@@ -1498,7 +1495,7 @@ impl Live {
             no,
             #[cfg(target_os = "macos")]
             syno,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             plug: plugin::Plug::new(),
             show_key: false,
             stats,
@@ -1944,8 +1941,7 @@ impl Live {
                                     let items = FPS.map(|f| tr!("{n} fps", n = f));
                                     let i =
                                         FPS.iter().position(|&f| f == self.set.fps).unwrap_or(1);
-                                    let tip =
-                                        "Every output's rate: RTMP, OBS and the PipeWire camera";
+                                    let tip = "Every output's rate, not RTMP's alone";
                                     if let Some(i) = choose(ui, w, &items[i], &items, i, tip) {
                                         self.set.fps = FPS[i];
                                     }
@@ -2002,34 +1998,15 @@ impl Live {
                 self.set.obs = !self.set.obs;
             }
             state(ui, &ons[1]);
-            // macOS: whether OBS has the plugin x5desk carries, and its install
-            #[cfg(target_os = "macos")]
+            // macOS and Windows: whether OBS has the plugin X5Desk carries, and its install
+            #[cfg(not(target_os = "linux"))]
             self.plug.ui(ui);
-            // the background behind the followed person, on the view source (macOS: and Syphon's view)
+            // on macOS Syphon's view has it too: a card of its own
+            #[cfg(not(target_os = "macos"))]
             ui.add_enabled_ui(OBS_HERE, |ui| {
-                label(ui, "Background behind the person");
-                let tips = [
-                    "The view source as it is",
-                    "The person alone: OBS shows what is below the source through the rest",
-                    "The rest of the picture blurred behind the person",
-                ];
-                let cur = Bg::ALL.iter().position(|&b| b == self.set.bg);
-                let items = ["Off", "Transparent", "Blur"];
-                if let Some(i) = viewer::seg(ui, "obs bg", &items, cur, 3, 13.0, &tips) {
-                    self.set.bg = Bg::ALL[i];
-                }
-                if self.set.bg == Bg::Blur {
-                    let s = tr!("{r} %", r = format_args!("{:.2}", self.set.bgr));
-                    let (lo, hi) = (BGR[0], BGR[1]);
-                    crate::export::sheet::bar(ui, "obs bgr", "Radius", 64.0, &mut self.set.bgr, lo, hi, true, &s)
-                        .on_hover_text(t(
-                            "The blur's spread, as a share of the frame's height: the same look at every size",
-                        ));
-                }
+                label(ui, BG_NAME);
+                self.bg_ui(ui, st)
             });
-            if OBS_HERE && let Some((ok, l)) = bg_line(&self.set, self.live, st, self.no) {
-                note(ui, &l, if ok { SECOND } else { QUIET });
-            }
             if let Some(os) = &st.obs {
                 for ((_, name, w, h, _), o) in OBS.iter().zip(os) {
                     if let Some(e) = &o.err {
@@ -2057,12 +2034,22 @@ impl Live {
             }
         });
         #[cfg(target_os = "macos")]
-        card(ui, |ui| self.sycard(ui, st, &ons[3]));
+        {
+            card(ui, |ui| self.sycard(ui, st, &ons[3]));
+            card(ui, |ui| {
+                label(ui, BG_NAME);
+                note(ui, t("For the view that OBS and Syphon get."), QUIET);
+                self.bg_ui(ui, st)
+            });
+        }
+        // PipeWire is Linux's
+        if !LINUX {
+            return;
+        }
         card(ui, |ui| {
             let sub = tr!("Video calls see \"{name}\" as a webcam", name = CAM);
             let tip = "A PipeWire video source: the view at 1920 × 1080, or the 3840 × 1920 equirect, as the app asks";
-            let (tip, ok) = (if LINUX { tip } else { ONLY }, LINUX || self.set.cam);
-            if top(ui, "PipeWire camera", &sub, self.set.cam, ok, tip) {
+            if top(ui, NAMES[2], &sub, self.set.cam, true, tip) {
                 self.set.cam = !self.set.cam;
             }
             state(ui, &ons[2]);
@@ -2096,11 +2083,47 @@ impl Live {
         });
     }
 
+    /// The background behind the followed person, on the view OBS gets (macOS: and Syphon): its choice, the blur's
+    /// radius, and whether it applies now.
+    fn bg_ui(&mut self, ui: &mut egui::Ui, st: &Stat) {
+        let tips = [
+            "The view as it is",
+            "The person alone: OBS shows what is below the source through the rest",
+            "The rest of the picture blurred behind the person",
+        ];
+        let cur = Bg::ALL.iter().position(|&b| b == self.set.bg);
+        let items = ["Off", "Transparent", "Blur"];
+        if let Some(i) = viewer::seg(ui, "obs bg", &items, cur, 3, 13.0, &tips) {
+            self.set.bg = Bg::ALL[i];
+        }
+        if self.set.bg == Bg::Blur {
+            let s = tr!("{r} %", r = format_args!("{:.2}", self.set.bgr));
+            let (lo, hi) = (BGR[0], BGR[1]);
+            crate::export::sheet::bar(
+                ui,
+                "obs bgr",
+                "Radius",
+                64.0,
+                &mut self.set.bgr,
+                lo,
+                hi,
+                true,
+                &s,
+            )
+            .on_hover_text(t(
+                "The blur's spread, as a share of the frame's height: the same look at every size",
+            ));
+        }
+        if OBS_HERE && let Some((ok, l)) = bg_line(&self.set, self.live, st, self.no) {
+            note(ui, &l, if ok { SECOND } else { QUIET });
+        }
+    }
+
     /// The Syphon card (macOS): its switch (off by default), its state, the notes while it is on (Allow Transparency
-    /// with the transparent background, its view taking the OBS card's background, no sound), its errors and counts.
+    /// with the transparent background, no sound), its errors and counts.
     #[cfg(target_os = "macos")]
     fn sycard(&mut self, ui: &mut egui::Ui, st: &Stat, on: &On) {
-        let sub = "For OBS's Syphon Client and other Syphon apps: [x5desk] view or [x5desk] 360; frames stay on \
+        let sub = "For OBS's Syphon Client and other Syphon apps: [X5Desk] view or [X5Desk] 360; frames stay on \
                    the GPU";
         let tip = match self.syno {
             // where the framework was looked for
@@ -2121,13 +2144,6 @@ impl Live {
                 let s = "In OBS, check Allow Transparency on the Syphon Client source: without it OBS shows the \
                          whole picture.";
                 note(ui, t(s), QUIET);
-            }
-            if self.set.bg != Bg::Off {
-                note(
-                    ui,
-                    t("Its view takes the OBS card's Background behind the person."),
-                    QUIET,
-                );
             }
             if self.pick == Pick::Player {
                 note(
@@ -2191,7 +2207,10 @@ impl Live {
         // the source cards
         {
             let (w, gap) = (ui.available_width(), 10.0);
-            let cw = (w - 2.0 * gap) / 3.0;
+            // Webcam Mode only where it runs
+            let picks = [Pick::Player, Pick::Preview, Pick::Webcam];
+            let picks = &picks[..if have.uvc { 3 } else { 2 }];
+            let cw = (w + gap) / picks.len() as f32 - gap;
             let lay = |ui: &egui::Ui, k: Pick| {
                 let (ok, l) = usable(k, &have);
                 let (tc, lc) = if ok { (TEXT, SECOND) } else { (SECOND, QUIET) };
@@ -2201,30 +2220,23 @@ impl Live {
                     pt.layout(l, egui::FontId::proportional(12.0), lc, cw - 28.0),
                 )
             };
-            let picks = [Pick::Player, Pick::Preview, Pick::Webcam];
             let g: Vec<_> = picks.iter().map(|&p| lay(ui, p)).collect();
             let h = (g.iter())
                 .map(|(a, b)| a.size().y + b.size().y + 28.0)
                 .fold(56.0, f32::max);
             let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-            for (i, (p, (a, b))) in picks.into_iter().zip(g).enumerate() {
+            for (i, (&p, (a, b))) in picks.iter().zip(g).enumerate() {
                 let c = egui::Rect::from_min_size(
                     r.min + egui::vec2(i as f32 * (cw + gap), 0.0),
                     egui::vec2(cw, h),
                 );
-                // Webcam Mode where it doesn't run: its line says why, it isn't picked
-                let can = p != Pick::Webcam || have.uvc;
-                let sense = if can {
-                    egui::Sense::click()
-                } else {
-                    egui::Sense::hover()
-                };
-                let res = ui.interact(c, ui.make_persistent_id(("source", i)), sense);
+                let id = ui.make_persistent_id(("source", i));
+                let res = ui.interact(c, id, egui::Sense::click());
                 let on = self.pick == p;
                 res.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::RadioButton, can, on, t(NAME[i]))
+                    egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, t(NAME[i]))
                 });
-                let hot = can && (res.hovered() || res.has_focus());
+                let hot = res.hovered() || res.has_focus();
                 let (fill, line) = match (on, hot) {
                     (true, _) => (AMBER.gamma_multiply(0.10), AMBER),
                     (_, true) => (RAISED, QUIET),
@@ -2236,10 +2248,9 @@ impl Live {
                 let ah = a.size().y;
                 pt.galley(egui::pos2(c.left() + 14.0, y), a, TEXT);
                 pt.galley(egui::pos2(c.left() + 14.0, y + ah + 4.0), b, TEXT);
-                if can
-                    && res
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
+                if res
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
                 {
                     self.pick = p;
                 }
@@ -2800,6 +2811,8 @@ pub struct Srcs<'a> {
 const NAME: [&str; 3] = ["Player", "Camera live preview", "Webcam Mode"];
 /// The outputs' names: RTMP, OBS, the camera, Syphon (never on outside macOS).
 const NAMES: [&str; 4] = ["RTMP", OBS_NAME, "PipeWire camera", SY_NAME];
+/// The background behind the followed person: on the OBS card, on macOS a card for OBS and Syphon both.
+const BG_NAME: &str = "Background behind the person";
 /// Go live's icon (the rail's Stream), Stop's, the audio line's microphone.
 const GO: &str = "M12 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z M8.2 8.2a5.4 5.4 0 0 0 0 7.6 M15.8 8.2a5.4 5.4 0 0 1 0 7.6 \
                   M5.4 5.4a9.3 9.3 0 0 0 0 13.2 M18.6 5.4a9.3 9.3 0 0 1 0 13.2";
@@ -2827,10 +2840,11 @@ impl On {
     }
 }
 
-/// The outputs Go live starts (RTMP, OBS, the camera, Syphon): those switched on; none while not live. Syphon only
-/// on macOS: a `syphon=1` elsewhere stays off.
+/// The outputs Go live starts (RTMP, OBS, the camera, Syphon): those switched on; none while not live. The camera only
+/// on Linux and Syphon only on macOS: one on in a settings file from the other system stays off.
 fn outs(s: &Set, live: bool) -> [bool; 4] {
-    [s.rtmp, s.obs, s.cam, s.sy && cfg!(target_os = "macos")].map(|o| o && live)
+    let (cam, sy) = (s.cam && LINUX, s.sy && cfg!(target_os = "macos"));
+    [s.rtmp, s.obs, cam, sy].map(|o| o && live)
 }
 
 /// [`states`]' view of this system ([`Live::kind`]): OBS's socket there (or none needed), why OBS doesn't run here,
@@ -2873,8 +2887,8 @@ fn streams(s: &Sh, k: Kind) -> Option<String> {
 
 /// The outputs' states (RTMP, OBS, the camera, Syphon) from the settings, Go live and the output thread's last state;
 /// `sock`: the OBS socket has a path, or none is needed (macOS's service name always has one; where OBS doesn't run
-/// `no` says why); `no`: why OBS doesn't run on this system, `syno`: why Syphon doesn't (macOS), `pw`: the camera runs
-/// on it (else they say why, on or off).
+/// `no` says why); `no`: why OBS doesn't run on this system, `syno`: why Syphon doesn't (macOS); these two say why, on or
+/// off. `pw`: the camera runs on it, else it is off, with no card.
 fn states(
     s: &Set,
     live: bool,
@@ -2917,6 +2931,9 @@ fn states(
     let obs = match (no, &st.err[1], &st.obs) {
         (Some(w), ..) => On::Needs(w),
         _ if !s.obs => On::Off,
+        #[cfg(windows)]
+        _ if !sock => On::Needs(NO_USER),
+        #[cfg(not(windows))]
         _ if !sock => On::Needs("No runtime folder for its socket (XDG_RUNTIME_DIR)"),
         _ if !live => On::Ready,
         (_, Some(e), _) => On::Failed(e.clone()),
@@ -2924,8 +2941,7 @@ fn states(
         (.., Some(o)) => On::Live(t(WATCH[o[0].on as usize | (o[1].on as usize) << 1]).into()),
     };
     let cam = match (&st.err[2], &st.cam) {
-        _ if !pw => On::Needs(ONLY),
-        _ if !s.cam => On::Off,
+        _ if !s.cam || !pw => On::Off,
         _ if !live => On::Ready,
         (Some(e), _) => On::Failed(e.clone()),
         (_, None) => On::Starting(t("Starting…").into()),
@@ -3074,7 +3090,7 @@ const BGW: [&str; 4] = [
     "Waiting for OBS or a Syphon client to take the view.",
 ];
 
-/// The OBS card's line under its background (`s.bg`): whether it applies now and what the view source then shows, else
+/// The line under the background (`s.bg`): whether it applies now and what the view source then shows, else
 /// why not (the outputs with a view off, not live, nobody followed, only the 360° picture watched or nothing yet, the
 /// worker's failure); nothing while it is off, nor while OBS can't run here (`why`, the card's `no`) or failed to start
 /// (the card's state says why). On macOS the outputs with a view are the OBS source and Syphon: either on, either
@@ -3119,7 +3135,20 @@ fn bg_line(s: &Set, live: bool, st: &Stat, why: Option<&str>) -> Option<(bool, S
     }
 }
 
-/// The OBS card's sub line and its switch's tip: `sock` is `Live.sock` (Linux: the socket, macOS: the service name).
+/// Windows: without this user's SID the pipe has no name.
+#[cfg(windows)]
+const NO_USER: &str = "Windows didn't tell which user this is, so the pipe for OBS has no name";
+
+/// The name OBS is served under is taken. On Windows by a hung OBS too: its open end keeps the pipe of a server that is
+/// gone, which looks like one whose instances are all in use.
+#[cfg(target_os = "macos")]
+const TAKEN: &str = "OBS: another X5Desk serves OBS";
+#[cfg(windows)]
+const TAKEN: &str =
+    "OBS: another X5Desk serves OBS, or OBS hangs and keeps the last connection: then restart OBS";
+
+/// The OBS card's sub line and its switch's tip: `sock` is `Live.sock` (Linux: the socket, macOS: the service name,
+/// Windows: the pipe).
 fn obs_texts(sock: Option<&Path>) -> (String, String) {
     let sub = tr!("Add \"{name}\" in OBS; frames stay on the GPU", name = CAM);
     let tip = match sock {
@@ -3129,12 +3158,20 @@ fn obs_texts(sock: Option<&Path>) -> (String, String) {
             "Our OBS plugin (x5desk-obs.plugin) shows it: the 360° picture or the view, through {name}",
             name = p.display()
         ),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        Some(p) => tr!(
+            "Our OBS plugin (x5desk-obs.dll) shows it: the 360° picture or the view, through {name}",
+            name = p.display()
+        ),
+        #[cfg(target_os = "linux")]
         Some(p) => tr!(
             "Our OBS plugin (x5desk-obs.so) shows it: the 360° picture or the view, through {path}",
             path = p.display()
         ),
-        // never on macOS
+        // never on macOS; on Windows only if the system doesn't tell who this user is
+        #[cfg(windows)]
+        None => t(NO_USER).into(),
+        #[cfg(not(windows))]
         None => t("No runtime folder for its socket (XDG_RUNTIME_DIR)").into(),
     };
     (sub, tip)
@@ -3338,8 +3375,8 @@ struct Outs {
     set: Set,
     live: bool,
     on: [bool; 4],
-    /// the OBS socket (Linux) or service name (macOS); what the Syphon servers' names end in (macOS, the test hook's
-    /// `syname`)
+    /// the OBS socket (Linux), service name (macOS) or pipe (Windows); what the Syphon servers' names end in (macOS,
+    /// the test hook's `syname`)
     sock: Option<PathBuf>,
     #[cfg(target_os = "macos")]
     syname: Option<String>,
@@ -3352,10 +3389,11 @@ struct Outs {
     next: u64,
     tx: Option<Tx>,
     obs: Option<(Server, [Out; 2])>,
-    /// macOS: the Syphon servers; per size the RGBA scratch the source draws into for the plugin and Syphon both
+    /// macOS: the Syphon servers. macOS and Windows: per size the RGBA scratch the source draws into for the plugin
+    /// (and Syphon)
     #[cfg(target_os = "macos")]
     sy: Option<(Sy, [SyOut; 2])>,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     scr: [Option<(wgpu::Texture, wgpu::TextureView)>; 2],
     dec: Option<Aac>,
     /// the source whose packets `dec` decoded last: another one's restart it
@@ -3416,7 +3454,7 @@ impl Outs {
             obs: None,
             #[cfg(target_os = "macos")]
             sy: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             scr: Default::default(),
             dec: None,
             from: None,
@@ -3466,13 +3504,19 @@ impl Outs {
         }
     }
 
-    /// The OBS server (Linux: a socket, macOS: a Mach service) with sources `360` and `view`, while live with the card
-    /// on. Dropped, it says bye to its clients; their frames (macOS: pending ones too) go with it.
+    /// The OBS server (Linux: a socket, macOS: a Mach service, Windows: a named pipe) with sources `360` and `view`,
+    /// while live with the card on. Dropped, it says bye to its clients; their frames (pending ones too) go with it.
     fn obs(&mut self, on: bool) {
         self.on[1] = on;
         self.st.err[1] = None;
         if !on {
             self.obs = None;
+            return;
+        }
+        // Windows: without shared textures there is nothing to serve
+        #[cfg(windows)]
+        if let Err(e) = surf::check(&self.g) {
+            self.st.err[1] = Some(tr!("OBS: {e}", e));
             return;
         }
         let sock = self
@@ -3486,14 +3530,14 @@ impl Outs {
                 }
                 self.obs = Some((s, Default::default()));
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             Err(e) => self.st.err[1] = Some(tr!("OBS socket: {e}", e)),
-            // the name is checked in by another x5desk, or by this one (a second Live)
-            #[cfg(target_os = "macos")]
+            // the name is checked in by another X5Desk, or by this one (a second Live)
+            #[cfg(not(target_os = "linux"))]
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                self.st.err[1] = Some(t("OBS: another x5desk serves OBS").into())
+                self.st.err[1] = Some(t(TAKEN).into())
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             Err(e) => self.st.err[1] = Some(tr!("OBS: {e}", e)),
         }
     }
@@ -3589,9 +3633,9 @@ impl Outs {
             return;
         };
         for ((id, _, w, h, _), o) in OBS.iter().zip(outs.iter()) {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             let m = o.ring.as_ref().map(|r| r.0.imgs[0].modifier);
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             let m = o.ring.as_ref().map(|_| 0);
             if let Some(m) = m {
                 s.format(*id, format(m, *w, *h, self.set.fps, self.asc.as_deref()));
@@ -3730,13 +3774,13 @@ impl Outs {
     ///
     /// The source stays locked only while it is asked (the UI locks it every frame): for its name and audio and, at
     /// a tick, to draw its next picture into the outputs' targets, all made ready before (DMA-BUFs acquired, a
-    /// PipeWire buffer dequeued). What follows the draws runs after: conversion, encoding, sending. On macOS a frame
-    /// for OBS goes out at the first pass that sees its GPU work done: the work's completed handler wakes the thread.
+    /// PipeWire buffer dequeued). What follows the draws runs after: conversion, encoding, sending. On macOS and
+    /// Windows a frame for OBS goes out at the first pass that sees its GPU work done, which wakes the thread.
     fn step(&mut self) -> Duration {
         self.sync();
         let g = &*self.g;
         let mut watched = false;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         if let Some((s, outs)) = &mut self.obs {
             let changed = s.poll();
             for ((id, _, w, h, _), o) in OBS.iter().zip(outs.iter_mut()) {
@@ -3767,10 +3811,12 @@ impl Outs {
                 }
             }
         }
-        // macOS: the frames whose GPU work is done sent (oldest first: they complete in commit order), those failed or
-        // over 2 s dropped; a ring while a client watches the source. Per size: the plugin watches, Syphon does (live)
-        #[cfg(target_os = "macos")]
+        // macOS and Windows: the frames whose GPU work is done sent (oldest first: they complete in commit order),
+        // those failed or over 2 s dropped; a ring while a client watches the source. Per size: the plugin watches,
+        // Syphon does (macOS, live)
+        #[cfg(not(target_os = "linux"))]
         let (pw, sw) = {
+            #[cfg_attr(windows, allow(unused_mut))]
             let (mut pw, mut sw) = ([false; 2], [false; 2]);
             if let Some((s, outs)) = &mut self.obs {
                 s.poll();
@@ -3783,8 +3829,8 @@ impl Outs {
                             Ok(true) => {
                                 if let Some(r) = &o.ring {
                                     let c = s.clients(*id);
-                                    let port = r.imgs[p.f.buf as usize].port.as_ref();
-                                    let n = s.frame(*id, &p.f, &[port], None);
+                                    let h = r.imgs[p.f.buf as usize].handle();
+                                    let n = s.frame(*id, &p.f, &[h], None);
                                     o.s.sent += (n > 0) as u64;
                                     o.s.held += c.saturating_sub(n) as u64;
                                 }
@@ -3801,7 +3847,7 @@ impl Outs {
                     pw[k] = true;
                     if o.ring.is_none() {
                         // a client holding obs::HOLD leaves one to render into
-                        match iosurf::Ring::new(g, *w, *h, obs::HOLD + 1) {
+                        match surf::Ring::new(g, *w, *h, obs::HOLD + 1) {
                             Ok(r) => {
                                 s.format(*id, format(0, *w, *h, self.set.fps, self.asc.as_deref()));
                                 (o.ring, o.s.err) = (Some(r), None);
@@ -3811,6 +3857,7 @@ impl Outs {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
             // Syphon: kept across Stop, when nothing renders; at the marks the servers without a client made again
             if let Some((sy, outs)) = &mut self.sy {
                 for (k, o) in outs.iter_mut().enumerate() {
@@ -3846,9 +3893,9 @@ impl Outs {
         };
         // the background: while OBS shows the view (live) and the view follows someone (as of the last pass); on macOS
         // also while a Syphon client takes it
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let shown = self.on[1] && (self.obs.as_ref()).is_some_and(|(_, o)| o[1].s.on);
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         let shown = self.on[1] && pw[1] || self.on[3] && sw[1];
         if (self.set.bg != Bg::Off && shown && self.st.subj) != self.bgo.is_some() {
             self.bgo = self.bgo.is_none().then(|| Bgo::new(&self.g));
@@ -3872,9 +3919,12 @@ impl Outs {
             }
         }
         let out = self.tx.is_some() || watched || self.cam.is_some();
-        // macOS: also while the OBS server or the Syphon servers are live, unwatched, for the client that connects
-        #[cfg(not(target_os = "macos"))]
+        // macOS, Windows: also while the OBS server or the Syphon servers are live, unwatched, for the client that
+        // connects
+        #[cfg(target_os = "linux")]
         let nap = out;
+        #[cfg(windows)]
+        let nap = out || self.obs.is_some();
         #[cfg(target_os = "macos")]
         let nap = out || self.obs.is_some() || self.on[3] && self.sy.is_some();
         if nap != self.awake.is_some() {
@@ -3898,9 +3948,9 @@ impl Outs {
             self.next - period
         });
         // Syphon carries no sound: a source only it takes decodes none
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let aud = self.tx.is_some() || watched;
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         let aud = self.tx.is_some() || pw.iter().any(|&x| x);
         let src = self.src.as_ref().and_then(Weak::upgrade);
         self.held = src.clone();
@@ -3909,7 +3959,7 @@ impl Outs {
             obs,
             #[cfg(target_os = "macos")]
             sy,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             scr,
             cam,
             conv,
@@ -3930,11 +3980,10 @@ impl Outs {
         // preview, the test hook's grabs
         let mut tg: [Option<(wgpu::TextureView, [u32; 2], bool)>; 7] = Default::default();
         let (mut rt, mut ob, mut cf) = (None, [None; 2], None);
-        // macOS: per size, Syphon publishes the scratch this tick
-        #[cfg(target_os = "macos")]
+        // per size, Syphon publishes the scratch this tick (macOS)
+        #[cfg(not(target_os = "linux"))]
         let mut sk = [false; 2];
         // an output short of GPU time this tick (`Source::strained`)
-        #[cfg(unix)]
         let mut strained = false;
         // Linux: how long after its submit a frame still in flight counts as late, as macOS's `gpu_bound`
         #[cfg(target_os = "linux")]
@@ -3945,25 +3994,19 @@ impl Outs {
                     true => (tg[0], rt) = (Some((t.pv.clone(), [t.w, t.h], t.pano)), Some(t)),
                     false => {
                         t.skip += 1;
-                        #[cfg(unix)]
-                        {
-                            strained |= copy_bound(t.input.filled(), t.f);
-                        }
+                        strained |= copy_bound(t.input.filled(), t.f);
                     }
                 }
             }
             // DMA-BUFs and PipeWire buffers only while the source has a picture (it had one at the last pass): without
             // one they go back unused, and their acquire submits would only keep the queue busy
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             if let Some((s, outs)) = obs.as_mut().filter(|_| *was) {
                 for (k, ((id, _, w, h, pano), o)) in OBS.iter().zip(outs.iter_mut()).enumerate() {
                     let Some((r, v, _)) = &mut o.ring else {
                         continue;
                     };
-                    #[cfg(target_os = "linux")]
-                    {
-                        strained |= r.imgs.iter().any(|i| i.late(half));
-                    }
+                    strained |= r.imgs.iter().any(|i| i.late(half));
                     let Some(i) = r.next(|i| s.busy(*id, i as u32)) else {
                         o.s.skip += 1;
                         continue;
@@ -3976,10 +4019,10 @@ impl Outs {
                     }
                 }
             }
-            // macOS: the plugin's next free slot (none held by a client nor pending), and the size's scratch, which
-            // the source draws once for the plugin and Syphon both. No acquire: an IOSurface carries no fence, and a
-            // client's done means OBS is past it
-            #[cfg(target_os = "macos")]
+            // macOS, Windows: the plugin's next free slot (none held by a client nor pending), and the size's scratch,
+            // which the source draws once for the plugin and Syphon both. No wait for a reader: a client's done means
+            // OBS is past it
+            #[cfg(not(target_os = "linux"))]
             if *was {
                 for (k, &(id, _, w, h, pano)) in OBS.iter().enumerate() {
                     let plug = obs.as_mut().and_then(|(s, outs)| {
@@ -4053,9 +4096,9 @@ impl Outs {
             }
             // the preview shows the view (RTMP off) as OBS's view source gets it once a mask applies: drawn below from
             // that frame, not by the source; a frame OBS skipped leaves the last one (macOS: the view's scratch)
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             let drawn = ob[1].is_some();
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             let drawn = tg[2].is_some();
             if *vis && (set.rtmp || !drawn || !bgo.as_ref().is_some_and(Bgo::on)) {
                 tg[4] = pv.clone();
@@ -4083,7 +4126,6 @@ impl Outs {
                     *asc = a.map(<[u8]>::to_vec);
                     ac = true;
                 }
-                #[cfg(unix)]
                 if strained {
                     s.strained();
                 }
@@ -4114,13 +4156,11 @@ impl Outs {
         // the last reference to a player the UI closed may be this one
         drop(src);
         st.subj = sb.is_some();
-        // the OBS view's background (`Bgo`): Linux and macOS
-        #[cfg(unix)]
+        // the OBS view's background (`Bgo`)
         let back = match set.bg {
             Bg::Blur => effects::Back::Blur(set.bgr / 100.0),
             _ => effects::Back::Clear,
         };
-        #[cfg_attr(windows, allow(unused_mut))]
         let mut bga = false;
         if let Some(d) = due {
             match ready {
@@ -4155,7 +4195,7 @@ impl Outs {
                     Err(e) => *t.err.lock().unwrap() = Some(tr!("encoder input: {e}", e)),
                 }
             }
-            // DMA-BUFs: Linux (OBS never starts on Windows)
+            // DMA-BUFs: Linux
             #[cfg(target_os = "linux")]
             if let Some((s, outs)) = obs.as_mut().filter(|_| ready) {
                 for (k, ((id, _, w, h, _), o)) in OBS.iter().zip(outs.iter_mut()).enumerate() {
@@ -4193,10 +4233,10 @@ impl Outs {
                     o.s.held += c.saturating_sub(n) as u64;
                 }
             }
-            // macOS, per size drawn: the view's background on its scratch, once for both; the plugin's slot converted
-            // from it ("rgb" into Bgra8Unorm, alpha kept), its frame pending until that GPU work is done; Syphon
-            // published from it. All on wgpu's queue after the draws' submits, which they follow there
-            #[cfg(target_os = "macos")]
+            // macOS and Windows, per size drawn: the view's background on its scratch, once for both; the plugin's slot
+            // converted from it ("rgb" into Bgra8Unorm, alpha kept), its frame pending until that GPU work is done;
+            // Syphon published from it. All on wgpu's queue after the draws' submits, which they follow there
+            #[cfg(not(target_os = "linux"))]
             if ready {
                 for (k, &(_, _, w, h, _)) in OBS.iter().enumerate() {
                     let Some((t, v)) = scr[k].as_ref().filter(|_| ob[k].is_some() || sk[k]) else {
@@ -4209,6 +4249,8 @@ impl Outs {
                         && let Some(r) = outs[k].ring.as_ref()
                     {
                         let img = &r.imgs[i];
+                        #[cfg(windows)]
+                        img.acquire(g);
                         let mut e = g.device.create_command_encoder(&Default::default());
                         let c = conv.get_or_insert_with(|| Conv::new(g));
                         c.encode(g, &mut e, v, std::slice::from_ref(&img.view), 0);
@@ -4217,13 +4259,11 @@ impl Outs {
                             Ok(done) => {
                                 let f = Frame {
                                     ts: d,
-                                    modifier: 0,
                                     w,
                                     h,
                                     fourcc: OBS_FMT.drm(),
                                     buf: i as u32,
-                                    stride: [img.stride, 0, 0, 0],
-                                    ..Default::default()
+                                    ..img.layout()
                                 };
                                 outs[k].pend.push_back(Pend {
                                     f,
@@ -4234,6 +4274,7 @@ impl Outs {
                             Err(e) => outs[k].s.err = Some(e),
                         }
                     }
+                    #[cfg(target_os = "macos")]
                     if sk[k]
                         && let Some((_, so)) = sy.as_mut()
                         && let Some(srv) = &mut so[k].srv
@@ -5825,9 +5866,8 @@ mod tests {
     /// far from the subject's box, in the frame's own colour (straight alpha); blurred, alpha 255 in the frame's
     /// colour (a flat picture blurred); nobody followed, as drawn again, the worker gone. The Stream place's preview
     /// with it: over the checkerboard where transparent, blurred as blurred; with RTMP on, RTMP's picture (the view
-    /// as drawn) while OBS keeps the background. On macOS through the IOSurface the frame's port names, on a test's
-    /// own service name, with the pattern's sound left out.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// as drawn) while OBS keeps the background. On macOS and Windows through the surface or texture the frame
+    /// names, on a test's own service or pipe name, with the pattern's sound left out.
     #[test]
     fn obs_bg() {
         #[cfg(target_os = "linux")]
@@ -5844,7 +5884,7 @@ mod tests {
         let mut l = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
         #[cfg(target_os = "linux")]
         let p = pat(&g, &d);
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         let p = silent(&g);
         p.lock().unwrap().subj = Some(Some([800.0, 200.0, 1100.0, 1000.0]));
         l.tick(Some(p.clone() as Src));
@@ -5908,7 +5948,7 @@ mod tests {
                         c.done(2, f.buf).unwrap();
                     }
                     // sent once written: no fence to wait for
-                    #[cfg(target_os = "macos")]
+                    #[cfg(not(target_os = "linux"))]
                     obs::Msg::Frame {
                         src: 2, f, planes, ..
                     } => {
@@ -6012,11 +6052,10 @@ mod tests {
     /// An OBS client on our socket: the source list, the `view` source's frames (DMA-BUF, LINEAR, read through a
     /// mapping after their sync_file) in order and paced at 30 fps, its audio as f32; nothing is rendered once it
     /// selects no source. The client runs on a thread of its own, blocked in `recv`, and reads each frame the moment
-    /// it comes. macOS: on a test's own service name, BGRA IOSurfaces (read through the surface the frame's port
-    /// names: a frame goes out once its GPU work is done, one sent before reads stale), the 10th frame kept to the end
-    /// as OBS keeps the one it shows (its surface unchanged then: no slot a client holds is drawn into), the sound
-    /// from a generated tone (no samples needed), its timestamps on mono's clock.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// it comes. macOS and Windows: on a test's own service or pipe name, BGRA IOSurfaces or D3D11 textures (read as
+    /// OBS opens them: a frame goes out once its GPU work is done, one sent before reads stale), the 10th frame kept to
+    /// the end as OBS keeps the one it shows (its surface unchanged then: no slot a client holds is drawn into), the
+    /// sound from a generated tone (no samples needed), its timestamps on mono's clock.
     #[test]
     fn obs() {
         #[cfg(target_os = "linux")]
@@ -6033,7 +6072,7 @@ mod tests {
         assert_eq!(l.sh.lock().unwrap().st.err[1], None);
         #[cfg(target_os = "linux")]
         let p = pat(&g, &d);
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         let p = toned(&g);
         let c = obs::Client::connect(&sock, 0, &[]).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -6048,7 +6087,7 @@ mod tests {
                 // the audio's timestamps: one went back, the last, how far behind mono() each came (least, most)
                 let (mut back, mut ats, mut lag) = (false, 0u64, (i64::MAX, i64::MIN));
                 let mut sel = false;
-                #[cfg(target_os = "macos")]
+                #[cfg(not(target_os = "linux"))]
                 let mut kept = None;
                 while !stop.load(Relaxed) {
                     let m = match c.recv(Some(Duration::from_millis(5))) {
@@ -6059,7 +6098,7 @@ mod tests {
                     match m {
                         obs::Msg::Hello(v) => list = v,
                         obs::Msg::Format(2, f) => fmt = Some(f),
-                        #[cfg(target_os = "macos")]
+                        #[cfg(not(target_os = "linux"))]
                         obs::Msg::Frame {
                             src: 2, f, planes, ..
                         } => {
@@ -6127,7 +6166,7 @@ mod tests {
                     }
                 }
                 // the kept frame's surface as it came, then given back
-                #[cfg(target_os = "macos")]
+                #[cfg(not(target_os = "linux"))]
                 let kept = kept.map(|(buf, planes, at, was)| {
                     let now = surf_px(&planes, &at);
                     c.done(2, buf).unwrap();
@@ -6148,7 +6187,7 @@ mod tests {
             (f.w, f.h, f.fourcc, f.modifier, f.rate, f.ch),
             (1920, 1080, OBS_FMT.drm(), obs::MOD_LINEAR, 48000, 2)
         );
-        if cfg!(target_os = "macos") {
+        if !cfg!(target_os = "linux") {
             assert_eq!(f.fourcc, Fmt::Bgra.drm());
         }
         let gaps: Vec<u64> = frames.windows(2).map(|w| w[1].0 - w[0].0).collect();
@@ -6176,8 +6215,8 @@ mod tests {
             pcm.2
         );
         assert!(frames.len() >= 40 && bad == 0);
-        // macOS: the frame the client kept, as it came until it gave it back
-        assert_eq!(kept.is_some(), cfg!(target_os = "macos"));
+        // macOS and Windows: the frame the client kept, as it came until it gave it back
+        assert_eq!(kept.is_some(), !cfg!(target_os = "linux"));
         if let Some((was, now)) = kept {
             assert_eq!(was, now, "the kept frame's surface was drawn into");
         }
@@ -6190,13 +6229,14 @@ mod tests {
         assert!(extra <= s.missed + v.skip + v.held);
         assert_eq!((pcm.1, pcm.2), (48000, 2));
         assert!(pcm.0 > 48000 * 2 * 3 / 2, "{} samples", pcm.0);
-        // macOS: heard a moment before they came (a pass, the decode), on the clock OBS's own goes by, rising
+        // macOS and Windows: heard a moment before they came (a pass, the decode), on the clock OBS's own goes by,
+        // rising
         println!(
             "audio: timestamps {:.1} to {:.1} ms behind mono",
             lag.0 as f64 / 1e6,
             lag.1 as f64 / 1e6
         );
-        if cfg!(target_os = "macos") {
+        if !cfg!(target_os = "linux") {
             assert!(
                 !back && lag.0 > -5_000_000 && lag.1 < 1_000_000_000,
                 "{lag:?}"
@@ -6469,20 +6509,20 @@ mod tests {
         }
     }
 
-    /// macOS: the plugin's slot ([`slot`]) in a ring for a client holding HOLD: never one the client holds nor one
-    /// whose frame is pending (a frame's GPU work takes about 1 ms, so `obs` can't catch this), round robin over the
-    /// rest; none when each is one or the other (the tick skips). A strain on the GPU ([`gpu_bound`]) when a frame's
-    /// work is still pending a period on, whether a slot is free or not; not right after its submit, nor when the
-    /// client holds them all.
-    #[cfg(target_os = "macos")]
+    /// macOS and Windows: the plugin's slot ([`slot`]) in a ring for a client holding HOLD: never one the client holds
+    /// nor one whose frame is pending (a frame's GPU work takes about 1 ms, so `obs` can't catch this), round robin
+    /// over the rest; none when each is one or the other (the tick skips). A strain on the GPU ([`gpu_bound`]) when a
+    /// frame's work is still pending a period on, whether a slot is free or not; not right after its submit, nor when
+    /// the client holds them all.
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn slots() {
         let g = Gpu::new().unwrap();
-        let mut r = iosurf::Ring::new(&g, 16, 16, obs::HOLD + 1).unwrap();
+        let mut r = surf::Ring::new(&g, 16, 16, obs::HOLD + 1).unwrap();
         let n = r.imgs.len();
         // frames of slots `bufs` pending as step leaves them: converted, their completion committed a period ago
         let per = Duration::from_millis(33);
-        let pend = |r: &iosurf::Ring, bufs: &[usize]| -> VecDeque<Pend> {
+        let pend = |r: &surf::Ring, bufs: &[usize]| -> VecDeque<Pend> {
             (bufs.iter())
                 .map(|&b| Pend {
                     f: Frame {
@@ -6542,9 +6582,9 @@ mod tests {
         assert!(slot(&mut r, none, &VecDeque::new()).is_some());
     }
 
-    /// macOS: a second x5desk on the service name one serves (here a second Live in this process) fails to serve OBS,
-    /// its card saying another x5desk does (§9); the first keeps serving: a client still connects to it.
-    #[cfg(target_os = "macos")]
+    /// macOS and Windows: a second X5Desk on the name one serves (here a second Live in this process) fails to serve
+    /// OBS, its card saying another X5Desk does (§9); the first keeps serving: a client still connects to it.
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn obs_taken() {
         let g = Arc::new(Gpu::new().unwrap());
@@ -6560,7 +6600,7 @@ mod tests {
         assert!(s.err[1].is_none() && s.obs.is_some(), "{:?}", s.err);
         let l2 = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
         let s2 = last(&l2);
-        let e = "OBS: another x5desk serves OBS";
+        let e = TAKEN;
         assert!(
             s2.obs.is_none() && s2.err[1].as_deref() == Some(e),
             "{:?}",
@@ -6577,7 +6617,7 @@ mod tests {
     }
 
     /// Where a test's OBS server listens: Linux a socket in a dir of its own (removed with it), macOS a Mach service
-    /// name of its own (`io.github.anlumo.x5desk.test.live-<what>.<pid>`), never the user's.
+    /// name of its own (`io.github.anlumo.x5desk.test.live-<what>.<pid>`), Windows a pipe of its own, never the user's.
     #[cfg(target_os = "linux")]
     fn obs_addr(what: &str) -> (Option<Rm>, PathBuf) {
         let run_dir =
@@ -6596,12 +6636,32 @@ mod tests {
         (None, n.into())
     }
 
+    #[cfg(windows)]
+    fn obs_addr(what: &str) -> (Option<Rm>, PathBuf) {
+        let n = format!(r"\\.\pipe\x5desk-test-live-{what}-{}", std::process::id());
+        (None, n.into())
+    }
+
+    /// Windows: the pixels `at` (RGBA) of a frame's texture, opened by its share handle on a D3D11 device of the
+    /// thread's own, as OBS does.
+    #[cfg(windows)]
+    fn surf_px(planes: &[Option<obs::Handle>; 4], at: &[(u32, u32)]) -> Vec<[u8; 4]> {
+        thread_local!(static R: surf::Reader = surf::Reader::new(&Gpu::new().unwrap()).unwrap());
+        let (b, w) = R.with(|r| r.read(planes[0].expect("no plane").raw()).unwrap());
+        (at.iter())
+            .map(|&(x, y)| {
+                let o = ((y * w + x) * 4) as usize;
+                [b[o + 2], b[o + 1], b[o], b[o + 3]]
+            })
+            .collect()
+    }
+
     /// macOS: the pixels `at` (RGBA) of a frame's IOSurface, which its first plane's port names. The app sent it once
     /// its GPU work was done, so the read-only lock has nothing to wait for in this process.
     #[cfg(target_os = "macos")]
     fn surf_px(planes: &[Option<obs::Handle>; 4], at: &[(u32, u32)]) -> Vec<[u8; 4]> {
-        let s = iosurf::lookup(planes[0].as_ref().expect("no plane").raw()).expect("no IOSurface");
-        iosurf::read(&s, |b, stride| {
+        let s = surf::lookup(planes[0].as_ref().expect("no plane").raw()).expect("no IOSurface");
+        surf::read(&s, |b, stride| {
             (at.iter())
                 .map(|&(x, y)| {
                     let o = y as usize * stride + x as usize * 4;
@@ -6657,8 +6717,19 @@ mod tests {
         })
     }
 
-    /// macOS: the pattern with the tone's sound.
-    #[cfg(target_os = "macos")]
+    /// Windows: the same length and layout from the workspace's encoder.
+    #[cfg(windows)]
+    fn tone() -> &'static Path {
+        static T: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        T.get_or_init(|| {
+            let p = out("tone.m4a");
+            media::synth::m4a(&p, &[440.0, 440.0]);
+            p
+        })
+    }
+
+    /// macOS and Windows: the pattern with the tone's sound.
+    #[cfg(not(target_os = "linux"))]
     fn toned(g: &Arc<Gpu>) -> Arc<Mutex<Pat>> {
         let p = silent(g);
         let tap = Tap::open(tone());
@@ -6701,8 +6772,8 @@ mod tests {
         }
     }
 
-    /// macOS: the pattern without sound (Syphon carries none).
-    #[cfg(target_os = "macos")]
+    /// macOS and Windows: the pattern without sound (Syphon carries none).
+    #[cfg(not(target_os = "linux"))]
     fn silent(g: &Arc<Gpu>) -> Arc<Mutex<Pat>> {
         Arc::new(Mutex::new(Pat {
             g: g.clone(),
@@ -6714,8 +6785,7 @@ mod tests {
         }))
     }
 
-    /// Linux and macOS: the outputs' state as the thread's last pass handed it over.
-    #[cfg(unix)]
+    /// The outputs' state as the thread's last pass handed it over.
     fn last(l: &Live) -> Stat {
         l.sh.lock().unwrap().st.clone()
     }
@@ -6730,7 +6800,7 @@ mod tests {
     /// macOS: the Syphon servers through the hook, a client of the framework in this process standing in for OBS's
     /// Syphon Client: named `360 <sfx>` and `view <sfx>`; nothing rendered or published without a client; the view's
     /// frames in order (the pattern's flat colours, the same at the top left and the centre, opaque), one new-frame
-    /// call per frame published, at the clock's rate; nothing rendered once the client left; a second x5desk with
+    /// call per frame published, at the clock's rate; nothing rendered once the client left; a second X5Desk with
     /// the same names fails to start them; Stop clears the surface a client kept and keeps the servers, which Go live
     /// publishes on again; the card switched off retires them (live or stopped), the lock's file removed.
     #[cfg(target_os = "macos")]
@@ -6820,10 +6890,10 @@ mod tests {
         assert_eq!(p.lock().unwrap().n, n, "rendered without a client");
         assert!(!last(&l).sy.unwrap()[1].on);
 
-        // another x5desk with the same names
+        // another X5Desk with the same names
         let l2 = Live::new(&g, &cx, &egui::Context::default(), Some(hook));
         let s2 = last(&l2);
-        let e = "another x5desk publishes the Syphon sources";
+        let e = "another X5Desk publishes the Syphon sources";
         assert!(
             s2.sy.is_none() && s2.err[3].as_deref() == Some(e),
             "{:?}",
@@ -7045,7 +7115,6 @@ mod tests {
     }
 
     /// A frame of the Stream place, 1600 × 2000, with the events `ev`: its AccessKit tree (AccessKit on in `ctx`).
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn screen(
         ctx: &egui::Context,
         rs: &RenderState,
@@ -7070,7 +7139,6 @@ mod tests {
     }
 
     /// A frame's texts: its nodes' values and labels.
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn texts(u: &egui::accesskit::TreeUpdate) -> Vec<String> {
         (u.nodes.iter())
             .flat_map(|(_, x)| [x.value(), x.label()])
@@ -7081,8 +7149,8 @@ mod tests {
 
     /// macOS: the Syphon card's lines beside the OBS source's card: its name and what it is, ready (Syphon.framework
     /// there) or why it can't run (missing), its switch's setting; with it on, Allow Transparency with the transparent
-    /// background, its view taking that background, the sound note with the Player as the source; none with it off,
-    /// nor with the background off and the live preview as the source. Nothing names the Linux plugin.
+    /// background, the sound note with the Player as the source; none with it off, nor with the background off and the
+    /// live preview as the source. The background both take has a card of its own, once. Nothing names the Linux plugin.
     #[cfg(target_os = "macos")]
     #[test]
     fn syphon_card() {
@@ -7110,23 +7178,28 @@ mod tests {
         for s in [
             "Syphon",
             "OBS source",
-            "For OBS's Syphon Client and other Syphon apps: [x5desk] view or [x5desk] 360",
+            "For OBS's Syphon Client and other Syphon apps: [X5Desk] view or [X5Desk] 360",
             ready,
             "In OBS, check Allow Transparency on the Syphon Client source",
-            "Its view takes the OBS card's Background behind the person.",
+            BG_NAME,
+            "For the view that OBS and Syphon get.",
             "Sound doesn't go through Syphon: the OBS source carries it.",
         ] {
             assert!(has(&x, s), "no {s:?} in {x:#?}");
         }
         // the card's old name had OBS in brackets after Syphon
         assert!(!has(&x, "Syphon (") && !x.iter().any(|v| v.contains("x5desk-obs.so")));
-        // the PipeWire camera's card: Linux only
-        assert!(has(&x, "Linux only (PipeWire)"));
+        // what runs on Linux only isn't here at all
+        assert!(
+            !x.iter()
+                .any(|v| v.contains("PipeWire") || v.contains("Linux")),
+            "{x:#?}"
+        );
         let quiet = |x: &[String]| {
-            !has(x, "In OBS, check Allow Transparency")
-                && !has(x, "Sound doesn't go")
-                && !has(x, "Its view takes")
+            !has(x, "In OBS, check Allow Transparency") && !has(x, "Sound doesn't go")
         };
+        // one label: AccessKit has its node and its text run
+        assert_eq!(x.iter().filter(|v| *v == BG_NAME).count(), 2, "{x:#?}");
         // switched off: no note
         l.set.sy = false;
         let x = texts(&mut l);
@@ -7145,12 +7218,10 @@ mod tests {
         assert_eq!(WATCH[2], "OBS shows the view");
     }
 
-    /// The OBS card: what it is (add "X5 Camera (x5desk)" in OBS), never "Linux only" on macOS, its switch flips the
+    /// The OBS card: what it is (add "X5 Camera (X5Desk)" in OBS), never "Linux only" on macOS, its switch flips the
     /// setting, Ready while on and not live; its switch's tip names the plugin and where it is served (macOS: the
-    /// .plugin and the service name, never "Linux and macOS only"; Linux: the .so and the socket). macOS: the plugin's
-    /// line (one of its states) on the card.
-    // OBS has no source on Windows: its card there reads otherwise
-    #[cfg(unix)]
+    /// .plugin and the service name; Windows: the .dll and the pipe; never "only"; Linux: the .so and the socket).
+    /// macOS and Windows: the plugin's line (one of its states) on the card.
     #[test]
     fn obs_card() {
         let g = Arc::new(Gpu::new().unwrap());
@@ -7160,10 +7231,7 @@ mod tests {
         let rs = crate::capture::tests::render(&g);
         let mut cap = Capture::new(&g, &cx, &ctx, Default::default(), None);
         // a socket or name of its own: on Linux the default needs XDG_RUNTIME_DIR, which a bare ssh run lacks
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (_dir, sock) = obs_addr("card");
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let sock = std::env::temp_dir().join("x5desk-card.sock");
         let hook = Hook {
             obs: true,
             wait: true,
@@ -7174,8 +7242,8 @@ mod tests {
         assert_eq!(l.sock.as_deref(), Some(sock.as_path()));
         let mut t = 0.0;
         let u = screen(&ctx, &rs, &mut cap, &mut l, &mut t, vec![]);
-        // macOS: the plugin's line (one of its states) once a thread read it
-        #[cfg(target_os = "macos")]
+        // macOS and Windows: the plugin's line (one of its states) once a thread read it
+        #[cfg(not(target_os = "linux"))]
         let u = {
             let mut u = u;
             let st = [
@@ -7201,7 +7269,7 @@ mod tests {
         let x = texts(&u);
         let has = |s: &str| x.iter().any(|v| v.starts_with(s));
         assert!(
-            has("OBS source") && has("Add \"X5 Camera (x5desk)\" in OBS; frames stay on the GPU"),
+            has("OBS source") && has("Add \"X5 Camera (X5Desk)\" in OBS; frames stay on the GPU"),
             "{x:#?}"
         );
         assert_eq!(
@@ -7209,13 +7277,15 @@ mod tests {
             On::Ready
         );
         assert!(has("Ready: starts with Go live"));
-        if cfg!(target_os = "macos") {
-            // only the PipeWire camera's card says so
-            assert!(
-                x.iter().filter(|v| v.contains("Linux")).all(|v| v == ONLY),
-                "{x:#?}"
-            );
-        }
+        assert_eq!(
+            x.iter().any(|v| v == NAMES[2]),
+            LINUX,
+            "the PipeWire camera: {x:#?}"
+        );
+        assert!(
+            LINUX || !x.iter().any(|v| v.contains("Linux only")),
+            "{x:#?}"
+        );
         // a click on its switch turns it off
         let (_, n) = (u.nodes.iter())
             .find(|(_, n)| n.role() == egui::Role::Switch && n.label() == Some(OBS_NAME))
@@ -7236,7 +7306,7 @@ mod tests {
         let (sub, tip) = obs_texts(l.sock.as_deref());
         assert_eq!(
             sub,
-            "Add \"X5 Camera (x5desk)\" in OBS; frames stay on the GPU"
+            "Add \"X5 Camera (X5Desk)\" in OBS; frames stay on the GPU"
         );
         let at = l.sock.clone().unwrap();
         assert!(tip.contains(&at.display().to_string()), "{tip}");
@@ -7245,14 +7315,19 @@ mod tests {
             tip.contains("x5desk-obs.plugin") && !tip.contains("only"),
             "{tip}"
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        assert!(
+            tip.contains("x5desk-obs.dll") && !tip.contains("only"),
+            "{tip}"
+        );
+        #[cfg(target_os = "linux")]
         assert!(tip.contains("x5desk-obs.so"), "{tip}");
         let n = obs_texts(Some(Path::new("io.github.anlumo.x5desk.test.card"))).1;
         assert!(n.contains("io.github.anlumo.x5desk.test.card"), "{n}");
     }
 
-    /// Where the OBS output serves: a hook run's own name on macOS (never the user's), the hook's when it names one,
-    /// `live::obs::path` without the hook; on Linux the hook's socket, else the runtime folder's, as before.
+    /// Where the OBS output serves: a hook run's own name on macOS and Windows (never the user's), the hook's when it
+    /// names one, `live::obs::path` without the hook; on Linux the hook's socket, else the runtime folder's, as before.
     #[test]
     fn obs_sock() {
         let x = PathBuf::from("io.github.anlumo.x5desk.test.sock.1");
@@ -7274,7 +7349,13 @@ mod tests {
                 PathBuf::from("io.github.anlumo.x5desk.obs")
             );
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let n = format!(r"\\.\pipe\x5desk-test-hook-{}", std::process::id());
+            assert_eq!(own, Some(n.into()));
+            assert_ne!(own, obs::path().ok());
+        }
+        #[cfg(target_os = "linux")]
         assert_eq!(own, obs::path().ok());
     }
 
@@ -7437,7 +7518,7 @@ mod tests {
         let sfx = Sfx::new("sylock");
         let a = sylock(Some(&sfx.0)).unwrap();
         assert!(sfx.lock().is_file());
-        let e = "another x5desk publishes the Syphon sources";
+        let e = "another X5Desk publishes the Syphon sources";
         assert_eq!(sylock(Some(&sfx.0)).err().as_deref(), Some(e));
         drop(a);
         assert!(!sfx.lock().exists());
@@ -7519,7 +7600,8 @@ mod tests {
             cam: true,
             ..Set::default()
         };
-        assert_eq!(outs(&s, true), [true, false, true, false]);
+        // the PipeWire camera, on in a settings file from Linux, stays off elsewhere: its card isn't shown there
+        assert_eq!(outs(&s, true), [true, false, LINUX, false]);
         assert_eq!(outs(&s, false), [false; 4]);
         assert_eq!(outs(&Set::default(), true), [false, OBS_HERE, false, false]);
         let sy = Set { sy: true, ..s };
@@ -7721,9 +7803,9 @@ mod tests {
         assert!(!o[0].runs() && !o[1].runs());
     }
 
-    /// Where OBS doesn't run (not Linux nor macOS; on macOS without Syphon.framework) and the PipeWire camera doesn't
-    /// (not Linux): their cards say why, switched on or off, live or not, and neither counts as ready nor runs; RTMP
-    /// goes on as before. OBS is on by default where it runs (a file saved before keeps it off: `obs=0`).
+    /// Where OBS doesn't run (not Linux, macOS nor Windows; on macOS without Syphon.framework) and the PipeWire camera
+    /// doesn't (not Linux): their cards say why, switched on or off, live or not, and neither counts as ready nor runs;
+    /// RTMP goes on as before. OBS is on by default where it runs (a file saved before keeps it off: `obs=0`).
     #[test]
     fn elsewhere() {
         let set = Set {
@@ -7738,7 +7820,7 @@ mod tests {
             cam: false,
             ..set.clone()
         };
-        let why = "Linux and macOS only";
+        let why = OBS_ONLY;
         let syno = "Syphon.framework missing: packaging/macos/syphon.sh builds it";
         for (s, live) in [(&set, false), (&set, true), (&off, false)] {
             let o = states(
@@ -7750,18 +7832,14 @@ mod tests {
                 Some(syno),
                 false,
             );
-            assert_eq!(
-                o[1..],
-                [On::Needs(why), On::Needs(ONLY), On::Needs(syno)],
-                "{live}"
-            );
+            assert_eq!(o[1..], [On::Needs(why), On::Off, On::Needs(syno)], "{live}");
             assert!(!o[1].runs() && !o[2].runs() && !o[3].runs());
             assert_eq!(o[0] == On::Ready, !live);
         }
         // macOS: OBS never needs anything (our plugin, a service name always there); Syphon without its framework
         // does, on or off; with it, off by default and Ready once on
         let mac = states(&set, false, &Stat::default(), true, None, Some(syno), false);
-        assert_eq!(mac[1..], [On::Ready, On::Needs(ONLY), On::Needs(syno)]);
+        assert_eq!(mac[1..], [On::Ready, On::Off, On::Needs(syno)]);
         let sy = Set {
             sy: true,
             ..set.clone()
@@ -7779,18 +7857,18 @@ mod tests {
         );
         assert_eq!(
             (!OBS_HERE).then_some(OBS_ONLY),
-            (!cfg!(any(target_os = "linux", target_os = "macos"))).then_some(why)
+            (!cfg!(any(target_os = "linux", target_os = "macos", windows))).then_some(why)
         );
         assert_eq!(Set::default().obs, OBS_HERE);
         assert_eq!(Set::parse("url=x\n").obs, OBS_HERE);
         assert!(!Set::parse("url=x\nobs=0\n").obs);
         assert_eq!(
             OBS_HERE,
-            cfg!(any(target_os = "linux", target_os = "macos"))
+            cfg!(any(target_os = "linux", target_os = "macos", windows))
         );
     }
 
-    /// The OBS card's background line in each state: off (none), the OBS source off, not live, starting, nobody
+    /// The background's line in each state: off (none), the OBS source off, not live, starting, nobody
     /// followed, OBS showing the 360° picture alone or nothing, the network loading, applied (transparent, blurred;
     /// the 360° picture shown beside the view changes nothing), the worker failed.
     #[test]
@@ -7872,7 +7950,7 @@ mod tests {
             None,
         );
         assert_eq!(x, Some((false, "Background failed: x".into())));
-        // OBS can't run here (not Linux nor macOS) or failed to start: no line, the card's state says why
+        // OBS can't run here or failed to start: no line, the card's state says why
         let why = Some(OBS_ONLY);
         assert_eq!(bg_line(&set, false, &on, why), None);
         assert_eq!(bg_line(&set, true, &st(true, None, None), why), None);
@@ -7881,7 +7959,7 @@ mod tests {
         let failed = Stat {
             err: [
                 None,
-                Some("OBS: another x5desk serves OBS".into()),
+                Some("OBS: another X5Desk serves OBS".into()),
                 None,
                 None,
             ],
@@ -7925,7 +8003,7 @@ mod tests {
                     None,
                     None,
                     None,
-                    Some("another x5desk publishes the Syphon sources".into()),
+                    Some("another X5Desk publishes the Syphon sources".into()),
                 ],
                 ..st(true, None, None)
             };
@@ -8172,7 +8250,6 @@ mod tests {
     /// sends none, and the screen's line says the format is not supported. The pattern's sound: the workspace
     /// encoder's.
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn obs_on_two() {
         let g = Arc::new(Gpu::new().unwrap());
         let cx = stitch::Ctx::new(&g.device, &g.queue);
@@ -8340,7 +8417,6 @@ mod tests {
     /// without a restart (as a player paused meanwhile does, or the webcam); A's first packet back is a fresh
     /// decoder's, those after it follow on it, bit for bit. The sound: the workspace encoder's stereo at two pitches.
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn obs_switch() {
         let g = Arc::new(Gpu::new().unwrap());
         let cx = stitch::Ctx::new(&g.device, &g.queue);
@@ -8448,8 +8524,7 @@ mod tests {
         );
     }
 
-    /// The Webcam Mode card where its UVC capture doesn't run ([`crate::webcam::UVC`]: V4L2) is shown disabled, and a
-    /// click on it leaves the Player picked; on Linux the click picks it.
+    /// The Webcam Mode card: a click picks it; none where its UVC capture doesn't run ([`crate::webcam::UVC`]: V4L2).
     #[test]
     fn webcam_card() {
         let g = Arc::new(Gpu::new().unwrap());
@@ -8475,15 +8550,18 @@ mod tests {
             let mut o = ctx.run_ui(raw, |ui| l.ui(ui, &rs, Srcs { player: None, cap }));
             o.textures_delta.clear();
             let u = o.platform_output.accesskit_update.expect("AccessKit is on");
-            let (_, x) = (u.nodes.iter())
-                .find(|(_, x)| x.role() == egui::Role::RadioButton && x.label() == Some(NAME[2]))
-                .expect("no Webcam Mode card");
-            let b = x.bounds().unwrap();
-            let m = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
-            (m, !x.is_disabled())
+            let card = |n| {
+                (u.nodes.iter())
+                    .find(|(_, x)| x.role() == egui::Role::RadioButton && x.label() == Some(n))
+                    .map(|(_, x)| x.bounds().unwrap())
+            };
+            assert!(card(NAME[0]).is_some() && card(NAME[1]).is_some());
+            card(NAME[2])
+                .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
         };
-        let (m, can) = frame(&mut l, &mut cap, vec![]);
-        assert_eq!(can, crate::webcam::UVC);
+        let m = frame(&mut l, &mut cap, vec![]);
+        assert_eq!(m.is_some(), crate::webcam::UVC);
+        let Some(m) = m else { return };
         let b = |pressed| egui::Event::PointerButton {
             pos: m,
             button: egui::PointerButton::Primary,
@@ -8493,11 +8571,6 @@ mod tests {
         for ev in [egui::Event::PointerMoved(m), b(true), b(false)] {
             frame(&mut l, &mut cap, vec![ev]);
         }
-        let want = if crate::webcam::UVC {
-            Pick::Webcam
-        } else {
-            Pick::Player
-        };
-        assert_eq!(l.pick, want);
+        assert_eq!(l.pick, Pick::Webcam);
     }
 }

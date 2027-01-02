@@ -1,2 +1,2 @@
-# The Insta360 X5 over USB (the camera's Android App mode) for the user at the seat: x5desk talks to it directly
+# The Insta360 X5 over USB (the camera's Android App mode) for the user at the seat: X5Desk talks to it directly
 SUBSYSTEM=="usb", ATTR{idVendor}=="2e1a", TAG+="uaccess"

@@ -1,5 +1,6 @@
 use super::*;
 use child::Only;
+use std::process::Command;
 
 /// A directory of the test's in the temp dir: dropping it removes it with what it holds, also when the test fails.
 struct Rm(PathBuf);
@@ -47,12 +48,12 @@ fn tool(cmd: &str, args: &[&str]) -> std::process::Output {
     o
 }
 
-/// The bundle x5desk carries: x5desk.app's Contents/PlugIns before its Contents/Resources, then
+/// The bundle X5Desk carries: X5Desk.app's Contents/PlugIns before its Contents/Resources, then
 /// `$X5DESK_OBS_PLUGIN`, then the script's output; only one with an Info.plist counts.
 #[test]
 fn found() {
     let d = Rm::new("found");
-    let c = d.0.join("x5desk.app/Contents");
+    let c = d.0.join("X5Desk.app/Contents");
     let exe = c.join("MacOS/x5desk");
     let (env, dev) = (d.0.join("env").join(BUNDLE), d.0.join("dev").join(BUNDLE));
     assert_eq!(find(Some(&exe), Some(env.clone()), dev.clone()), None);
@@ -178,7 +179,7 @@ fn states() {
 }
 
 /// Install into a home of the test's: the plugins folder made, the copy without the quarantine the source had (a
-/// quarantined x5desk.app); an update over it replaces the old bundle (a file only the old one had is gone), no
+/// quarantined X5Desk.app); an update over it replaces the old bundle (a file only the old one had is gone), no
 /// sibling left behind, nor what a killed install left (another running one's kept). A failed install leaves OBS's
 /// copy as it was and no sibling: the old bundle can't be moved aside (immutable), the folder can't be written
 /// (ditto's message named once), the source isn't there. An old bundle that can't be removed stays aside and stops no
@@ -189,7 +190,7 @@ fn installs() {
     let (ours, theirs) = (d.0.join("app").join(BUNDLE), at(&d.0.join("home")));
     let dir = theirs.parent().unwrap().to_owned();
     bundle(&ours, "1.0");
-    let q = "0081;00000000;x5desk;";
+    let q = "0081;00000000;X5Desk;";
     for p in [ours.clone(), ours.join("Contents/MacOS/x5desk-obs")] {
         tool(
             "/usr/bin/xattr",
@@ -431,7 +432,7 @@ fn card() {
     p.at = None;
     let (_, m) = until(
         &mut p,
-        "OBS has x5desk-obs.plugin 1.1; this x5desk carries 1.2",
+        "OBS has x5desk-obs.plugin 1.1; this X5Desk carries 1.2",
         false,
         Some("Update in OBS"),
     );

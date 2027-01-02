@@ -1,4 +1,4 @@
-//! `x5desk mcp render-worker`'s side of its protocol ([`serve`]): the render backend of a host of x5desk's window runs
+//! `x5desk mcp render-worker`'s side of its protocol ([`serve`]): the render backend of a host of X5Desk's window runs
 //! in this child, never on the window's GPU (`remote::Remote` is the parent's side). JSON lines over stdio, `"v": 1`
 //! ([`V`]) in every one:
 //! - parent → worker, one request a line with its `id` and `call`: `check` (`req`), `start` (`cubecl`: text, or its
@@ -416,7 +416,7 @@ fn take(w: &Arc<W>, l: &str) {
         return w.answer(
             id,
             Err(format!(
-                "protocol version {}: this x5desk's render worker speaks {V}",
+                "protocol version {}: this X5Desk's render worker speaks {V}",
                 v["v"]
             )),
         );
@@ -539,7 +539,7 @@ mod tests {
         let by = |id: u64| v.iter().find(|l| l["id"] == id).cloned().unwrap();
         assert_eq!(
             by(7)["err"],
-            "protocol version 2: this x5desk's render worker speaks 1"
+            "protocol version 2: this X5Desk's render worker speaks 1"
         );
         assert!(by(8)["err"].as_str().unwrap().starts_with("the request: "));
         assert_eq!(by(9)["err"], NO_GPU);

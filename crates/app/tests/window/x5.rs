@@ -1,4 +1,4 @@
-//! x5desk's window hosting agents on a real Insta360 X5 over USB (M4 stage 9): opt-in, `X5_CAMERA_WINDOW=<scratch dir>`
+//! X5Desk's window hosting agents on a real Insta360 X5 over USB (M4 stage 9): opt-in, `X5_CAMERA_WINDOW=<scratch dir>`
 //! (an absolute path: new, empty, or a dir of an earlier run, which it clears; kept afterwards with each process's
 //! output, the agents' log and files). Then only these cases run, in this order, one camera, each within its bound and
 //! the whole run within 15 minutes (a phase gets what is left after what may follow it, each with its overrun:
@@ -11,7 +11,7 @@
 //! At its start ([`begin`]) it waits up to 20 s for the X5 in USB app mode (saying to choose Android App on its USB
 //! menu), connects once headless (an agent's connect: no clock) and records the camera's state: its mode, white
 //! balance and album (each item's kind, URIs and size). It goes on only with the camera idle in plain Video or Photo,
-//! 360, a mode x5desk ran on an X5 (as `X5_CAMERA_AGENT`), else it names what it found and changes nothing. At its end
+//! 360, a mode X5Desk ran on an X5 (as `X5_CAMERA_AGENT`), else it names what it found and changes nothing. At its end
 //! ([`finish`], each step on its own), also after a failed case or one past its bound: the downloads a failed case left
 //! kept forgotten (by the clean-up after such a case too: [`forget`]), every recording the run started stopped, the
 //! mode and white balance as they began, every item it made deleted and nothing else ([`Ledger`]: an item is the
@@ -25,7 +25,7 @@
 //! a [`Summary`]; anything the end finds wrong
 //! (an item of the run's left, one of the card's gone or changed, the mode or white balance not as it began, a
 //! recording or a process left, an end that did not finish) fails the run, new items not the run's are said only.
-//! Agents' connects never set the camera's clock; the window's own connect does (by design, as the user's own x5desk
+//! Agents' connects never set the camera's clock; the window's own connect does (by design, as the user's own X5Desk
 //! does at every connect). No tool of the run formats the card, sets a favourite or a mark, or changes a setting it
 //! does not set back.
 //!
@@ -39,7 +39,7 @@
 //!   the Camera place's Connect (the hook's `press=connect`, as the user would) connects it and the window hosts.
 //! - `x5clock`: agents' connects through the window's host and through a headless host leave the camera's clock alone:
 //!   their connect notes (the host's log) end without "camera clock set to …" (and the window's host logs no
-//!   "connected by x5desk's window" for its agent's, nor adds a note of a connect with the clock), as the window's own
+//!   "connected by X5Desk's window" for its agent's, nor adds a note of a connect with the clock), as the window's own
 //!   connect's ends, and where the camera reports its clock (`camera_status.clock_offset_s`, read at each connect; an
 //!   X5 may leave it out: then said), the camera's clock minus the computer's does not jump.
 //! - `x5lend`: A renders an agent's export (synth, on this machine's GPU) when the window comes: A lends the camera at
@@ -587,7 +587,7 @@ struct Start {
     album: Vec<Item>,
 }
 
-/// The mode the run may begin in, from `capture_status`'s answer `st`: idle, 360, plain Video or Photo, a mode x5desk
+/// The mode the run may begin in, from `capture_status`'s answer `st`: idle, 360, plain Video or Photo, a mode X5Desk
 /// ran on an X5 (`X5_CAMERA_AGENT`'s rule); else what it found and why not.
 fn start_mode(st: &Value) -> Result<String, String> {
     let m = st["mode"]["name"].as_str().unwrap_or("none");
@@ -599,7 +599,7 @@ fn start_mode(st: &Value) -> Result<String, String> {
     } else if !MODES.contains(&m) {
         "not plain Video or Photo"
     } else if st["mode"]["tested"] != true {
-        "not a mode x5desk ran on an X5 (another firmware?)"
+        "not a mode X5Desk ran on an X5 (another firmware?)"
     } else {
         return Ok(m.to_string());
     };
@@ -1098,7 +1098,7 @@ const SLACK: f64 = 0.5;
 fn short(len: f64, secs: f64) -> Option<String> {
     (len < secs - SLACK).then(|| {
         format!(
-            "a {secs} s clip holds {len:.3} s of video, {:.3} s short (x5desk's timer cut it short)",
+            "a {secs} s clip holds {len:.3} s of video, {:.3} s short (X5Desk's timer cut it short)",
             secs - len
         )
     })
@@ -1431,7 +1431,7 @@ impl Rig {
                 e.contains("in use") || e.contains("app mode") || e.contains("still connecting");
             assert!(
                 again && Instant::now() < end,
-                "camera_connect: {e} (another app connected to the X5, x5desk's own window?)"
+                "camera_connect: {e} (another app connected to the X5, X5Desk's own window?)"
             );
             if e.contains("app mode") {
                 self.tell(&mut told)
@@ -2484,10 +2484,10 @@ fn x5_handover(r: &Rig) {
         &format!("the window took over (host {})", s["host"]["id"]),
     );
     let l = since(&r.d, m);
-    assert!(l.contains("yields to x5desk's window"), "{l}");
+    assert!(l.contains("yields to X5Desk's window"), "{l}");
     r.on(&mut a, &w);
     let c = a.ok("camera_status", json!({}));
-    assert_eq!(c["session"], "x5desk's window's", "{c}");
+    assert_eq!(c["session"], "X5Desk's window's", "{c}");
     // the window's own connect set the camera's clock (its connect's note), as every connect of the user's
     let set = until(15.0, || {
         (notes(&mut a).iter())
@@ -2542,7 +2542,7 @@ fn x5_held(r: &Rig) {
     step(t0, "the window on E2 refused to host: the camera is in use");
     let l = || std::fs::read_to_string(wd.join("mcp.log")).unwrap_or_default();
     assert!(
-        l().contains("x5desk's window does not host: the camera is in use"),
+        l().contains("X5Desk's window does not host: the camera is in use"),
         "{}",
         l()
     );
@@ -2599,7 +2599,7 @@ fn x5_held(r: &Rig) {
     c.kind("window", 30.0);
     r.on(&mut c, &w);
     let s = c.ok("camera_status", json!({}));
-    assert_eq!(s["session"], "x5desk's window's", "{s}");
+    assert_eq!(s["session"], "X5Desk's window's", "{s}");
     if !r.real() {
         assert_eq!(
             camlog(&r.d, w.pid(), "clock"),
@@ -2654,14 +2654,14 @@ fn x5_clock(r: &Rig) {
             .collect::<Vec<_>>()
     };
     // the window's host logs an agent's connect's outcome: "connected …" without the clock, or "connected by
-    // x5desk's window (its own session)" had it turned out to be one with the clock
+    // X5Desk's window (its own session)" had it turned out to be one with the clock
     let l1 = said(n0);
     println!("  through the window's host: {l1:?}");
     assert!(!l1.is_empty(), "{}", log(&r.d));
     assert!(
         (l1.iter())
             .all(|l| !l.contains("camera clock set to")
-                && !l.contains("connected by x5desk's window")),
+                && !l.contains("connected by X5Desk's window")),
         "{l1:?}"
     );
     let k1 = clocked(&mut a);
@@ -2785,7 +2785,7 @@ fn x5_lend(r: &Rig) {
     let said = l();
     assert!(
         said.lines()
-            .any(|x| x.ends_with("yields to x5desk's window")),
+            .any(|x| x.ends_with("yields to X5Desk's window")),
         "{said}"
     );
     let part = PathBuf::from(format!("{}.part", out.display()));
@@ -3008,7 +3008,7 @@ fn resume_once(r: &Rig, secs: &mut u64, attempt: u32) -> Result<(), String> {
         // the sidecars first, the log after: read before a log without the window's host's start, they are A's (A's
         // cut); read with it there, they may be the window's (compared with A's cut; A's own only grow)
         let sc = sidecars(&agent);
-        host = host || since(&r.d, m).contains(" started in x5desk's window");
+        host = host || since(&r.d, m).contains(" started in X5Desk's window");
         for (f, off) in &sc {
             match (host, cut.get(f)) {
                 (false, _) => {
@@ -3059,7 +3059,7 @@ fn resume_once(r: &Rig, secs: &mut u64, attempt: u32) -> Result<(), String> {
     // the files the window's lane finished: those its host's log says it downloaded, after its start
     let l = since(&r.d, m);
     let at = l
-        .find(" started in x5desk's window")
+        .find(" started in X5Desk's window")
         .expect("the window's host");
     let after = |p: &Path| l[at..].contains(&format!("downloaded {}", p.display()));
     let resumed: Vec<&PathBuf> = got.iter().filter(|p| after(p)).collect();
@@ -4008,7 +4008,7 @@ fn opt_in_check() {
     assert!(unknown(Some("hosts,x5hled"), false).is_some_and(|e| e.contains("x5hled")));
 }
 
-/// The run begins only idle in plain Video or Photo, 360, a mode x5desk ran on an X5; else it names what it found.
+/// The run begins only idle in plain Video or Photo, 360, a mode X5Desk ran on an X5; else it names what it found.
 fn start_check() {
     let st = |m: &str, lens: &str, cap: bool, tested: bool| {
         let mode = json!({ "name": m, "label": "L", "tested": tested });
@@ -4029,7 +4029,7 @@ fn start_check() {
         ),
         (
             st("PHOTO_SINGLE", "360", false, false),
-            "not a mode x5desk ran",
+            "not a mode X5Desk ran",
         ),
         (json!({}), "it captures"),
     ] {
