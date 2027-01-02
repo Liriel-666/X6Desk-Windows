@@ -1,11 +1,7 @@
 #[cfg(target_os = "linux")]
 use crate::drm::*;
 use crate::{ffi::*, *};
-#[cfg(not(windows))]
 use std::{mem::offset_of, process::Command};
-
-#[cfg(windows)]
-pub mod win;
 
 /// simde's SSE2 as far as libobs's vec3.h and vec4.h use it, in clang vector extensions: they type-check, nothing runs.
 #[cfg(target_os = "macos")]
@@ -28,8 +24,7 @@ const SSE2: &str = "typedef float __m128 __attribute__((__vector_size__(16), __a
 /// libobs's headers (Linux: the installed ones and the kernel's; macOS: obs-studio's source in `X5_OBS_SRC`, its
 /// `libobs` directory, since OBS.app ships none) prints the expressions, and they must match; the API version we
 /// declare must be one that libobs loads (`obs_open_module`: its major.minor no newer than libobs'), on macOS 33 or
-/// later. Not on Windows: neither a C compiler nor the headers are at hand there; Linux checks its constants.
-#[cfg(not(windows))]
+/// later.
 #[test]
 fn layout() {
     #[cfg(target_os = "macos")]
@@ -176,12 +171,6 @@ fn layout() {
     ] {
         t.push((e.into(), v));
     }
-    for (e, v) in [
-        ("GS_DEVICE_DIRECT3D_11", GS_DEVICE_DIRECT3D_11 as u64),
-        ("GS_BGRA_UNORM", GS_BGRA_UNORM as u64),
-    ] {
-        t.push((e.into(), v));
-    }
     #[cfg(target_os = "macos")]
     for (e, v) in [
         ("OBS_EFFECT_DEFAULT_RECT", OBS_EFFECT_DEFAULT_RECT as u64),
@@ -310,7 +299,7 @@ fn syncobj() {
 }
 
 /// Polls `s` until `f` holds; fails after 5 s.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn until(s: &mut live::obs::Server, what: &str, mut f: impl FnMut(&live::obs::Server) -> bool) {
     let t = Instant::now();
     loop {
@@ -348,7 +337,7 @@ fn effect() {
 }
 
 /// How many entries of the log sink are `level` and contain `m`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn logged(level: c_int, m: &str) -> usize {
     let l = LOG.lock().unwrap();
     l.iter()
@@ -486,7 +475,7 @@ fn mac_rx() {
         let id = ring.imgs[i as usize].surf.id();
         assert_eq!(
             (n.f.buf, n.ino, n.surf.id(), n.surf.size()),
-            (i, id as u64, id as u64, (W, H))
+            (i, id as u64, id, (W, H))
         );
         // one frame per tick
         if i == 0 {
@@ -513,7 +502,7 @@ fn mac_rx() {
         cur: None,
         dev: GS_DEVICE_METAL,
         warned: false,
-        fen: None,
+        gl: None,
         fences: VecDeque::new(),
         seq: 0,
         fwarn: [false; 2],

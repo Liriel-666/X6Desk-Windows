@@ -1,16 +1,12 @@
 //! The IOSurfaces of the frames (macOS): looked up from the port that came with a frame, checked, and handed to OBS's
 //! texture import; and OpenGL's fences, which hold back a replaced frame's release. Hand-declared, so the plugin needs
 //! no crate beyond libc and mach2.
-use crate::{ffi::GS_DEVICE_OPENGL, proto};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{ffi::c_void, ptr::NonNull};
 
 /// 'BGRA' (kCVPixelFormatType_32BGRA): what the app sends and OBS imports on both of its renderers.
 pub const BGRA: u32 = 0x4247_5241;
-/// What a frame must be, and what holds back its release, in the log's words.
-pub const KIND: &str = "a BGRA IOSurface";
-pub const FENCE: &str = "OBS's GL fence";
 
 /// An IOSurfaceRef we hold one reference of. Drop: CFRelease. IOSurface is a kernel object; its refs are thread-safe.
 pub struct Surf(NonNull<c_void>);
@@ -30,19 +26,9 @@ impl Surf {
         s
     }
 
-    /// The surface of frame `f`, if it is one AR24 plane, a BGRA surface of the frame's size.
-    pub fn of(f: &proto::Frame, planes: &[Option<proto::Handle>; 4]) -> Option<Surf> {
-        let s = Surf::lookup(planes[0].as_ref()?.raw())?;
-        let ok = f.fourcc == crate::AR24
-            && f.planes == 1
-            && s.format() == BGRA
-            && s.size() == (f.w, f.h);
-        ok.then_some(s)
-    }
-
     /// IOSurfaceGetID: the same in every process for one surface.
-    pub fn id(&self) -> u64 {
-        unsafe { IOSurfaceGetID(self.raw()) as u64 }
+    pub fn id(&self) -> u32 {
+        unsafe { IOSurfaceGetID(self.raw()) }
     }
 
     /// IOSurfaceGetPixelFormat
@@ -104,35 +90,9 @@ pub struct Gl {
     pub delete: DeleteSync,
 }
 
-/// The shared release path's names for them ([`crate::Gfx::hold`]).
-pub type Fences = Gl;
-pub type Fence = GLsync;
-
 impl Gl {
-    /// A fence behind every command so far, OBS's graphics context current.
-    pub unsafe fn put(self) -> Option<Fence> {
-        let f = unsafe { (self.fence)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
-        (!f.is_null()).then_some(f)
-    }
-
-    /// Whether the GPU passed `f`, without waiting: None not yet, Some(false) if the wait failed.
-    pub unsafe fn read(self, f: &Fence) -> Option<bool> {
-        match unsafe { (self.wait)(*f, 0, 0) } {
-            GL_TIMEOUT_EXPIRED => None,
-            GL_WAIT_FAILED => Some(false),
-            _ => Some(true),
-        }
-    }
-
-    pub unsafe fn delete(self, f: Fence) {
-        unsafe { (self.delete)(f) }
-    }
-
-    /// None unless OBS draws with OpenGL (device type `dev`), and OpenGL.framework is loaded and has all three.
-    pub fn load(dev: i32) -> Option<Gl> {
-        if dev != GS_DEVICE_OPENGL {
-            return None;
-        }
+    /// None unless OpenGL.framework is loaded and has all three.
+    pub fn load() -> Option<Gl> {
         let h = unsafe {
             libc::dlopen(
                 c"/System/Library/Frameworks/OpenGL.framework/OpenGL".as_ptr(),

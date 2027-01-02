@@ -1,9 +1,9 @@
 //! Windows: the Direct3D 11 textures the app renders the OBS plugin's frames into. A [`Ring`] holds `n` BGRA textures,
 //! made by a D3D11 device of its own on the GPU that wgpu's Vulkan device runs on, shared, and imported into Vulkan
 //! (VK_KHR_external_memory_win32) as `Bgra8Unorm` wgpu textures. OBS opens them by their global (KMT) share handles
-//! ([`Kmt`]): numbers valid in every process, so nothing is duplicated into OBS's. `gs_texture_open_shared` takes
-//! them, and OBS's own Vulkan game capture shares by them. An NT handle would have to be duplicated into each client's
-//! process, with the rights that takes, and closed there.
+//! ([`Kmt`]): numbers valid in every process, so nothing is duplicated into OBS's, and what OBS's `gs_texture_open_shared`
+//! takes and its own Vulkan game capture shares by. An NT handle would have to be duplicated into each client's process, with
+//! the rights that takes, and closed there.
 //!
 //! No fence crosses to OBS (libobs opens none), so a frame goes out only once its GPU work is done, as on macOS
 //! (`iosurf.rs`): [`Image::release`] hands the image to the external queue family, then a timeline semaphore signals;
@@ -353,11 +353,6 @@ impl Image {
     /// The share handle, sent with every frame of this image.
     pub fn handle(&self) -> obs::Ref<'_> {
         self.kmt.as_ref()
-    }
-
-    /// The share handle's number.
-    pub fn handle_raw(&self) -> u32 {
-        self.kmt.raw()
     }
 
     /// The image's part of its frames: its adapter and number.

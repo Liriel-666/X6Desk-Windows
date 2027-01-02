@@ -6341,8 +6341,6 @@ dependencies = [
  "serde_json",
  "video",
  "wgpu",
- "windows",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
