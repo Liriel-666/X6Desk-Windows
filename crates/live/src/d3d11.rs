@@ -25,14 +25,13 @@ use video::Gpu;
 use wgpu_hal::api::Vulkan as Vk;
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HMODULE, LUID},
+        Foundation::{HMODULE, LUID},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::{
-                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-                D3D11_RESOURCE_MISC_SHARED, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-                D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
+                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_RESOURCE_MISC_SHARED, D3D11_SDK_VERSION,
+                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
                 ID3D11DeviceContext, ID3D11Texture2D,
             },
             Dxgi::{
@@ -468,54 +467,6 @@ impl Done {
         unsafe { self.0.dev.get_semaphore_counter_value(self.0.s) }
             .map(|v| v >= self.1)
             .map_err(vkerr)
-    }
-}
-
-/// A D3D11 device of its own on `g`'s adapter that opens a frame's texture by its share handle and reads it, as
-/// another process's would. Tests.
-pub struct Reader(ID3D11Device, ID3D11DeviceContext);
-
-impl Reader {
-    pub fn new(g: &Gpu) -> Result<Reader, String> {
-        let (d, c) = device(check(g)?).map_err(|e| e.to_string())?;
-        Ok(Reader(d, c))
-    }
-
-    /// The BGRA rows, without padding, of the texture that `kmt` names, and its width.
-    pub fn read(&self, kmt: u32) -> Result<(Vec<u8>, u32), String> {
-        self.get(kmt).map_err(|e| e.to_string())
-    }
-
-    fn get(&self, kmt: u32) -> windows::core::Result<(Vec<u8>, u32)> {
-        let Reader(d, c) = self;
-        let (mut t, mut s) = (None::<ID3D11Texture2D>, None);
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        let none = windows::Win32::Foundation::E_POINTER;
-        // SAFETY: COM calls with valid arguments; the mapped rows are read before the unmap
-        unsafe {
-            d.OpenSharedResource(HANDLE(kmt as usize as _), &mut t)?;
-            let t = t.ok_or(none)?;
-            t.GetDesc(&mut desc);
-            let st = D3D11_TEXTURE2D_DESC {
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-                ..desc
-            };
-            d.CreateTexture2D(&st, None, Some(&mut s))?;
-            let s: ID3D11Texture2D = s.ok_or(none)?;
-            c.CopyResource(&s, &t);
-            c.Map(&s, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-            let row = |y: u32| {
-                let p = m.pData.cast::<u8>().add(y as usize * m.RowPitch as usize);
-                std::slice::from_raw_parts(p, desc.Width as usize * 4)
-            };
-            let b = (0..desc.Height).flat_map(row).copied().collect();
-            c.Unmap(&s, 0);
-            Ok((b, desc.Width))
-        }
     }
 }
 

@@ -22,11 +22,11 @@
 //! | bye    | either | none; from the server `src` = the source that ended, 0 = shutting down | |
 //!
 //! Timestamps are `CLOCK_MONOTONIC` ns on Linux, `CLOCK_UPTIME_RAW` ns on macOS, `QueryPerformanceCounter` in ns
-//! on Windows: the clock of OBS's `os_gettime_ns`. A client holds each frame it gets until it answers `done`; one that
-//! holds [`HOLD`] frames misses the next ones, so a stalled client pins neither buffers nor handles beyond that, and
-//! resumes with the newest frame. A full socket or queue also just misses the message (the server never blocks); only a
-//! broken connection or a bad message drops a client. A client's sends don't block either: with the app stalled they
-//! return `WouldBlock`, and the client retries.
+//! on Windows: the clock of OBS's `os_gettime_ns`. A client holds each frame it gets until it answers `done`; one that holds [`HOLD`]
+//! frames misses the next ones, so a stalled client pins neither buffers nor handles beyond that, and
+//! resumes with the newest frame. A full socket or queue also just misses the message (the server never
+//! blocks); only a broken connection or a bad message drops a client. A client's sends don't block either:
+//! with the app stalled they return `WouldBlock`, and the client retries.
 //!
 //! Modifiers: every client takes LINEAR. The app exports a source in a modifier all its clients
 //! list ([`Server::modifiers`]) and re-exports when [`Server::poll`] reports a change that alters

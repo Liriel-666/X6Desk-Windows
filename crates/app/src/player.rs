@@ -777,8 +777,9 @@ impl Seam {
     }
 }
 
-/// A strained tick at `now` counted in `w` (the second since the first strained tick in it, and their
+/// Linux and macOS: a strained tick at `now` counted in `w` (the second since the first strained tick in it, and their
 /// count); true at the tick that makes them a tenth of a second's frames at `fps`, once per such second.
+#[cfg(unix)]
 fn strain(w: &mut Option<(Instant, u32)>, now: Instant, fps: f64) -> bool {
     let (t0, n) = w.get_or_insert((now, 0));
     if now - *t0 >= Duration::from_secs(1) {
@@ -1125,8 +1126,9 @@ pub struct Player {
     /// the RAFT seam option: RAFT on played frames too; its state for the source playing
     pub flow: bool,
     seam: Option<Seam>,
-    /// The outputs' strained ticks ([`crate::live::Source::strained`]) in the second since the first
+    /// Linux and macOS: the outputs' strained ticks ([`crate::live::Source::strained`]) in the second since the first
     /// of them
+    #[cfg(unix)]
     strain: Option<(Instant, u32)>,
     stats: Stats,
     show_stats: bool,
@@ -1248,6 +1250,7 @@ impl Player {
             // Optical-flow seam refinement is expensive during playback; keep it opt-in on Windows.
             flow: !cfg!(windows),
             seam: None,
+            #[cfg(unix)]
             strain: None,
             stats: Stats::new(),
             show_stats: false,
@@ -2841,6 +2844,7 @@ impl crate::live::Source for Player {
     /// RAFT seams back off as for a late frame (in time they give up), once per second in which a tenth of the ticks
     /// or more were strained: the outputs need the GPU they take. A short burst (a catch-up, going live) costs one
     /// step, which frames on time undo.
+    #[cfg(unix)]
     fn strained(&mut self) {
         let s = self.src[self.cur].as_ref().unwrap();
         let (id, fps) = (s.id, s.v.times.len() as f64 / s.v.end.max(1e-3));
@@ -2889,9 +2893,10 @@ mod tests {
     use super::*;
     use child::Only;
 
-    /// The outputs' strained ticks step RAFT back once per second with a tenth of its ticks strained: a
+    /// Linux and macOS: the outputs' strained ticks step RAFT back once per second with a tenth of its ticks strained: a
     /// burst of 5 (going live, a catch-up) one step, not the 5 that turned RAFT off at 29.97 fps; 3 a second for 5 s, 5
     /// steps.
+    #[cfg(unix)]
     #[test]
     fn strain_steps() {
         let (t0, fps) = (Instant::now(), 30000.0 / 1001.0);

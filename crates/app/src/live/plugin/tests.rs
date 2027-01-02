@@ -1,6 +1,5 @@
 use super::*;
 use child::Only;
-use std::process::Command;
 
 /// A directory of the test's in the temp dir: dropping it removes it with what it holds, also when the test fails.
 struct Rm(PathBuf);
